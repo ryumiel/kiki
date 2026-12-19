@@ -130,11 +130,11 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 		s.activeRequest.activityReply = nil
 		return false
 	}
-	var clarification bool
+	var uncertainty bool
 	reply.playback = func(played bool) {
 		if played {
 			if j.Played(r) {
-				router.clarified = clarification
+				router.uncertain = uncertainty
 			}
 		} else {
 			j.Interrupt(r)
@@ -153,27 +153,27 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 		s.speakActivityReply(reply, d.Line, speaker)
 		return true
 	}
-	actions := map[string]training.Action{"brief": training.Brief, "clarify": training.Clarify, "clear": training.Clear, "finish": training.Finish}
+	actions := map[string]training.Action{"brief": training.Brief, "clarify": training.Clarify, "correct_error": training.Clarify, "clear": training.Clear, "finish": training.Finish}
 	reply.model = func(result object) (string, string, bool) {
 		action, _ := result["action"].(string)
 		text, _ := result["line"].(string)
 		d := training.Decision{Action: actions[action], Line: text}
 		if d.Action == training.Clarify {
 			speaker = "tower"
-			clarification = true
+			uncertainty = action != "correct_error"
 			d.Slow = action == "repeat_slowly"
 			reply.slow = d.Slow
 		}
 		return text, speaker, len(result) == 2 && j.Final(r, d)
 	}
-	instruction := "Direct this stage only. Clarify an incomplete answer. For a correct initial call clear with the exact Tower clearance. For a correct readback finish with the exact Coach line."
-	choices := []string{"brief", "clarify", "clear", "finish"}
-	if router.clarified {
-		// Only a heard clarification belongs to the next decision. The
+	instruction := "Direct this stage only. Use clarify for uncertainty and correct_error for a clear mistake. Ask for a complete retry. For a correct initial call clear with the exact Tower clearance. For a correct readback finish with the exact Coach line."
+	choices := []string{"brief", "clarify", "correct_error", "clear", "finish"}
+	if router.uncertain {
+		// Only heard uncertainty belongs to the next decision. The
 		// Director distinguishes continued uncertainty from a clear error.
 		actions["repeat_slowly"] = training.Clarify
 		choices = append(choices, "repeat_slowly")
-		instruction += " The learner heard a clarification at this stage. If still uncertain, use repeat_slowly to repeat the current brief or clearance. Use clarify for a clear error."
+		instruction += " The learner heard a clarification at this stage. If still uncertain, use repeat_slowly to repeat the current brief or clearance. Use correct_error for a clear error."
 	}
 	if stage == training.Briefing {
 		instruction = "Brief the lesson. Use action brief."

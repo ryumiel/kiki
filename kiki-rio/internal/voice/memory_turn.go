@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -203,7 +202,7 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 		}
 		return turn
 	}
-	isolated := s.trainingActive()
+	isolated := in.isolatedActivity
 	// A replacement provider may resume the same Activity after a hold.
 	// Keep old queued output on its expired scope.
 	if s.memoryScope != nil && !s.memoryScope.reusable(pins) {
@@ -379,7 +378,7 @@ func (t *memoryTurn) searchArgs(raw string) string {
 		Intent string
 	}
 	if !sources.Decode([]byte(raw), &a) || (a.Intent != "correct" && a.Intent != "forget" && a.Intent != "lookup") {
-		return raw
+		return "" // Invalid arguments for the initial offer with required intent.
 	}
 	args := object{"query": a.Query}
 	if a.Source != nil {
@@ -390,17 +389,6 @@ func (t *memoryTurn) searchArgs(raw string) string {
 		t.intent = a.Intent
 	}
 	return string(data)
-}
-
-// A withdrawn optional lookup must not turn a clear split into a
-// clarification. Only a valid initial read can be dropped independently.
-func (t *memoryTurn) optionalLookup(c *calls.Call) bool {
-	args := c.Arguments
-	if c.Name == "memory_search" {
-		args = t.searchArgs(args)
-	}
-	q := memoryQuery(c.Name, args)
-	return t.intent == "" && (q.Operation == memory.ListSources || q.Operation == memory.SearchDocuments && strings.TrimSpace(q.Text) != "")
 }
 
 func (t *memoryTurn) trackEdit(name string, result object) {
@@ -455,14 +443,14 @@ func (t *memoryTurn) canCall(name string) bool {
 
 func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 	t := g.memory
-	if t != nil && !t.scope.valid() {
+	if t != nil && (!t.scope.valid() || !t.canCall(call.Name)) {
 		if g.localMemory.resumeIndependent(call.Name) {
 			return
 		}
 		s.lose()
 		return
 	}
-	if t == nil || !t.canCall(call.Name) || !g.tools.StartMemory(call) {
+	if t == nil || !g.tools.StartMemory(call) {
 		s.lose()
 		return
 	}
@@ -686,6 +674,10 @@ func (s *voiceService) expireMemoryActivity() {
 	if belongs(op.memoryContext) {
 		op.memoryContext = op.generalMemory
 	}
+	op.retireMemoryItems()
+}
+
+func (op *voiceOperation) retireMemoryItems() {
 	if p, ok := op.provider.(*realtimeProvider); ok {
 		for _, item := range op.memoryItems {
 			if item != "" {

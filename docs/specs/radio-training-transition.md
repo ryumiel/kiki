@@ -145,6 +145,15 @@ verdicts and playback credit stay in the lesson.
 | “My answer is X. Record that the explanation missed the units.” | 1 | 1 | Assess X alone. Report each outcome separately once, with one speaker at a time. |
 | “Record that answer” with unclear answer and record boundaries | 0 | 0 | Ask for clarification before saving, grading or advancing. |
 
+On both product paths, compare an authorized lookup with missing search
+arguments, an over-budget query, an unregistered source and withdrawn
+permission. Only the authorized lookup supplies data. A clearly separated
+lesson answer still receives one attempt and assessment. Cancel the lesson
+or withdraw its required materials during separation and verify no revival.
+After End, verify acknowledged cleanup of the provider's lesson inputs
+before a General request, preserving eligible General context and public
+conversation history.
+
 Run the mixed case with a successful save and a failed save. Compare the
 same verdict and progression prerequisites. A receipt for the Memory
 announcement alone advances nothing. Retry only the failed save and

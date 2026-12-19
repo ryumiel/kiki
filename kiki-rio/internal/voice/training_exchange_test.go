@@ -160,6 +160,10 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 			f.wsCommand("input_audio_buffer.append")
 		}
 		endInput(p.peer, op, 103+i*2, id, len(pcm)/2)
+		if !standalone && id == 3 {
+			ackTrainingDelete(t, f, "utterance1")
+			ackTrainingDelete(t, f, "utterance2")
+		}
 		f.wsCommand("input_audio_buffer.commit")
 		item := "utterance" + strconv.Itoa(id)
 		f.provider(f.committed(item))
@@ -191,9 +195,9 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 
 func TestTrainingProductMemory(t *testing.T) {
 	for _, mode := range []string{"standalone", "paired"} {
-		cases := []string{"lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished"}
+		cases := []string{"lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished", "mixed-success", "mixed-split", "mixed-required", "mixed-cancel", "mixed-invalid", "mixed-oversize", "mixed-unknown", "mixed-missing"}
 		if mode == "paired" {
-			cases = append(cases, "limit-low", "limit-high", "slow", "prior-normal", "prior-withdraw", "prior-current", "prior-target", "mixed-split", "mixed-required", "mixed-invalid")
+			cases = append(cases, "limit-low", "limit-high", "slow", "prior-normal", "prior-withdraw", "prior-current", "prior-target")
 			cases = append(cases, "handoff", "partial", "mixed-early", "compare", "forget-during-setup", "mixed-read", "mixed-correct", "mixed-forget")
 		}
 		for _, intent := range cases {
@@ -260,7 +264,13 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		reg.Limits.Hits = 2
 	}
 	prior := strings.HasPrefix(intent, "prior-")
-	duringSplit := intent == "mixed-split" || intent == "mixed-required" || intent == "mixed-invalid"
+	duringSplit := intent == "mixed-split" || intent == "mixed-required" || intent == "mixed-cancel"
+	invalidQuery := map[string]string{
+		"mixed-invalid":  `{"query":"Indigo","intent":"bad"}`,
+		"mixed-missing":  `{"query":"Indigo"}`,
+		"mixed-unknown":  `{"query":"Indigo","source":"unregistered","intent":"lookup"}`,
+		"mixed-oversize": `{"query":"` + strings.Repeat("x", reg.Limits.Query+1) + `","intent":"lookup"}`,
+	}[intent]
 	limit := map[string]int{"limit-low": 2, "limit-high": 10}[intent]
 	if limit != 0 {
 		reg.Limits.Calls = limit
@@ -268,6 +278,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	}
 	var lookups atomic.Int32
 	var oldTarget atomic.Value
+	var uncertainties atomic.Int32
 	compare := intent == "compare" || intent == "forget-during-setup"
 	mixed := strings.HasPrefix(intent, "mixed-")
 	var adapter *setupFixture
@@ -324,8 +335,8 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			if intent == "slow" && slow != (line == "Repeat slowly.") {
 				t.Error("wrong synthesis speed", line, slow)
 			}
-			if intent == "mixed-invalid" && line != "Call the tower." && !strings.Contains(line, "Please separate") {
-				t.Error("invalid split accepted", line)
+			if invalidQuery != "" && strings.Contains(line, "Indigo") {
+				t.Error("invalid lookup returned Primary data")
 			}
 			if intent == "partial" && line != "Partial results include A and B." {
 				t.Error("unqualified comparison", line)
@@ -340,9 +351,9 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				Utterance, Stage, Request, Input string
 				Tools                            []struct{ Name string }
 				Result                           struct {
-					Matches  []memory.Hit
-					Citation memory.Hit
-					Text     string
+					Matches     []memory.Hit
+					Citation    memory.Hit
+					Text, Error string
 				}
 			}
 			if err := json.Unmarshal([]byte(input), &data); err != nil {
@@ -379,12 +390,21 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 					return object{"action": "brief", "line": "Call tower."}, nil
 				case "call":
 					return object{"action": "clear", "line": snap.Clearance}, nil
-				case "again":
+				case "clear error":
+					return object{"action": "correct_error", "line": "Correct the runway."}, nil
+				case "unclear":
+					n := uncertainties.Add(1)
 					raw, _ := json.Marshal(schema)
-					if !strings.Contains(string(raw), "repeat_slowly") {
-						t.Error("missing slow choice")
+					if strings.Contains(string(raw), "repeat_slowly") {
+						if n != 2 && n != 5 {
+							t.Error("slow repeat after ordinary correction or reset", n)
+						}
+						return object{"action": "repeat_slowly", "line": "Repeat slowly."}, nil
 					}
-					return object{"action": "repeat_slowly", "line": "Repeat slowly."}, nil
+					if n == 2 || n == 5 {
+						t.Error("missing slow repeat", n)
+					}
+					return object{"action": "clarify", "line": "Say again."}, nil
 				default:
 					return object{"action": "clarify", "line": "Say again."}, nil
 				}
@@ -454,15 +474,13 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				return object{"action": "clear", "line": snap.Clearance}, nil
 			}
 			action := strings.TrimPrefix(intent, "mixed-")
-			if duringSplit || prior || compare || action == "read" || action == "early" {
+			if intent == "mixed-success" || duringSplit || prior || compare || action == "read" || action == "early" {
 				action = "lookup"
 			}
 			if intent == "unpublished" || intent == "withdraw" || intent == "handoff" {
 				action = "lookup"
 			}
-			if intent == "mixed-invalid" {
-				action = "invalid-intent"
-			}
+
 			if action == "invalid" {
 				action = "forget"
 			}
@@ -485,7 +503,11 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 						}
 					}
 				}
-				return object{"answer": answer, "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"query":"Indigo","intent":"` + action + `"}`}, nil
+				args := `{"query":"Indigo","intent":"` + action + `"}`
+				if invalidQuery != "" {
+					args = invalidQuery
+				}
+				return object{"answer": answer, "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": args}, nil
 			}
 			if intent == "partial" {
 				switch {
@@ -512,6 +534,12 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			}
 			if mixed && strings.Contains(input, `"stage":"briefing"`) {
 				return object{"action": "brief", "line": "Call the tower."}, nil
+			}
+			if invalidQuery != "" {
+				if data.Result.Error != "invalid" || len(data.Result.Matches) > 0 || data.Result.Text != "" {
+					t.Error("invalid query returned data", input)
+				}
+				return object{"tool": "", "arguments": "", "line": "No lookup result."}, nil
 			}
 			if compare {
 				switch {
@@ -587,6 +615,11 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			f.wsCommand("input_audio_buffer.append")
 		}
 		endInput(p.peer, op, request+1, id, len(pcm)/2)
+		if intent == "mixed-split" && id == 3 || intent == "slow" && id == 9 {
+			for prior := 1; prior < id; prior++ {
+				ackTrainingDelete(t, f, "pilot-"+strconv.Itoa(prior))
+			}
+		}
 		f.wsCommand("input_audio_buffer.commit")
 		item := "pilot-" + strconv.Itoa(id)
 		f.provider(f.committed(item))
@@ -599,7 +632,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
 	}
 	if intent == "slow" {
-		for i, text := range []string{"brief", "unclear", "again", "clear error", "call", "unclear", "again"} {
+		for i, text := range []string{"brief", "unclear", "unclear", "clear error", "unclear", "call", "unclear", "unclear"} {
 			send(i+1, text)
 			play()
 		}
@@ -607,9 +640,9 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			p.send(object{"type": activityRequest, "request_id": 120 + i, "op": action, "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": strconv.Itoa(1 + i)})
 			p.until("activity_reply", object{"result": "ok"})
 		}
-		send(8, "brief")
+		send(9, "brief")
 		play()
-		send(9, "unclear")
+		send(10, "unclear")
 		play()
 		return
 	}
@@ -667,6 +700,15 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("missing withdrawal point")
 		}
+		if intent == "mixed-cancel" {
+			p.send(object{"type": activityRequest, "request_id": 120, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+			p.untilWithout("activity_reply", object{"result": "ok"}, "output_audio")
+			close(release)
+			if lessonCalls.Load() != 0 || assessments.Load() != 0 {
+				t.Fatal("cancelled lesson processed")
+			}
+			return
+		}
 		if duringSplit {
 			sources := []*memory.Source{src}
 			if intent == "mixed-required" {
@@ -688,12 +730,11 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			}
 			return
 		}
+	}
+	if duringSplit || intent == "mixed-read" || intent == "mixed-early" || invalidQuery != "" || intent == "mixed-success" {
 		play()
-		if intent == "mixed-invalid" {
-			if lessonCalls.Load() != 0 || assessments.Load() != 0 {
-				t.Fatal("invalid lookup admitted")
-			}
-			return
+		if invalidQuery != "" || intent == "mixed-success" {
+			play()
 		}
 		if intent == "mixed-read" {
 			p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
@@ -864,4 +905,116 @@ func checkMemoryAdapter(t *testing.T, f *setupFixture, reg *memory.Registry, wit
 	req := frame["event_id"]
 	f.provider(object{"type": "response.created", "response": object{"id": "comparison", "metadata": object{"request": req}}})
 	f.provider(object{"type": "response.done", "response": object{"id": "comparison", "status": "completed", "metadata": object{"request": req}, "output": []object{{"type": "function_call", "id": "compare-result", "name": "activity_result", "arguments": `{"tool":"","arguments":"","line":"Compared both notes."}`}}}})
+}
+
+func ackTrainingDelete(t *testing.T, f *realtimeFixture, id string) {
+	t.Helper()
+	if cmd := f.wsCommand("conversation.item.delete"); cmd["item_id"] != id {
+		t.Fatal("wrong retired item", cmd)
+	}
+	f.provider(object{"type": "conversation.item.deleted", "item_id": id})
+}
+
+func TestTrainingProductReturnToGeneral(t *testing.T) {
+	for _, mode := range []string{"standalone", "paired", "missing-ack"} {
+		t.Run(mode, func(t *testing.T) {
+			src, _ := fallonSource(t)
+			reg := memoryFixture(t, src)
+			f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
+				if mode == "standalone" {
+					return lessonFrontendListener{ln, t.Context()}
+				}
+				return &capabilityFixtureListener{Listener: ln}
+			}, nil, func(cfg *serviceConfig) {
+				cfg.fixtureMemory = reg
+				cfg.clientPolicy = true
+				cfg.activitySpeech = activityOwnerFixtureConfig().activitySpeech
+				cfg.activityModel = func(_ context.Context, _ int, instructions, input string, _ object, _ func(string) bool) (object, error) {
+					if strings.Contains(instructions, separateTraining) {
+						return object{"answer": "brief", "request": "", "clarify": false, "coaching": false, "tool": "", "arguments": ""}, nil
+					}
+					if !strings.Contains(input, `"stage":"briefing"`) {
+						t.Error("unexpected lesson stage", input)
+					}
+					return object{"action": "brief", "line": "Call the tower."}, nil
+				}
+			}, realtimeTestTransport{eventDriven: true})
+			p := attachActivityFixture(t, f.ln, false, true, baseDefinitionFeature, baseGeneralFeature, generalFeature)
+			baseRequest(p.peer, p.conversation, 12, "register", "ok", object{"definition": baseDefinitionFixture("", "")})
+			p.send(object{"type": "media_ready", "request_id": 100, "ready": true})
+			p.until("reply", object{"request_id": float64(100), "result": "ok"})
+			p.send(object{"type": "start", "request_id": 101})
+			op := p.until("reply", object{"request_id": float64(101), "result": "ok"})["operation_id"]
+			f.watch(f.peers)
+			if err := p.c.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			selectLesson := func(action string, revision int) {
+				p.send(object{"type": activityRequest, "request_id": 20 + revision, "op": action, "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": strconv.Itoa(revision)})
+				p.until("activity_reply", object{"result": "ok"})
+			}
+			for id, text := range []string{"First General", "brief", "Second General", "brief"} {
+				if id == 1 {
+					selectLesson("start", 0)
+				}
+				if id == 2 {
+					selectLesson("end", 1)
+				}
+				if id == 3 {
+					selectLesson("start", 2)
+				}
+				request := 102 + id*2
+				p.send(object{"type": "utterance_start", "request_id": request, "operation_id": op, "utterance_id": id + 1, "interruption": object{"kind": "none"}})
+				p.until("reply", object{"request_id": float64(request), "result": "ok"})
+				pcm := testPCM(2400, 2)
+				for start := 0; start < len(pcm); start += maxFrame * 2 {
+					sendInputFrame(p.peer, op, id+1, start/2, pcm[start:min(start+maxFrame*2, len(pcm))])
+					f.wsCommand("input_audio_buffer.append")
+				}
+				endInput(p.peer, op, request+1, id+1, len(pcm)/2)
+				if id == 2 && mode == "missing-ack" {
+					if cmd := f.wsCommand("conversation.item.delete"); cmd["item_id"] != "pilot-1" {
+						t.Fatal("wrong pending deletion", cmd)
+					}
+					f.deadline <- time.Now()
+					select {
+					case cmd, ok := <-f.commands:
+						if ok {
+							t.Fatal("provider reused before deletion confirmed", cmd["type"])
+						}
+					case <-f.ctx.Done():
+						t.Fatal("provider did not close")
+					}
+					return
+				}
+				if id == 2 {
+					ackTrainingDelete(t, f, "pilot-1")
+				}
+				if id%2 == 0 {
+					f.wsCommand("session.update")
+				}
+				f.wsCommand("input_audio_buffer.commit")
+				item := "pilot-" + strconv.Itoa(id)
+				f.provider(f.committed(item))
+				f.provider(pilotFinal(item, text))
+				if id%2 == 0 {
+					response := f.wsCommand("response.create")["response"].(object)
+					if response["conversation"] != nil || response["input"] != nil {
+						t.Fatal("lost default General history")
+					}
+					key := "general-" + strconv.Itoa(id)
+					f.provider(responseCreated(key, response["metadata"].(object)["turn"].(string)))
+					f.provider(responsePCM(key, testPCM(1440, 2)))
+					f.provider(responsePartDone(key))
+					f.provider(responseTerminal(key))
+				}
+				p.until("output_audio", nil)
+				done := p.until("output_done", nil)
+				p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
+			}
+			if mode == "paired" {
+				checkPublishedHistory(t, f.ln, p.conversation, "First General", "brief", "Call the tower.", "Second General", "brief", "Call the tower.")
+			}
+		})
+	}
 }

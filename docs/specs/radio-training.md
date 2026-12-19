@@ -88,6 +88,11 @@ only to the corresponding reservation.
 Training owns the split, pinned lesson, role context, attempt and private
 assessment. Rio's [Memory path](rio-memory-sources.md) owns lookup,
 citation verification, edit targets, saves, synchronization and permissions.
+When the answer and a separate lookup are clear, process the answer once
+while the request and required materials remain valid. Lookup failure
+does not invalidate the answer. Common Memory validates the arguments
+and permissions. Ambiguous input still needs clarification, and writes
+retain their existing order and cancellation rules.
 The Activity adapter translates model requests and results. Rio handles
 synthesis, cancellation, delivery and playback confirmation under the
 same voice and withdrawal rules as other Activities. [Published answers](shared-rio-conversation.md#conversation-voice-and-activities)

@@ -13,7 +13,7 @@ type trainingRouter struct {
 	job       *training.Job
 	lesson    training.LessonID
 	last      uint64
-	clarified bool
+	uncertain bool
 }
 
 // The conversation model separates the final user input before assessment.
@@ -84,8 +84,8 @@ func (s *voiceService) resolveTraining(t *trainingTurn, split trainingSplit, acc
 	if c := split.call; c != nil {
 		m := g.memory
 		if _, ok := t.definition.LocalProposals[c.Name]; !ok || !c.Matches(s.operation.state.id, g.token, g.response) ||
-			!m.canCall(c.Name) || m.calls != 0 ||
-			!m.scope.valid() && (answer == "" || g.localMemory == nil || !m.optionalLookup(c)) ||
+			m.calls != 0 ||
+			(!memoryRead(c.Name) || g.localMemory == nil) && (!m.scope.valid() || !m.canCall(c.Name)) ||
 			!g.tools.Available() || g.tools.Count() != 0 || m.ctx != nil && m.ctx.Err() != nil {
 			return true
 		}

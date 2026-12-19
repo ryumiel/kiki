@@ -344,6 +344,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
+	isolatedActivity bool
 	request          *voiceRequest
 	memoryPins       memory.Snapshot
 	general          *general.Snapshot
@@ -2328,7 +2329,7 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 			return err
 		}
 		g.reply = nil
-		g.memory = s.admitMemory(&inputLease{utterance: int(g.token)})
+		g.memory = s.admitMemory(&inputLease{utterance: int(g.token), isolatedActivity: true})
 		s.routeTraining(g, s.config.activityFixtureTranscript(pcm))
 	} else if g.clientTurn != nil {
 		s.submitDeterministicActivity(op, g, pcm)
@@ -2440,7 +2441,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 		reply = &next
 	}
 	s.input = &inputLease{request: s.admitRequest(s.nextToken, p), token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
-		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selection.Revision}
+		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selection.Revision, isolatedActivity: s.trainingActive()}
 	if base != nil && base.general && p.capabilityAccess() {
 		s.input.clock = p.deviceClock()
 	}
@@ -3023,6 +3024,15 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if f.kind == factCleared {
 		s.finishDiscard(in)
 		return
+	}
+	// Transcription still commits input to the provider conversation. Keep
+	// the item on the original Activity lifetime even if End races its ACK.
+	if in.isolatedActivity {
+		if in.memory != nil && in.memory.scope.lifetime != nil && in.memory.scope.lifetime == s.memoryScope {
+			s.rememberScopedItem(in.memory.scope.lifetime, f.item)
+		} else {
+			s.discardRejectedItem(f.item)
+		}
 	}
 	// A matching commit receipt retires the input deadline. A superseded
 	// commit can still produce a reply, but cannot authorize delivery.

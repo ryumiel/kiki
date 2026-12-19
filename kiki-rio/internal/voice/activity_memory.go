@@ -52,7 +52,7 @@ func (x *activityMemory) proposal(result object, def interaction.Definition) (*c
 	}
 	g := x.reply.generation
 	var args object
-	if _, ok := def.LocalProposals[name]; !ok || !memoryName(name) || g.memory == nil || json.Unmarshal([]byte(raw), &args) != nil || args == nil {
+	if _, ok := def.LocalProposals[name]; !ok || !memoryName(name) || g.memory == nil || !memoryRead(name) && (json.Unmarshal([]byte(raw), &args) != nil || args == nil) {
 		return nil, false
 	}
 	id := "activity-" + strconv.FormatUint(g.token, 10) + "-" + strconv.Itoa(int(g.memory.calls))
@@ -91,28 +91,31 @@ func (x *activityMemory) memoryResult(s *voiceService, e memoryCompletion) {
 		x.evidence = append(x.evidence, e.result)
 	}
 	r.continueModel = func(result object) {
-		if !m.scope.valid() {
+		fail := func() {
 			if !x.resumeIndependent(e.call.Name) {
 				s.failActivityReply(r)
 			}
+		}
+		if !m.scope.valid() {
+			fail()
 			return
 		}
 		call, ok := x.proposal(result, def)
 		line, valid := result["line"].(string)
 		if !valid || !ok || len(result) != 3 {
-			s.failActivityReply(r)
+			fail()
 			return
 		}
 		if call != nil {
 			if line != "" || !g.tools.Accepts(call, g.response) {
-				s.failActivityReply(r)
+				fail()
 				return
 			}
 			s.startMemory(g, call)
 			return
 		}
 		if strings.TrimSpace(line) == "" || utf8.RuneCountInString(line) > 1600 {
-			s.failActivityReply(r)
+			fail()
 			return
 		}
 		x.announcement = line
