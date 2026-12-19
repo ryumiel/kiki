@@ -174,12 +174,7 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 			next(job.result)
 			return
 		}
-		text, role, ok := r.model(job.result)
-		if !ok {
-			s.failActivityReply(r)
-			return
-		}
-		s.speakActivityReply(r, text, role)
+		s.deliverActivityDecision(r, job.result)
 		return
 	}
 	if !s.currentRequest(job.audioGen) {
@@ -197,6 +192,15 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 		return
 	}
 	s.deliverActivitySpeech(job)
+}
+
+func (s *voiceService) deliverActivityDecision(reply *activityReply, decision object) {
+	text, role, ok := reply.model(decision)
+	if !ok {
+		s.failActivityReply(reply)
+		return
+	}
+	s.speakActivityReply(reply, text, role)
 }
 
 func (s *voiceService) speakActivityReply(r *activityReply, text, role string) {

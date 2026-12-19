@@ -100,7 +100,10 @@ Check instructor input, public speech, citations and live and restored shared
 history for zero rubric markers or private reasoning. Delay the advisory
 through a retry. It neither blocks public dialogue nor replaces the newer
 result or changes progression. Accept only findings applicable to the
-original stage. An invalid or failed evaluation is unavailable for review.
+original stage. Exercise status alone, one or several items, duplicates,
+unsupported and cross-stage items, and details contradicting the status.
+Verify that a valid status survives and review offers only supported advice.
+Test unavailable status and provider failure separately from uncertainty.
 
 ### Revision and permission cases for 12-B and 12-C
 
@@ -131,8 +134,12 @@ Discard late results and require a fresh validated start after recovery.
 
 ## Separating an answer from a Memory request
 
-For 12-D, let the model separate explicit user intent from the answer on
-the single admitted turn. Route only the answer to Training and only the
+On both product paths count model requests and actual Memory operations.
+The responding lesson role distinguishes explicit Memory intent while
+deciding the response. Expect zero preliminary classification calls on
+every turn. Briefing, help, review and ordinary answers use zero Memory
+operations. Verify Instructor guidance and the private rubric remain
+confined to their own roles. No assessment can trigger a tool. Route only the answer to Training and only the
 requested operation to the common [Memory path](rio-memory-sources.md).
 An internal assessment cannot authorize a write or transfer. Personal
 preferences and user-requested Feedback belong in Primary. Attempts,
@@ -160,7 +167,7 @@ announcement alone advances nothing. Retry only the failed save and
 expect zero additional assessments, attempts or transitions.
 
 The [Rio turn](../../kiki-rio/internal/voice/training_turn.go)
-accepts one conversation model decision per generation. The answer and
+accepts one initial role decision per generation. The answer and
 request must be separate excerpts of the final input, in either order.
 Rio associates the answer with a fresh lesson attempt. Only the Memory
 tool receives the record proposal. A lookup continuation or save receipt

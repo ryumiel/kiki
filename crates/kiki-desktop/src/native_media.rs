@@ -1066,7 +1066,7 @@ struct OutputRings {
     reported_starvation_events: AtomicU64,
     samples: UnsafeCell<HeapCons<f32>>,
     deliveries: UnsafeCell<HeapProd<Delivery>>,
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     first_non_silent_handoff: std::sync::OnceLock<std::time::Instant>,
 }
 impl OutputRings {
@@ -1270,7 +1270,7 @@ impl PlaybackCallback {
                 mark_callback_error(&self.faulted, &self.fault_code, MediaError::Device);
             }
         } else {
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             if self.rings.first_non_silent_handoff.get().is_none()
                 && buffer[..frames * channels]
                     .iter()
@@ -1339,7 +1339,7 @@ fn output_rings() -> (
             reported_starvation_events: AtomicU64::new(0),
             samples: UnsafeCell::new(sample_consumer),
             deliveries: UnsafeCell::new(delivery_producer),
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             first_non_silent_handoff: std::sync::OnceLock::new(),
         }),
         Arc::new(Mutex::new(deliveries)),
@@ -2271,12 +2271,21 @@ impl DeviceMedia {
         media.policy.ended = true;
         media
     }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn test_idle_with_output(output_id: &str) -> Result<Self, MediaError> {
+        #[cfg(windows)]
+        if file_audio::device().is_some() {
+            return Err(MediaError::Device);
+        }
         let output = find_device(output_id, false)?;
         let config = output
             .default_output_config()
             .map_err(|_| MediaError::Device)?;
+        #[cfg(windows)]
+        if config.sample_format() != cpal::SampleFormat::F32 {
+            return Err(MediaError::Device);
+        }
+        #[cfg(target_os = "macos")]
         timing::properties(
             &output.id().map_err(|_| MediaError::Device)?.1,
             config.sample_rate(),
@@ -2389,7 +2398,7 @@ impl DeviceMedia {
         )?);
         Ok(())
     }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn test_capture_samples(&self, samples: &[f32]) {
         self.input
             .as_ref()
@@ -2507,7 +2516,7 @@ impl DeviceMedia {
             .monitor_step(1_100_000_000, 2.0, Accounting::fixture(1))
             .unwrap();
     }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn test_first_non_silent_handoff(&self) -> Option<std::time::Instant> {
         self.output
             .as_ref()?
@@ -2831,6 +2840,25 @@ mod tests {
         session.queue(OP, "1", 0, &[500; 480]).unwrap();
         session.done(OP, "1", 480).unwrap();
         session.callback().render(&mut [0.0; 960], 1, 1_020_000_000);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_handoff_clock_skips_silence_and_keeps_first_non_silent_callback() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[0; 480]).unwrap();
+        session.queue(OP, "1", 480, &[500; 480]).unwrap();
+        session.queue(OP, "1", 960, &[500; 480]).unwrap();
+        session.done(OP, "1", 1440).unwrap();
+        let mut render = windows_output_driver(&session);
+        let clock = &session.callback_rings.first_non_silent_handoff;
+        render(480, 1_000_000_000);
+        assert!(clock.get().is_none());
+        render(960, 1_010_000_000);
+        let first = *clock.get().expect("first non-silent callback");
+        render(960, 1_030_000_000);
+        assert_eq!(clock.get(), Some(&first));
     }
 
     #[cfg(windows)]

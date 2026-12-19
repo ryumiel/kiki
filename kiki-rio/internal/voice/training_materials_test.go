@@ -260,7 +260,7 @@ func TestTrainingMaterials(t *testing.T) {
 	if stage, _ := a.router.job.Scene(a.router.lesson); stage != training.Readback || s.operation.activityPlaybackDeadline != nil {
 		t.Error("valid playback lost or deadline left active after rebind")
 	}
-	f.private <- object{"status": "correct", "item": "none"}
+	f.private <- object{"status": "correct"}
 	f.event()
 	if attempt, _ := a.router.job.Review(a.router.lesson); attempt.Assessment != "correct" || attempt.Attempt != 1 || f.grades.Load() != 1 || len(f.publicInput) != 2 || len(f.spoken) != 2 {
 		t.Error("assessment left pending after rebind")
@@ -275,7 +275,7 @@ func TestTrainingMaterials(t *testing.T) {
 	readback := s.generationFor(s.input.request)
 	s.input, peer.input = nil, 0
 	f.result = object{"action": "finish", "line": a.snapshot.Completion}
-	if !s.respondTraining(readback, "confirmed readback", false) || s.respondTraining(readback, "confirmed readback", false) {
+	if !s.respondTraining(readback, "confirmed readback", false, nil) || s.respondTraining(readback, "confirmed readback", false, nil) {
 		t.Fatal("readback admission")
 	}
 	f.audio()
@@ -288,7 +288,7 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	replace()
 	f.heard()
-	f.private <- object{"status": "correct", "item": "none"}
+	f.private <- object{"status": "correct"}
 	f.event()
 	f.stage(training.Readback)
 	if attempt, _ := f.router.job.Review(f.router.lesson); attempt.Assessment != "" {
@@ -429,7 +429,7 @@ func TestTrainingMaterials(t *testing.T) {
 				t.Fatal("expired check retired the lesson", loss, err)
 			}
 		}
-		if active.respondTraining(gen, "begin", false) || !errors.Is(context.Cause(lost.ctx), errInstructionRead) ||
+		if active.respondTraining(gen, "begin", false, nil) || !errors.Is(context.Cause(lost.ctx), errInstructionRead) ||
 			active.activities.selection.ID != "" || active.activeRequest != nil || active.lessonMaterials != nil {
 			t.Fatal("unavailable pin left the Activity or request active", loss)
 		}
@@ -476,7 +476,7 @@ func TestTrainingMaterials(t *testing.T) {
 			active.turn("call", object{"action": "clear", "line": lesson.snapshot.Clearance}, false)
 			active.audio()
 			active.heard()
-			active.private <- object{"status": "correct", "item": "none"}
+			active.private <- object{"status": "correct"}
 		} else {
 			active.turn("begin", object{"action": "brief", "line": "Begin."}, false)
 		}
@@ -711,7 +711,7 @@ func TestTrainingMaterials(t *testing.T) {
 	owner.turn("call", object{"action": "clear", "line": a.snapshot.Clearance}, false)
 	owner.audio()
 	owner.heard()
-	owner.private <- object{"status": "correct", "item": "none"}
+	owner.private <- object{"status": "correct"}
 	owner.event()
 	history := owner.shared.Snapshot()
 	if len(history) != 2 || history[0].payload["text"] != "Call the tower." || history[1].payload["text"] != a.snapshot.Clearance {
@@ -906,7 +906,7 @@ func TestTrainingMaterials(t *testing.T) {
 		if phase == "reject" {
 			f.audio()
 			f.heard()
-			f.private <- object{"status": "correct", "item": "none"}
+			f.private <- object{"status": "correct"}
 			f.event()
 			if a, ok := f.router.job.Review(f.router.lesson); !ok || a.Attempt != 1 || a.Assessment != "correct" || f.grades.Load() != 1 {
 				t.Fatal("lost original assessment", a)

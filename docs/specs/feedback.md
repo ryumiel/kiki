@@ -28,8 +28,8 @@ additional write. Identical wording alone cannot establish request identity.
   directory, separate original or ledger appears. Verify ordinary search,
   correction and maintenance of the saved observation.
 - Check Frontend and Integration with and without a model. Base conversation
-  and PTT operate independently of the Training observer. When Training is
-  available, verify activity observation and command results.
+  and PTT work with shared Rio Activity controls. Check selection and
+  command results during Training and after End.
 - Check independent text turn cancellation and completion, then run a real
   Supporting Task through the maintenance worker with a scripted provider.
   A cancelled task must leave Primary unchanged.

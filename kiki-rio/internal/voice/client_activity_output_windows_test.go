@@ -48,13 +48,6 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 			if emit != nil {
 				return nil, errors.New("unexpected partial lesson speech")
 			}
-			if strings.Contains(instructions, separateTraining) {
-				var data struct{ Utterance string }
-				if err := json.Unmarshal([]byte(input), &data); err != nil {
-					return nil, err
-				}
-				return object{"answer": data.Utterance, "request": "", "clarify": false, "coaching": false, "tool": "", "arguments": ""}, nil
-			}
 			if lane == 1 {
 				held.Do(func() { close(advisoryHeld) })
 				<-ctx.Done()
@@ -62,14 +55,14 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 			}
 			switch calls.Add(1) {
 			case 1:
-				return object{"action": "brief", "line": "Contact tower."}, nil
+				return lessonResult("brief", "Contact tower."), nil
 			case 2:
-				return object{"action": "clear", "line": snap.Clearance}, nil
+				return lessonResult("clear", snap.Clearance), nil
 			case 3:
 				close(directorHeld)
 				select {
 				case <-directorRelease:
-					return object{"action": "finish", "line": snap.Completion}, nil
+					return lessonResult("finish", snap.Completion), nil
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}

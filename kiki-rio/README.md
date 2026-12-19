@@ -324,7 +324,7 @@ Measure device handoff and audible playback separately. The desktop RT-06 cohort
 is for formal qualification or regression investigation. See
 [Radio Training](../docs/specs/radio-training.md#rt-06--desktop-radio-response-latency).
 
-On macOS, the ignored [live desktop driver](../crates/kiki-desktop/src/client_transport_live_training_driver.rs)
+On Windows and macOS, the ignored [live desktop driver](../crates/kiki-desktop/src/client_transport_live_training_driver.rs)
 uses an enrolled Frontend profile directory in `KIKI_NATIVE_ENDPOINT` and
 `tls+v3://IP:PORT` in `KIKI_RIO_CLIENT_ENDPOINT`. Select a real output in
 `KIKI_TEST_OUTPUT_ID` and a directory of prepared mono PCM16LE inputs in
@@ -333,6 +333,24 @@ then send `turn` commands with a case ID and absolute PCM path. Record
 `wire_first_pcm_ms` from the final utterance write and `handoff_ms` from
 release to the first non-silent output callback. Record `first_pcm_ms` as
 the separate release-to-PCM interval. End the activity with `training-end`.
+
+From the repository root run
+`cargo test -p kiki-desktop --bin kiki-desktop live_desktop_training_driver -- --ignored --nocapture`.
+Set `KIKI_TEST_INVENTORY_ONLY=1` for a device list without playback. For a live
+run, unset it and confirm the selected output and volume first. The driver
+injects prepared microphone samples and plays the reply on the selected device.
+Windows uses the WASAPI output callback and rejects the file-audio fixture.
+For an isolated Windows loopback run, set `KIKI_TEST_ENROLL=1` with a dedicated
+test profile path. On the `invite` event, supply the one-time pairing code on
+private standard input. Keep the code out of commands and logs. An existing
+enrollment in that test profile can be reused.
+
+Send one JSON object per line. For example, after `{"op":"training-start"}`
+and `{"op":"start"}`, send
+`{"op":"turn","id":"brief","path":"D:/lesson/brief.pcm"}`.
+Use 24 kHz inputs by default. Preserve `turn_failed` events and timeouts
+alongside completed turns. A playback failure reported by Rio can precede
+the driver deadline. Finish with `training-end`, `end` and `quit`.
 
 The legacy standalone measurement fixture still checks protocol correlation
 against a synthetic peer:

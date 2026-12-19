@@ -57,6 +57,10 @@ func (l lessonFrontendListener) Accept() (net.Conn, error) {
 	return newSupervisedFrontendConn(l.ctx, c), nil
 }
 
+func lessonResult(action, line string) object {
+	return object{"action": action, "line": line, "answer": "", "request": "", "tool": "", "arguments": ""}
+}
+
 func TestTrainingProduct(t *testing.T) {
 	t.Run("paired", func(t *testing.T) { exerciseTrainingProduct(t, false) })
 	t.Run("standalone", func(t *testing.T) { exerciseTrainingProduct(t, true) })
@@ -66,7 +70,7 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 	snap := fallonSnapshot("a", card)
 	primary, _ := changeRepositories(t)
 	r := memoryFixture(t, src, primary)
-	var assessments, saves atomic.Int32
+	var assessments, saves, public, handoffs atomic.Int32
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		if standalone {
 			return lessonFrontendListener{ln, t.Context()}
@@ -91,36 +95,47 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 			if err := json.Unmarshal([]byte(input), &data); err != nil {
 				t.Error(err)
 			}
-			if strings.Contains(instructions, separateTraining) {
-				answer, request, _ := strings.Cut(data["utterance"].(string), " / ")
-				res := object{"answer": answer, "request": request, "clarify": false, "coaching": answer == "review", "tool": "", "arguments": ""}
-				if request != "" {
-					res["tool"] = "memory_change"
-					res["arguments"] = recordFeedback
-				}
-				return res, nil
-			}
 			if lane == 1 {
-				assessments.Add(1)
-				return object{"status": "correct", "item": "none"}, nil
-			}
-			switch data["stage"] {
-			case "briefing":
-				return object{"action": "brief", "line": "Call the tower."}, nil
-			case "initial_call":
-				if data["input"] != "call" {
-					t.Error("mixed input", input)
+				if data["input"] != "call" && data["input"] != "readback" || data["tools"] != nil {
+					t.Error("unexpected assessment context", input)
 				}
-				return object{"action": "clear", "line": snap.Clearance}, nil
+				assessments.Add(1)
+				return object{"status": "correct"}, nil
+			}
+			if data["input"] == "help" && data["utterance"] == nil {
+				if data["tools"] != nil || !strings.Contains(instructions, "Flight Instructor") {
+					t.Error("wrong coaching context")
+				}
+				handoffs.Add(1)
+				return object{"line": "Include your runway."}, nil
+			}
+			public.Add(1)
+			if !strings.Contains(instructions, "Fallon departure lesson card") {
+				t.Error("unexpected classification call")
+			}
+			switch data["utterance"] {
+			case "brief":
+				return lessonResult("brief", "Call the tower."), nil
+			case "help":
+				return lessonResult("coach", ""), nil
+			case "save feedback":
+				return object{"action": "memory", "line": "", "answer": "", "request": "save feedback", "tool": "memory_change", "arguments": recordFeedback}, nil
+			case "ambiguous":
+				return lessonResult("separate", ""), nil
+			case "call / save feedback":
+				if data["stage"] != "initial_call" {
+					t.Error("unexpected progress", input)
+				}
+				return object{"action": "clear", "line": snap.Clearance, "answer": "call", "request": "save feedback", "tool": "memory_change", "arguments": recordFeedback}, nil
 			case "readback":
-				return object{"action": "finish", "line": snap.Completion}, nil
-			case "complete":
+				return lessonResult("finish", snap.Completion), nil
+			case "review":
 				if data["answer"] != "readback" {
 					t.Error("review", input)
 				}
-				return object{"line": "Reviewed."}, nil
+				return lessonResult("coach", "Reviewed."), nil
 			}
-			t.Error("unknown role", input)
+			t.Error("unexpected public model input", input)
 			return nil, nil
 		}
 	})
@@ -150,7 +165,7 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 		done := p.until("output_done", nil)
 		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
 	}
-	for i, text := range []string{"brief", "call / save feedback", "readback", "review"} {
+	for i, text := range []string{"brief", "help", "save feedback", "ambiguous", "call / save feedback", "readback", "review"} {
 		id := i + 1
 		p.send(object{"type": "utterance_start", "request_id": 102 + i*2, "operation_id": op, "utterance_id": id, "interruption": object{"kind": "none"}})
 		p.until("reply", object{"request_id": float64(102 + i*2), "result": "ok"})
@@ -160,9 +175,10 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 			f.wsCommand("input_audio_buffer.append")
 		}
 		endInput(p.peer, op, 103+i*2, id, len(pcm)/2)
-		if !standalone && id == 3 {
-			ackTrainingDelete(t, f, "utterance1")
-			ackTrainingDelete(t, f, "utterance2")
+		if !standalone && text == "readback" {
+			for n := 1; n < id; n++ {
+				ackTrainingDelete(t, f, "utterance"+strconv.Itoa(n))
+			}
 		}
 		f.wsCommand("input_audio_buffer.commit")
 		item := "utterance" + strconv.Itoa(id)
@@ -170,7 +186,7 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 		f.provider(pilotFinal(item, text))
 		f.provider(pilotFinal(item, text))
 		play()
-		if i == 1 {
+		if text == "call / save feedback" {
 			play()
 			if !standalone {
 				if err := p.c.Close(); err != nil {
@@ -184,8 +200,8 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 			}
 		}
 	}
-	if assessments.Load() != 2 || saves.Load() != 1 {
-		t.Fatal(assessments.Load(), saves.Load())
+	if public.Load() != 7 || handoffs.Load() != 1 || assessments.Load() != 2 || saves.Load() != 2 {
+		t.Fatal(public.Load(), handoffs.Load(), assessments.Load(), saves.Load())
 	}
 	p.send(object{"type": activityRequest, "request_id": 120, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 	if reply := p.until("activity_reply", nil); reply["result"] != "ok" {
@@ -344,6 +360,9 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		cfg.clientPolicy = true
 		speak := activityOwnerFixtureConfig().activitySpeech
 		cfg.activitySpeech = func(ctx context.Context, line string, slow bool) ([]byte, error) {
+			if line == snap.Clearance {
+				lessonCalls.Add(1)
+			}
 			if intent == "slow" && slow != (line == "Repeat slowly.") {
 				t.Error("wrong synthesis speed", line, slow)
 			}
@@ -373,7 +392,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			}
 			if limit != 0 {
 				if data.Utterance != "" {
-					return object{"answer": "", "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_list", "arguments": "{}"}, nil
+					return object{"answer": "", "request": "nickname", "action": "memory", "line": "", "tool": "memory_list", "arguments": "{}"}, nil
 				}
 				offered := false
 				for _, tool := range data.Tools {
@@ -391,19 +410,16 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				return object{"tool": "", "arguments": "", "line": "Done."}, nil
 			}
 			if intent == "slow" {
-				if data.Utterance != "" {
-					return object{"answer": data.Utterance, "request": "", "clarify": false, "coaching": false, "tool": "", "arguments": ""}, nil
-				}
 				if lane == 1 {
-					return object{"status": "unclear", "item": "none"}, nil
+					return object{"status": "unclear"}, nil
 				}
-				switch data.Input {
+				switch data.Utterance {
 				case "brief":
-					return object{"action": "brief", "line": "Call tower."}, nil
+					return lessonResult("brief", "Call tower."), nil
 				case "call":
-					return object{"action": "clear", "line": snap.Clearance}, nil
+					return lessonResult("clear", snap.Clearance), nil
 				case "clear error":
-					return object{"action": "correct_error", "line": "Correct the runway."}, nil
+					return lessonResult("correct_error", "Correct the runway."), nil
 				case "unclear":
 					n := uncertainties.Add(1)
 					raw, _ := json.Marshal(schema)
@@ -411,28 +427,28 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 						if n != 2 && n != 5 {
 							t.Error("slow repeat after ordinary correction or reset", n)
 						}
-						return object{"action": "repeat_slowly", "line": "Repeat slowly."}, nil
+						return lessonResult("repeat_slowly", "Repeat slowly."), nil
 					}
 					if n == 2 || n == 5 {
 						t.Error("missing slow repeat", n)
 					}
-					return object{"action": "clarify", "line": "Say again."}, nil
+					return lessonResult("clarify", "Say again."), nil
 				default:
-					return object{"action": "clarify", "line": "Say again."}, nil
+					return lessonResult("clarify", "Say again."), nil
 				}
 			}
 			if data.Utterance == "again" {
 				if intent == "prior-current" {
-					return object{"answer": "", "request": "again", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"query":"Indigo","intent":"lookup"}`}, nil
+					return object{"answer": "", "request": "again", "action": "memory", "line": "", "tool": "memory_search", "arguments": `{"query":"Indigo","intent":"lookup"}`}, nil
 				}
 				if intent == "prior-target" {
 					raw, _ := json.Marshal(object{"action": "forget", "target": oldTarget.Load(), "original": "Call me Indigo", "text": ""})
-					return object{"answer": "", "request": "again", "clarify": false, "coaching": false, "tool": "memory_change", "arguments": string(raw)}, nil
+					return object{"answer": "", "request": "again", "action": "memory", "line": "", "tool": "memory_change", "arguments": string(raw)}, nil
 				}
 				if strings.Contains(input, "Indigo") {
 					t.Error("prior result in next split")
 				}
-				return object{"answer": "", "request": "again", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
+				return object{"answer": "", "request": "again", "action": "memory", "line": "", "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
 			}
 			if data.Request == "again" {
 				if prior {
@@ -463,27 +479,27 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				if data.Stage != "readback" {
 					t.Error("independent lesson did not advance", data.Stage)
 				}
-				return object{"answer": "readback", "request": "", "clarify": false, "coaching": false, "tool": "", "arguments": ""}, nil
+				return lessonResult("finish", snap.Completion), nil
 			}
-			if data.Stage == "readback" && mixed {
-				if lane == 1 {
-					return object{"status": "correct", "item": "none"}, nil
+			if lane == 1 {
+				if data.Stage == "initial_call" {
+					if data.Input != "call" {
+						t.Error("mixed assessment input", input)
+					}
+					assessments.Add(1)
+				} else if data.Stage != "readback" {
+					t.Error("unexpected assessment", input)
 				}
-				return object{"action": "finish", "line": snap.Completion}, nil
+				return object{"status": "correct"}, nil
 			}
-			if data.Utterance == "brief" || data.Utterance == "call" {
-				if data.Utterance == "call" && data.Stage != "initial_call" {
+			if data.Utterance == "brief" {
+				return lessonResult("brief", "Call the tower."), nil
+			}
+			if data.Utterance == "call" {
+				if data.Stage != "initial_call" {
 					t.Error("wrong stage on fresh input", data.Stage)
 				}
-				return object{"answer": data.Utterance, "request": "", "clarify": false, "coaching": false, "tool": "", "arguments": ""}, nil
-			}
-			if mixed && data.Stage == "initial_call" && !strings.Contains(instructions, separateTraining) {
-				if lane == 1 {
-					assessments.Add(1)
-					return object{"status": "correct", "item": "none"}, nil
-				}
-				lessonCalls.Add(1)
-				return object{"action": "clear", "line": snap.Clearance}, nil
+				return lessonResult("clear", snap.Clearance), nil
 			}
 			action := strings.TrimPrefix(intent, "mixed-")
 			if worker || intent == "mixed-success" || duringSplit || prior || compare || action == "read" || action == "early" {
@@ -496,12 +512,12 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			if action == "invalid" {
 				action = "forget"
 			}
-			if strings.Contains(instructions, separateTraining) {
+			if data.Utterance != "" {
 				if intent == "partial" {
-					return object{"answer": "", "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"source":"fallon","query":"checkpoint","intent":"lookup"}`}, nil
+					return object{"answer": "", "request": "nickname", "action": "memory", "line": "", "tool": "memory_search", "arguments": `{"source":"fallon","query":"checkpoint","intent":"lookup"}`}, nil
 				}
 				if intent == "fallon" {
-					return object{"answer": "", "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
+					return object{"answer": "", "request": "nickname", "action": "memory", "line": "", "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
 				}
 				answer := ""
 				if mixed {
@@ -519,7 +535,12 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				if invalidQuery != "" {
 					args = invalidQuery
 				}
-				return object{"answer": answer, "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": args}, nil
+				res := lessonResult("memory", "")
+				if mixed {
+					res = lessonResult("clear", snap.Clearance)
+				}
+				res["answer"], res["request"], res["tool"], res["arguments"] = answer, "nickname", "memory_search", args
+				return res, nil
 			}
 			if intent == "partial" {
 				switch {
@@ -544,9 +565,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				}
 				return object{"tool": "", "arguments": "", "line": "Found."}, nil
 			}
-			if mixed && strings.Contains(input, `"stage":"briefing"`) {
-				return object{"action": "brief", "line": "Call the tower."}, nil
-			}
+
 			if invalidQuery != "" {
 				if data.Result.Error != "invalid" || len(data.Result.Matches) > 0 || data.Result.Text != "" {
 					t.Error("invalid query returned data", input)
@@ -971,22 +990,23 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 					return speak(ctx, text, slow)
 				}
 				cfg.activityModel = func(ctx context.Context, lane int, instructions, input string, _ object, _ func(string) bool) (object, error) {
-					if strings.Contains(instructions, separateTraining) {
+					if strings.Contains(input, `"utterance":`) {
 						if mixed && strings.Contains(input, `"stage":"initial_call"`) {
+							attempts.Add(1)
 							if withdrawn {
 								withdraw(ctx)
 							}
-							return object{"answer": "call", "request": "again", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
+							return object{"answer": "call", "request": "again", "action": "clear", "line": snap.Clearance, "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
 						}
-						return object{"answer": "brief", "request": "", "clarify": false, "coaching": false, "tool": "", "arguments": ""}, nil
+						return lessonResult("brief", "Call the tower."), nil
 					}
 					if mixed && strings.Contains(input, `"stage":"initial_call"`) {
 						if lane == 1 {
 							assessments.Add(1)
-							return object{"status": "correct", "item": "none"}, nil
+							return object{"status": "correct"}, nil
 						}
-						attempts.Add(1)
-						return object{"action": "clear", "line": snap.Clearance}, nil
+						t.Error("duplicate role call")
+						return nil, nil
 					}
 					if mixed && strings.Contains(input, "guide.md") {
 						if strings.Contains(input, "Indigo") {

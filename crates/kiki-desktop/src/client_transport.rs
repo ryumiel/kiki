@@ -76,7 +76,7 @@ mod client_transport_offline_peer_driver;
 #[path = "client_transport_file_audio_driver.rs"]
 mod client_transport_file_audio_driver;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 #[path = "client_transport_live_training_driver.rs"]
 mod client_transport_live_training_driver;
 
@@ -239,9 +239,9 @@ pub(crate) enum Command {
     ),
     #[cfg(target_os = "ios")]
     EnableAudio(String, Reply),
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     InjectSamples(Vec<f32>),
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     InspectMedia(oneshot::Sender<Value>),
     #[cfg(all(test, target_os = "macos"))]
     AwaitOutputDone(oneshot::Sender<()>),
@@ -841,7 +841,7 @@ struct Worker {
     last_heartbeat: Instant,
     next_attach: Instant,
     last_progress: Instant,
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     live_metrics: LiveMetrics,
     #[cfg(all(test, target_os = "macos"))]
     await_output_done: Option<oneshot::Sender<()>>,
@@ -849,12 +849,13 @@ struct Worker {
     await_playback: Option<oneshot::Sender<()>>,
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 #[derive(Default)]
 struct LiveMetrics {
     released: Option<Instant>,
     utterance_written: Option<Instant>,
     wire_first_pcm_ms: Option<f64>,
+    playback_unavailable: bool,
     first_pcm_ms: Option<f64>,
     first_non_silent_sample: Option<u64>,
     first_non_silent_played_ms: Option<f64>,
@@ -967,7 +968,7 @@ impl Worker {
             last_heartbeat: now,
             next_attach: now,
             last_progress: now,
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             live_metrics: LiveMetrics::default(),
             #[cfg(all(test, target_os = "macos"))]
             await_output_done: None,
@@ -1614,7 +1615,7 @@ impl Worker {
                 let _ = entered.send(());
                 let _ = resume.recv();
             }
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             Command::InjectSamples(samples) => {
                 if let Some(media) = &self.media {
                     media.test_capture_samples(&samples);
@@ -1636,7 +1637,7 @@ impl Worker {
                     assert!(self.await_playback.replace(reply).is_none());
                 }
             }
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             Command::InspectMedia(reply) => {
                 let _ = reply.send(json!({
                     "capturing": self.media.as_ref().is_some_and(DeviceMedia::is_capturing),
@@ -1654,6 +1655,7 @@ impl Worker {
                         "first_non_silent_played_ms": self.live_metrics.first_non_silent_played_ms,
                         "first_non_silent_handoff_ms": self.live_metrics.first_non_silent_handoff_ms,
                         "completed": self.live_metrics.completed,
+                        "playback_unavailable": self.live_metrics.playback_unavailable,
                         "played": self.live_metrics.played,
                         "queued_while_held": self.live_metrics.queued_while_held,
                         "output_id": self.live_metrics.output_id,
@@ -2269,7 +2271,7 @@ impl Worker {
                     if let Some(id) = line.request_id {
                         if let Some(pending) = self.pending.get_mut(&id) {
                             pending.sent = true;
-                            #[cfg(all(test, target_os = "macos"))]
+                            #[cfg(all(test, any(windows, target_os = "macos")))]
                             if pending.kind == "ptt_release"
                                 && line.sent + count == line.bytes.len()
                                 && self.endpoint.is_v3()
@@ -3703,6 +3705,10 @@ impl Worker {
                     return;
                 }
                 let reason = value["reason"].as_str().unwrap_or("unknown");
+                #[cfg(all(test, any(windows, target_os = "macos")))]
+                if reason == "activity_playback_unavailable" {
+                    self.live_metrics.playback_unavailable = true;
+                }
                 if self.endpoint.is_v3() && !self.update_v3_status(&value) {
                     return;
                 }
@@ -4166,7 +4172,7 @@ impl Worker {
                         {
                             self.owned.lock().capture_admissions += 1;
                         }
-                        #[cfg(all(test, target_os = "macos"))]
+                        #[cfg(all(test, any(windows, target_os = "macos")))]
                         {
                             self.live_metrics = LiveMetrics::default();
                         }
@@ -4357,7 +4363,7 @@ impl Worker {
             self.advertise_media_ready();
             return;
         }
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(test, any(windows, target_os = "macos")))]
         if input.as_deref() == Some("fixture mic") {
             if let Some(output) = output.as_deref() {
                 match DeviceMedia::test_idle_with_output(output) {
@@ -4513,7 +4519,7 @@ impl Worker {
         if !v3 && !self.feed_output(id, start, &pcm) {
             return;
         }
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(test, any(windows, target_os = "macos")))]
         if let Some(released) = self.live_metrics.released {
             self.live_metrics.output_id = Some(id);
             if self.live_metrics.pcm.len().saturating_add(bytes.len()) <= 5_760_000 {
@@ -4684,7 +4690,7 @@ impl Worker {
                         return;
                     }
                 };
-                #[cfg(all(test, target_os = "macos"))]
+                #[cfg(all(test, any(windows, target_os = "macos")))]
                 {
                     assert!(
                         self.live_metrics.cursor_timeline.len() < 2400,
@@ -4812,7 +4818,7 @@ impl Worker {
         Ok((Some(output.id), cursor))
     }
     fn release(&mut self) {
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(test, any(windows, target_os = "macos")))]
         {
             self.live_metrics = LiveMetrics {
                 released: Some(Instant::now()),
@@ -5128,7 +5134,7 @@ impl Worker {
                     .admit_test(operation, &id.to_string(), 24_000, 1)
                     .is_ok();
             }
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             if self.snapshot.lock().selected_input.as_deref() == Some("fixture mic") {
                 let rate = match std::env::var("KIKI_TEST_CAPTURE_RATE").as_deref() {
                     Ok("48000") => 48_000,
@@ -5183,7 +5189,7 @@ impl Worker {
         if self.input.release().is_none() {
             return true;
         }
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(test, any(windows, target_os = "macos")))]
         {
             self.live_metrics = LiveMetrics {
                 released: Some(Instant::now()),
@@ -5314,7 +5320,7 @@ impl Worker {
                 if self.queue(value, true).is_err() {
                     return false;
                 }
-                #[cfg(all(test, target_os = "macos"))]
+                #[cfg(all(test, any(windows, target_os = "macos")))]
                 if self.input.pressed().is_some() {
                     self.live_metrics.queued_while_held += 1;
                 }

@@ -61,6 +61,10 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 			t.Error("missing pinned lesson or unexpected preview")
 		}
 		if lane == 1 {
+			required, _ := schema["required"].([]string)
+			if len(required) != 1 || required[0] != "status" {
+				t.Error("assessment details must be optional")
+			}
 			if !strings.Contains(instructions, "RUBRIC_SECRET") && !strings.Contains(instructions, "Private attempt assessment") || strings.Contains(instructions, "COACH_GUIDE") {
 				t.Error("private context")
 			}
@@ -68,6 +72,9 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 			f.started <- struct{}{}
 			select {
 			case result := <-f.private:
+				if result == nil {
+					return nil, errors.New("private provider unavailable")
+				}
 				return result, nil
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -104,7 +111,7 @@ func (f *lessonFixture) turn(answer string, result object, review bool) {
 	f.result = result
 	f.nextToken++
 	g := f.reserveGeneration(f.nextToken, f.current)
-	if !f.respondTraining(g, answer, review) || f.respondTraining(g, answer, review) {
+	if !f.respondTraining(g, answer, review, nil) || f.respondTraining(g, answer, review, nil) {
 		f.t.Fatal("turn admission")
 	}
 }
@@ -198,8 +205,8 @@ func TestRioTrainingProgress(t *testing.T) {
 	f.audio()
 	f.heard()
 	f.stage(training.Complete)
-	f.private <- object{"status": "correct", "item": "none"}
-	f.private <- object{"status": "correct", "item": "none"}
+	f.private <- object{"status": "correct"}
+	f.private <- object{"status": "correct"}
 	f.event()
 	f.event()
 	if a, _ := f.router.job.Review(f.router.lesson); a.Assessment != "correct" || a.Attempt != 2 || f.grades.Load() != 2 {
@@ -250,7 +257,7 @@ func checkLessonHandoff(t *testing.T, f *lessonFixture, completed bool) {
 		t.Fatal("private model not started")
 	}
 	if completed {
-		f.private <- object{"status": "correct", "item": "none"}
+		f.private <- object{"status": "correct"}
 		f.event()
 	}
 	p := f.current
@@ -285,7 +292,7 @@ func checkLessonHandoff(t *testing.T, f *lessonFixture, completed bool) {
 	f.stage(training.Readback)
 	want := "correct"
 	if !completed {
-		f.private <- object{"status": "correct", "item": "none"}
+		f.private <- object{"status": "correct"}
 		f.event()
 		want = "unavailable"
 	}
@@ -346,7 +353,7 @@ func TestRioTrainingEnd(t *testing.T) {
 			case "withdraw":
 				f.withdrawLesson(f.lessonMaterials, errInstructionPermission)
 			}
-			f.private <- object{"status": "correct", "item": "none"}
+			f.private <- object{"status": "correct"}
 			f.event()
 			p.played = 2
 			f.clientActivityDrained(p)
@@ -383,7 +390,7 @@ func TestRioTrainingDispatchRetirement(t *testing.T) {
 				want, calls = "unavailable", 0
 			} else {
 				f.cancelRequest()
-				f.private <- object{"status": "correct", "item": "none"}
+				f.private <- object{"status": "correct"}
 			}
 			close(release)
 			f.event()
@@ -395,7 +402,7 @@ func TestRioTrainingDispatchRetirement(t *testing.T) {
 			f.turn("fresh", object{"action": "clear", "line": f.lessonMaterials.snapshot.Clearance}, false)
 			f.audio()
 			f.heard()
-			f.private <- object{"status": "correct", "item": "none"}
+			f.private <- object{"status": "correct"}
 			f.event()
 			if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 2 || a.Assessment != "correct" || f.grades.Load() != calls+1 {
 				t.Fatal("new assessment", a)
@@ -434,22 +441,22 @@ func TestRioTrainingPrivateReview(t *testing.T) {
 	f.audio()
 	f.heard()
 	// Both evaluations finish only after the clearance has been heard.
-	f.private <- object{"status": "needs_practice", "item": "heading", "reason": "private reasoning"}
-	f.private <- object{"status": "needs_practice", "item": "heading", "reason": "private reasoning"}
+	f.private <- object{"status": "needs_practice", "items": []any{"heading", "holding_short", "runway", "runway", "private reasoning"}, "reason": "private reasoning"}
+	f.private <- object{"status": "needs_practice", "items": []any{"heading", "holding_short", "runway", "runway", "private reasoning"}, "reason": "private reasoning"}
 	for i := 0; i < 2; i++ {
 		f.event()
 	}
-	if a, _ := f.router.job.Review(f.router.lesson); a.Assessment != "unavailable" || a.Answer != "second" {
+	if a, _ := f.router.job.Review(f.router.lesson); a.Assessment != "needs_practice holding_short runway" || a.Answer != "second" {
 		t.Fatal(a)
 	}
-	f.turn("review", object{"line": "Feedback unavailable."}, true)
+	f.turn("review", object{"line": "Review your position and runway."}, true)
 	f.audio()
 	f.heard()
 	var review string
 	for len(f.publicInput) > 0 {
 		review = <-f.publicInput
 	}
-	if !strings.Contains(review, "unavailable") || !strings.Contains(review, "readback") || !strings.Contains(review, "initial_call") {
+	if !strings.Contains(review, "needs_practice holding_short runway") || strings.Contains(review, "heading") || !strings.Contains(review, "readback") || !strings.Contains(review, "initial_call") {
 		t.Fatal(review)
 	}
 	for _, e := range f.shared.snapshot().history {
@@ -458,8 +465,29 @@ func TestRioTrainingPrivateReview(t *testing.T) {
 			t.Fatal("private history")
 		}
 	}
-	if trainingFinding(training.InitialCall, object{"status": "needs_practice", "item": "heading"}) != "unavailable" || trainingFinding(training.InitialCall, object{"status": "needs_practice", "item": "holding_short"}) != "holding_short" {
-		t.Fatal("stage mismatch")
+}
+
+func TestRioTrainingAssessment(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result object
+		want   string
+	}{
+		{"correct", object{"status": "correct"}, "correct"},
+		{"no details", object{"status": "needs_practice"}, "needs_practice"},
+		{"bad details", object{"status": "needs_practice", "items": "heading"}, "needs_practice"},
+		{"single", object{"status": "needs_practice", "items": []any{"frequency"}}, "needs_practice frequency"},
+		{"mixed", object{"status": "needs_practice", "items": []any{"runway", nil, object{"reason": "private"}, "readiness", "heading", "heading", "unknown"}}, "needs_practice runway heading"},
+		{"contradiction", object{"status": "correct", "items": []any{"heading"}}, "correct"},
+		{"unclear", object{"status": "unclear", "items": []any{"heading"}}, "not_evaluated"},
+		{"invalid status", object{"status": "invalid", "items": []any{"heading"}}, "unavailable"},
+		{"no result", nil, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := trainingFinding(training.Readback, tc.result); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -474,7 +502,7 @@ func TestRioTrainingUncertainty(t *testing.T) {
 			if tc.status == "" {
 				f.private <- nil
 			} else {
-				f.private <- object{"status": tc.status, "item": "none"}
+				f.private <- object{"status": tc.status}
 			}
 			f.event()
 			f.turn("review", object{"line": "Try again."}, true)

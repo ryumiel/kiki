@@ -85,8 +85,10 @@ before speech, including the exact clearance and completion text. A
 clarification cannot advance the lesson. Verified full playback applies
 only to the corresponding reservation.
 
-Training owns the split, pinned lesson, role context, attempt and private
-assessment. Rio's [Memory path](rio-memory-sources.md) owns lookup,
+The current lesson role proposes its response and identifies any explicit
+Memory request in the same decision. No preliminary model or keyword filter
+classifies the utterance. Training owns the pinned lesson, role context,
+attempt and private assessment. Rio's [Memory path](rio-memory-sources.md) owns lookup,
 citation verification, edit targets, saves, synchronization and permissions.
 When the answer and a separate lookup are clear, process the answer once
 while the request and required materials remain valid. Lookup failure
@@ -124,8 +126,8 @@ accuracy. Local model assets may need a one-time download, independent of the
 checked-in lesson content.
 
 To switch activities on the protected connection, End the current activity,
-then select and Start the next one. This retires the previous media operation.
-Start voice separately. Rio can stay running. A media pause or handoff
+then select and Start the next one. An ordinary return to General can
+keep the current voice operation. Start voice again if it ended. A media pause or handoff
 preserves the drill even if the starting client leaves. A new Rio job
 requires a fresh selection and briefing.
 
@@ -151,8 +153,7 @@ requires a fresh selection and briefing.
    Training again, Start voice and request the brief.
 
 Help can repeat the brief, clearance, or expected line. Review describes the
-latest attempt's matched, missing, and incorrect items, including expected
-values. An unclear attempt is “not evaluated,” never an earlier result reused
+latest attempt using only supported feedback and relevant expected values. An unclear attempt is “not evaluated,” never an earlier result reused
 as the current one. Before any attempt, explain that none has been evaluated yet. Help,
 review, and lesson-information requests are not graded and do not advance the
 drill or consume a pending prompt. Lesson information identifies this exercise
@@ -182,6 +183,18 @@ correction, ambiguous number roles, or unresolved meaning
 need clarification. The Director and Flight Instructor may recognize equivalent wording beyond the reference
 checker's supported patterns when the current utterance conveys the required content. An unambiguously different value is incorrect; negation is
 not an affirmative clearance.
+
+### Private assessment and review
+
+Bind each result to the submitted answer and its original stage. The advisory
+status is `correct`, `needs_practice` or `unclear`. Improvement items are
+optional and may be multiple. Preserve a valid status even if details are
+absent or unusable. Only `needs_practice` can supply improvements. Keep each
+applicable item once and omit contradictions and unsupported specifics.
+With no supported item, give general practice advice without inventing an
+error. Distinguish an unclear attempt from pending or unavailable assessment.
+Invalid status or model failure means unavailable. Assessment cannot authorize
+tools, change progression or delay the public response.
 
 ### Coaching
 
@@ -338,7 +351,7 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Fixed dialogue | Withhold the end of a clearance or completion line. Verify no Role Voice request until the entire approved line matches. Reject a mismatch. |
 | Playback credit | Deliver a briefing through the common output path. Verify that a prefix, a missing terminal or a receipt for a retired reservation cannot advance the scene. |
 | Private assessment | Stall or reject assessment and verify that tower dialogue still plays. Late results cannot overwrite a newer attempt or scene. |
-| Activity change | End Training and select and Start another available activity on the same protected connection. Start voice separately. After job End or Rio restart, verify a fresh drill with no restored progress. |
+| Activity change | End Training and select and Start another available activity on the same protected connection. Check continued voice when available and Start voice again after operation loss. After job End or Rio restart, verify a fresh drill with no restored progress. |
 | Evidence failure | Duplicate/stale/unassociated evidence has no effect. Native response/media deadlines apply; invalid Director output fails the operation without progression, while invalid private assessment is unavailable and cannot veto valid tower output. |
 | Authorized output | Unassociated decisions, illegal progression, retired output and premature progression are rejected. Streaming speech is model-authored and requires live semantic evaluation; fixed lesson data cannot be changed by tools. DCS proposals cannot dispatch an action. Inject DCS proposals with an authenticated Core reachable (or an equivalent dispatch spy); verify rejection before the Core path and zero Core connection/resource attempts. |
 | Local operation | With Core, its token file, and DCS absent, valid provider credentials allow truthful Training readiness. Missing provider credentials fail visibly. General/DCS and peer-mismatch behavior remain intact. |
@@ -355,6 +368,14 @@ after completion and a fresh start after End.
 Confirm that private model preambles cannot leak and that a stalled or
 disagreeing Assessor cannot block tower output or change the scene. Reject
 failed or stale synthesis without granting playback credit.
+
+For assessment comparisons, request review immediately after each attempt
+on both builds with the same recording, stage, lesson and model settings.
+Include correct, missing, wrong, multiple-error and ambiguous attempts.
+Compare valid status coverage separately from expected verdicts and spoken
+feedback. Record accurate corrections, false accusations, omissions, pending
+results, failures, recognition differences and incomparable cases. Retain
+no private model output in qualification records.
 
 Run live model
 cases for semantic correctness, natural explanations, equivalent wording outside
@@ -373,6 +394,11 @@ For the Frontend v3 cutover, exercise representative exchanges through the
 desktop release handler and the actual output path. A test input may trigger
 release. Measure until the output callback first hands non-silent samples from
 that reply to the device. Record the measurements and investigate slow responses.
+For Windows comparisons, reuse the same PCM, lesson stage, material,
+model settings and output device. Record recognition, intent, tool calls,
+assessments and verified transitions per turn. Report sample counts,
+timeouts, failures and condition differences. Compare timing only for
+equivalent correct responses, keeping other observations visible.
 Reserve the full RT-06 cohort for regression investigations or formal performance
 qualification. Neither port requires the cohort as a routine merge gate.
 

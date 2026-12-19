@@ -1,6 +1,7 @@
 //! Explicitly invoked live qualification through the production desktop worker.
 //! Input uses the capture callback/ring/resampler; output uses real CPAL devices.
 use super::*;
+use std::fs;
 use std::io::{self, BufRead};
 
 fn emit(value: Value) {
@@ -85,10 +86,23 @@ fn live_desktop_training_driver() {
     assert!(path.is_absolute(), "absolute private endpoint");
     let configured = std::env::var("KIKI_RIO_CLIENT_ENDPOINT").unwrap_or_default();
     let selected = if let Some(address) = configured.strip_prefix("tls+v3://") {
-        Endpoint::ProtectedV3(
-            Endpoint::protected_address(address).expect("protected address"),
-            path,
-        )
+        let address = Endpoint::protected_address(address).expect("protected address");
+        #[cfg(windows)]
+        if std::env::var("KIKI_TEST_ENROLL").as_deref() == Ok("1") {
+            use crate::desktop_rio_profile::{enroll_file_audio_profile, setup_file_audio_profile};
+            assert!(address.ip().is_loopback() && address.port() != 0);
+            assert!(std::env::var_os("KIKI_FILE_AUDIO_INTEGRATION").is_none());
+            if !setup_file_audio_profile(&path).expect("private test profile") {
+                emit(json!({"event":"invite"}));
+                let mut code = zeroize::Zeroizing::new(String::new());
+                io::stdin()
+                    .read_line(&mut code)
+                    .expect("private enrollment");
+                enroll_file_audio_profile(&path, address, code.trim(), "Live Training")
+                    .expect("protected Frontend enrollment");
+            }
+        }
+        Endpoint::ProtectedV3(address, path)
     } else {
         Endpoint::select(
             path,
@@ -123,6 +137,7 @@ fn live_desktop_training_driver() {
         recovery: String::new(),
         restart_required: false,
     }));
+    let _observation = crate::client_state::Observation::new(&snapshot);
     let worker = ClientTransport::spawn(selected, Arc::clone(&snapshot));
     let deadline = Instant::now() + Duration::from_secs(15);
     while !snapshot.lock().recovery.contains("Start is available") {
@@ -261,6 +276,14 @@ fn live_desktop_training_driver() {
                         action(&worker, "press");
                         emit(
                             json!({"event":"turn_interrupted","id":id,"media":observed,"release_ack_ms":release_ack_ms,"snapshot":snapshot.lock().clone()}),
+                        );
+                        break;
+                    }
+                    if observed["live"]["playback_unavailable"] == true {
+                        let state = snapshot.lock().clone();
+                        emit(
+                            json!({"event":"turn_failed","id":id,"reason":"activity_playback_unavailable",
+                            "transcript":state.transcript.iter().skip(before).collect::<Vec<_>>()}),
                         );
                         break;
                     }

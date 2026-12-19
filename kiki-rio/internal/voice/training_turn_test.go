@@ -77,7 +77,7 @@ func (f *trainingFixture) begin(t *testing.T, final string) *trainingTurn {
 		t.Fatal("memory admission")
 	}
 	turn := f.beginTrainingTurn(&f.router, final)
-	if turn == nil || f.beginTrainingTurn(&f.router, final) != nil || !strings.Contains(turn.definition.Instructions, separateTraining) {
+	if turn == nil || f.beginTrainingTurn(&f.router, final) != nil || !strings.Contains(turn.definition.Instructions, trainingIntent) {
 		t.Fatal("input admission")
 	}
 	return turn
