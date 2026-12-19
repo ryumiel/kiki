@@ -43,13 +43,13 @@ and required [role documents](radio-training-transition.md#lesson-inputs-and-rev
 Installation supplies files only. The operator incorporates them into an
 existing Secondary. The Rio lesson reads all six files at the same
 authorized commit.
-Only the evaluator receives the private rubric. The
+The Training model receives the private rubric under the existing evaluator grant. The
 [product test](../../kiki-rio/internal/voice/training_exchange_test.go)
 uses a temporary local Git checkout with the shipped files.
 
 `TestTrainingMaterials` uses the shipped lesson files, simulated Git responses,
 and synthetic requests. After the common store adopts a revision,
-compare the next ordinary search with retries and delayed evaluation in
+compare the next ordinary search with retries and review in
 the previous lesson. Check a fresh start against the new revision, then
 remove a requirement and confirm that only the next start fails. Disabling
 the source or withdrawing permission must cancel active work. This check
@@ -70,24 +70,28 @@ Use the following responsibilities for one active drill:
 
 | Component | Responsibility |
 | --- | --- |
-| Scenario Director | Propose the next action and speaker from the current scene and generate tower dialogue. |
-| Flight Instructor | Prepare the briefing and requested coaching using the current scene and retained lesson context. |
-| Assessor | Evaluate the associated attempt privately without gating tower dialogue. |
-| Role Voice Provider | Synthesize the Director's radio dialogue with a stable role voice. MLX Audio is the initial Mac-local backend. |
+| Training model | Choose one action and its speaker, write the final line, identify any explicit Memory request and assess the new answer in one response. |
+| Tower | Speak clearances and in-character retries with Kokoro `am_adam`. |
+| Instructor | Speak briefings, help, replays, requested review and completion with Kokoro `af_heart`. |
 | Rio Training Activity | Own fixed lesson facts, the scene, attempts and validated progression. |
 | Rio Runtime | Own turn identity, task admission, output arbitration, cancellation and measured playback. |
 
 Rio separates the current finalized transcript into lesson input and any
 explicit Memory request. Only the lesson input can create an attempt. A
-record failure does not resubmit it. The Director proposes a final action
+record failure does not resubmit it. The model proposes a final action
 and line for the current stage. Training validates the complete decision
-before speech, including the exact clearance and completion text. A
+before speech. The model generates the words of the clearance and
+completion from the pinned lesson. Rio checks the stage, request and
+nonempty bounded speech. It never fills in the words or compares them to
+a reference sentence. When repeating a pending instruction, preserve the
+accepted content and its original attempt. A
 clarification cannot advance the lesson. Verified full playback applies
 only to the corresponding reservation.
 
-The current lesson role proposes its response and identifies any explicit
-Memory request in the same decision. No preliminary model or keyword filter
-classifies the utterance. Training owns the pinned lesson, role context,
+Use one Training decision for each finalized turn that needs a model.
+No preliminary classifier, keyword filter, separate grader or Instructor
+handoff is needed. Only an explicit Memory operation can require additional
+tool continuations. Training owns the pinned lesson, role context,
 attempt and private assessment. Rio's [Memory path](rio-memory-sources.md) owns lookup,
 citation verification, edit targets, saves, synchronization and permissions.
 When the answer and a separate lookup are clear, process the answer once
@@ -95,23 +99,33 @@ while the request and required materials remain valid. Lookup failure
 does not invalidate the answer. Common Memory validates the arguments
 and permissions. Ambiguous input still needs clarification, and writes
 retain their existing order and cancellation rules.
-The Activity adapter translates model requests and results. Rio handles
+The Activity adapter translates model requests and results. Realtime
+uses a standalone function call. Activity proposes the tool and arguments
+as fields of the structured decision and waits for the shared result. Rio handles
 synthesis, cancellation, delivery and playback confirmation under the
 same voice and withdrawal rules as other Activities. [Published answers](shared-rio-conversation.md#conversation-voice-and-activities)
 stay readable across a handoff without restoring a lesson or its audio.
 
-The Director proceeds independently of the Assessor. A delayed,
-rejected or disagreeing advisory cannot block public speech, change the
+Validate the lesson action independently of the optional assessment. A
+missing, invalid or disagreeing assessment cannot block public speech, change the
 scene or overwrite a newer attempt. Requested review distinguishes
 pending or unavailable assessment from an assessed result.
 Retain the associated transcript and original stage with the latest attempt
-so intervening help preserves the evidence needed for review.
+in the lesson job. When that attempt exists, send only its original stage,
+stored status and supported improvement labels alongside each new utterance.
+The model uses this summary only for requested review. Never send the
+previous transcript as part of a new decision or claim to quote it. Judge
+a new answer from the current utterance and stage. Explain all supported
+improvements using the fixed lesson values. A status without items cannot
+justify a specific correction.
 Model context must stay within its bounded size. Remove redundant history first and explicitly identify any capacity-omitted
 evidence as unavailable. Never silently truncate an attempt into a different
 claim or lose the current request.
 
-Only one speaker may play at a time. Private assessment requests text only.
-Rio keeps the private task separate from authorized public speech.
+Only one speaker may play at a time. The selected action determines the
+speaker. Rio sends only the validated line to the common synthesis path.
+The model can use the approved coaching and assessment instructions together.
+They remain private to the lesson. The audio backend never rewrites a line.
 
 Keep routing, reference findings and internal assessment reasons out of public
 speech and transcripts. A normal radio exchange uses the tower voice and
@@ -119,8 +133,18 @@ in-character clarification or clearance. The Instructor provides briefings, help
 explanations and requested review; it does not narrate a field checklist during
 ordinary exchanges. Detailed feedback is appropriate when explicitly requested.
 
-If the role voice backend fails, report the failure visibly. Never substitute
-the Instructor voice.
+If a selected voice is missing, invalid or fails synthesis, report the
+failure visibly. Never substitute the other speaker or credit playback.
+Verify both voices using the same sentence and compare their PCM. Confirm
+speaker selection, failure, interruption and handoff on each product route.
+Record which platforms ran the test and which received source review only.
+On Windows check both speakers on a normal line, “Certain.” and “Call the
+tower.” in isolation. Distinguish unsupported phones before inference,
+native inference exceptions and finite peaks above PCM full scale. Reject
+non-finite samples and silence. Exercise each speaker twice and both orders
+of switching speakers. Stop on a native exception and retain the failed
+turn and unattempted inputs separately. A short successful run cannot
+establish that a previous native exception was fixed.
 Model speech remains probabilistic; playback completion does not prove semantic
 accuracy. Local model assets may need a one-time download, independent of the
 checked-in lesson content.
@@ -142,7 +166,7 @@ requires a fresh selection and briefing.
    with only “request departure” needs clarification, not an error verdict:
    ask for readiness wording in a complete call. It stays at this step and
    follows the uncertainty rules below. Request wording alongside explicit
-   readiness is harmless. An accepted call receives the fixed clearance.
+   readiness is harmless. An accepted call receives the complete lesson clearance.
 3. **Read back and retry.** After the complete clearance is heard, evaluate
    all five required items. Correct a missing or wrong item and ask for the
    whole readback again. Keep the same clearance throughout retries.
@@ -180,13 +204,16 @@ Use only the current completed PTT attempt; never fill gaps from the brief,
 expected answer, or earlier attempts. An explicit within-turn correction such
 as “050, correction, 040” replaces the earlier value. Conflicting values without
 correction, ambiguous number roles, or unresolved meaning
-need clarification. The Director and Flight Instructor may recognize equivalent wording beyond the reference
+need clarification. The Training model may recognize equivalent wording beyond the reference
 checker's supported patterns when the current utterance conveys the required content. An unambiguously different value is incorrect; negation is
 not an affirmative clearance.
 
 ### Private assessment and review
 
-Bind each result to the submitted answer and its original stage. The advisory
+Bind the assessment from the same decision to the submitted answer and its
+original stage. Never assess a standalone request for help, repetition or
+review. Explain the stored verdict and supported items without regrading.
+An uncertain answer differs from a request to hear the prompt again. The advisory
 status is `correct`, `needs_practice` or `unclear`. Improvement items are
 optional and may be multiple. Preserve a valid status even if details are
 absent or unusable. Only `needs_practice` can supply improvements. Keep each
@@ -224,10 +251,10 @@ advisory. There are no numerical scores or escalating penalty levels.
 
 ### Trustworthy results
 
-The Rio Training Activity keeps the fixed lesson and scenario state. The Director
-proposes transitions. The Assessor evaluates individual attempts privately.
+The Rio Training Activity keeps the fixed lesson and scenario state.
+The model proposes a transition and may include a private assessment.
 Deterministic checks supply advisory reference
-findings, not a veto or automatic pass. Neither model can replace lesson facts,
+findings, not a veto or automatic pass. The model cannot replace lesson facts,
 skip an unheard prompt, or complete outside the readback stage. Known
 unintelligible capture cannot be assessed as an attempt. Questions, help and
 review cannot earn scenario progression. Lifecycle validation does not prove
@@ -289,18 +316,18 @@ recordings, learner profiles, or persistent training history.
 Exact interface definitions belong in the
 [contract registry](../../contracts/README.md). This spec does not authorize or
 implement schema changes. Content representation and code organization belong
-to implementation. This drill uses a bounded Scenario Director and Role Voice
-Provider; it does not require a generic scenario engine or additional curriculum.
+to implementation. The drill uses one Training model and two local voices.
 
 ## RT-06 — Desktop radio response latency
 
-The isolated live Instructor semantic probe can be rerun from `kiki-rio`.
+The generic client Activity model-audio probe can be rerun from `kiki-rio`.
 Set `KIKI_VERIFY_ACTIVITY_MODEL_AUDIO=1` and use the usual private
 `RIO_CODEX_AUTH_PATH` selector, then run
 `go test ./internal/voice -run '^TestLiveClientActivityModelAudio$' -v -count=1`.
 The probe uses a fictional civilian radio lesson and checks generated audio
 for briefing, help, review and continuation after deletion of unplayed
-output. It drains PCM in software.
+output. It drains PCM in software. For the actual Fallon lesson use the
+[protected desktop driver](../../kiki-rio/README.md#measure-reply-pcm-arrival).
 
 For a performance regression investigation or formal desktop qualification,
 measure normal tower/radio responses against an empirical p95 of at most 2.5 seconds
@@ -336,7 +363,7 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Scenario | Required result |
 | --- | --- |
 | Start and brief | Activity Start stays silent. Start voice separately. Empty or rejected input has no response. The first ordinary accepted PTT turn requests the brief without grading or skipping it. |
-| Initial call | Complete calls using either accepted readiness phrase receive the fixed clearance. Independently missing/wrong recipient, callsign, position, runway/side, or intent is corrected; combined failures receive a useful correction under RT-03. |
+| Initial call | Complete calls using either accepted readiness phrase receive the complete lesson clearance. Independently missing/wrong recipient, callsign, position, runway/side, or intent is corrected; combined failures receive a useful correction under RT-03. |
 | Departure ambiguity | Otherwise complete “request departure” needs clarification without an error or clearance. A complete readiness retry advances; request wording plus readiness also advances. |
 | Complete readback | All five items, including reordered content and listed equivalents, complete the drill. Wind and controller wording are optional. |
 | Correction and retry | Independently omit or change each required item. Correct missing/wrong content and require a full retry; a retry still missing another item cannot pass. Explicit within-turn corrections use the corrected value. |
@@ -346,13 +373,13 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Audible prompts | Text/tool-only completion or incomplete audio cannot enable grading. Without complete measured playback within 60 seconds of delivery authorization, fail visibly and allow retry; no learner error. |
 | Interruptions | Interrupted brief/clearance must be repeated before grading. Review can precede that repeat. Interrupted corrections allow retries; completion requires the full validated response and measured playback before completing the scene. Retired output never resumes. |
 | End and loss | End discards the drill. Reconnect after voice loss and repeat in the same lesson. Verify that a new Rio job starts empty. |
-| Finalized input | Revise words, numbers or negation during PTT. Only the current finalized turn triggers a Director request. Reject stale turns and late audio after interruption or End. |
+| Finalized input | Revise words, numbers or negation during PTT. Only the current finalized turn triggers a Training decision. Reject stale turns and late audio after interruption or End. |
 | Clarification | Withhold the final decision. No provisional speech or credit is allowed. |
-| Fixed dialogue | Withhold the end of a clearance or completion line. Verify no Role Voice request until the entire approved line matches. Reject a mismatch. |
+| Generated dialogue | Use a card with no scripted lines in both product modes. Accept different phrasings of the same facts. Withhold the final decision, use the wrong action for the stage or return blank speech. None earns credit. Verify that only completed playback of the current valid decision advances once. |
 | Playback credit | Deliver a briefing through the common output path. Verify that a prefix, a missing terminal or a receipt for a retired reservation cannot advance the scene. |
-| Private assessment | Stall or reject assessment and verify that tower dialogue still plays. Late results cannot overwrite a newer attempt or scene. |
+| Private assessment | Omit or corrupt the assessment in an otherwise valid response and verify that tower dialogue still plays. Late results cannot overwrite a newer attempt or scene. |
 | Activity change | End Training and select and Start another available activity on the same protected connection. Check continued voice when available and Start voice again after operation loss. After job End or Rio restart, verify a fresh drill with no restored progress. |
-| Evidence failure | Duplicate/stale/unassociated evidence has no effect. Native response/media deadlines apply; invalid Director output fails the operation without progression, while invalid private assessment is unavailable and cannot veto valid tower output. |
+| Evidence failure | Duplicate/stale/unassociated evidence has no effect. Native response/media deadlines apply; an invalid action fails the response without progression, while invalid private assessment is unavailable and cannot veto valid tower output. |
 | Authorized output | Unassociated decisions, illegal progression, retired output and premature progression are rejected. Streaming speech is model-authored and requires live semantic evaluation; fixed lesson data cannot be changed by tools. DCS proposals cannot dispatch an action. Inject DCS proposals with an authenticated Core reachable (or an equivalent dispatch spy); verify rejection before the Core path and zero Core connection/resource attempts. |
 | Local operation | With Core, its token file, and DCS absent, valid provider credentials allow truthful Training readiness. Missing provider credentials fail visibly. General/DCS and peer-mismatch behavior remain intact. |
 
@@ -363,10 +390,10 @@ reference findings in both directions and verify that the model decision control
 scenario progression when lifecycle prerequisites hold; private assessment cannot veto it. Verify natural help/review,
 current-turn isolation, cancellation during coaching, malformed decisions, and
 late results through the actual Rio/native-client integration. Check the lesson
-policy and current scene supplied on each Director request. Check review
+policy and current scene supplied on each Training request. Check review
 after completion and a fresh start after End.
-Confirm that private model preambles cannot leak and that a stalled or
-disagreeing Assessor cannot block tower output or change the scene. Reject
+Confirm that private reasoning cannot leak and that missing or contradictory
+assessment details cannot block tower output or change the scene. Reject
 failed or stale synthesis without granting playback credit.
 
 For assessment comparisons, request review immediately after each attempt
@@ -388,15 +415,27 @@ For standalone Rio v3 qualification, use the protected profile and a native
 Frontend connected to Rio. Drive representative exchanges with prepared PCM over the real
 CLI listener. On the client clock, measure from sending
 `utterance_end` to receiving the first reply `output_audio` PCM. Report first PCM
-receipt separately from desktop playback.
+receipt separately from desktop playback. Use the socket read that
+completes the first accepted audio frame. Record decoding and playback
+admission completion separately. Compare earlier admission measurements
+only with the same endpoint.
 
 For the Frontend v3 cutover, exercise representative exchanges through the
 desktop release handler and the actual output path. A test input may trigger
 release. Measure until the output callback first hands non-silent samples from
 that reply to the device. Record the measurements and investigate slow responses.
 For Windows comparisons, reuse the same PCM, lesson stage, material,
-model settings and output device. Record recognition, intent, tool calls,
-assessments and verified transitions per turn. Report sample counts,
+model settings and output device. At a fixed stage and final transcript, compare the same turn with no prior
+attempt, a correct one and one needing practice. Include review, replay,
+an explicit retry and radio speech. A scripted decision verifies the input
+and state transition but cannot establish semantic accuracy.
+Record recognition, intent, tool calls,
+assessments and verified transitions per turn. Define expected facts before
+measurement. Check callsign, runway number and side, wind, takeoff permission,
+heading, frequency and timing where applicable. Count omissions, substitutions,
+unsupported additions and premature clearances separately. Distinguish
+played transcript evidence from an independent check of the audio content.
+Missing observations remain unknown. Report sample counts,
 timeouts, failures and condition differences. Compare timing only for
 equivalent correct responses, keeping other observations visible.
 Reserve the full RT-06 cohort for regression investigations or formal performance
@@ -421,8 +460,8 @@ not alter that historical result. The protected Rio composition
 requires its own physical release qualification.
 
 Before any release that offers Training, the release owner must qualify one
-physical Mac journey with the authenticated Flight Instructor,
-Scenario Director and MLX role voice:
+physical Mac journey with the authenticated Training model
+and both MLX voices:
 request the brief, make the call, hear the clearance, receive a correction,
 retry successfully, request review, interrupt speech, End, and Start again.
 Include deliberately unclear speech, pronunciation of lesson values, slow

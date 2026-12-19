@@ -6,10 +6,10 @@ import (
 )
 
 var (
-	material  = Snapshot{"revision A", "approved line", "final line"}
+	material  = Snapshot{Revision: "revision A"}
 	brief     = Decision{Action: Brief, Line: "lesson briefing"}
-	clearance = Decision{Action: Clear, Line: material.Clearance}
-	finish    = Decision{Action: Finish, Line: material.Completion}
+	clearance = Decision{Action: Clear, Line: "Cleared for departure."}
+	finish    = Decision{Action: Finish, Line: "Correct readback. Training complete."}
 )
 
 func start(t *testing.T) (*Job, LessonID) {
@@ -58,8 +58,8 @@ func TestLessonRetryAndReview(t *testing.T) {
 	}
 	hear(t, j, p, brief, InitialCall)
 	first := input(t, j, id, 2)
-	if j.Final(first, finish) || j.Final(first, Decision{Action: Clear, Line: "approved"}) {
-		t.Fatal("skipped stage or approved partial line")
+	if j.Final(first, finish) || j.Final(first, Decision{Action: Clear, Line: "  "}) {
+		t.Fatal("skipped stage or accepted blank speech")
 	}
 	hear(t, j, first, Decision{Action: Clarify, Line: "Please repeat."}, InitialCall)
 	retry := input(t, j, id, 3)
@@ -71,8 +71,8 @@ func TestLessonRetryAndReview(t *testing.T) {
 	}
 	hear(t, j, retry, clearance, Readback)
 	last := input(t, j, id, 4)
-	if j.Final(last, Decision{Action: Finish, Line: "final"}) {
-		t.Fatal("partial completion")
+	if j.Final(last, Decision{Action: Finish, Line: ""}) {
+		t.Fatal("empty completion")
 	}
 	hear(t, j, last, finish, Complete)
 	if _, ok := j.Input(Request{id, 5, 15}, "again"); ok || !j.Assess(last, "feedback") {

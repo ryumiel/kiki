@@ -26,7 +26,7 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 		t.Fatal("native worker must be an absolute build artifact")
 	}
 	host := incrementalFixtureHost(t)
-	src, _ := fallonSource(t)
+	src := fallonSource(t)
 	registry := memoryFixture(t, src)
 	events := newPrivateTaskEvents()
 	started := make(chan string, 4)

@@ -15,6 +15,15 @@ type trainingRoleVoice interface {
 
 type reservedRoleLease struct{}
 
+// Only Rio-owned Instructor output opts into the second voice. Generic
+// role_voice jobs and the original Tower entry point keep their default.
+type instructorVoiceKey struct{}
+
+func instructorVoice(ctx context.Context) bool {
+	selected, _ := ctx.Value(instructorVoiceKey{}).(bool)
+	return selected
+}
+
 const maxRolePCM = 2_880_000
 const trainingRoleDrainTimeout = 30 * time.Second
 

@@ -14,8 +14,8 @@ These are fixed training facts, not verified current airport instructions.
 In the Kiki repository, `docs/specs/radio-training.md` owns application
 behavior, accepted speech variations, evidence handling, lifecycle, and
 acceptance tests.
-This card owns the lesson content. Scripts are Kiki-authored teaching examples;
-word-for-word memorization is unnecessary when all required content is present.
+This card owns the lesson content. Sample transmissions illustrate the
+intended meaning. Generate natural speech from the facts and conditions below.
 
 ## Fixed facts and readback checklist
 
@@ -59,15 +59,17 @@ does not turn on the microphone.
 **Pilot initial call:** “Navy Fallon Tower, Gunfighter One One, holding short
 of Runway Three One Left, ready for departure.”
 
-**Tower clearance:** “Gunfighter One One, Navy Fallon Tower. Wind three zero
-zero at eight knots. Runway Three One Left, cleared for takeoff. After
-departure, fly heading zero four zero. Contact Departure on three six zero
-point two after departure.”
+After a complete initial call, address Gunfighter One One as Navy Fallon
+Tower. Give wind 300 degrees at 8 knots. Clear the pilot for takeoff on
+Runway 31 Left. Instruct the pilot to fly heading 040 after departure
+and contact Departure on 360.2 after departure. Keep all of these facts
+together in one clearance. Do not add other instructions.
 
 **Pilot readback:** “Gunfighter One One, Runway Three One Left, cleared for
 takeoff, heading zero four zero, Departure three six zero point two.”
 
-**Coach:** “Readback correct. Drill complete.”
+Once the readback contains all five correct items, confirm that it was
+correct and that the drill is complete. Do not issue a second clearance.
 
 The initial call asks for permission; it is not a takeoff clearance. The
 readback demonstrates that you heard the issued clearance and all its required

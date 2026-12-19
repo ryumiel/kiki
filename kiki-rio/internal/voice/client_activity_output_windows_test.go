@@ -14,7 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
+
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,13 +33,13 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 		t.Fatal("the desktop test executable path must be absolute")
 	}
 	host := incrementalFixtureHost(t)
-	src, card := fallonSource(t)
+	src := fallonSource(t)
 	reg := memoryFixture(t, src)
-	snap := fallonSnapshot("fixture", card)
+
 	var calls, syntheses atomic.Int32
-	var held sync.Once
+
 	directorHeld := make(chan struct{})
-	advisoryHeld, directorRelease := make(chan struct{}), make(chan struct{})
+	directorRelease := make(chan struct{})
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		return host.Protect(ln, func(admit func() string) string { return admit() })
 	}, nil, func(cfg *serviceConfig) {
@@ -48,21 +48,20 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 			if emit != nil {
 				return nil, errors.New("unexpected partial lesson speech")
 			}
-			if lane == 1 {
-				held.Do(func() { close(advisoryHeld) })
-				<-ctx.Done()
-				return nil, ctx.Err()
+			if lane != 0 {
+				t.Error("unexpected separate model call")
+				return nil, errors.New("unexpected model")
 			}
 			switch calls.Add(1) {
 			case 1:
 				return lessonResult("brief", "Contact tower."), nil
 			case 2:
-				return lessonResult("clear", snap.Clearance), nil
+				return lessonResult("clear", sampleClearance), nil
 			case 3:
 				close(directorHeld)
 				select {
 				case <-directorRelease:
-					return lessonResult("finish", snap.Completion), nil
+					return lessonResult("finish", sampleCompletion), nil
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
@@ -204,7 +203,7 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 		f.provider(pilotFinal(item, text))
 		if i == 2 {
 			awaitActivityTiming(t, ctx, directorHeld, "final instruction")
-			awaitActivityTiming(t, ctx, advisoryHeld, "private evaluation")
+
 			if !played(request("snapshot"), phraseSamples*2, 2) || syntheses.Load() != 2 {
 				t.Fatal("unfinalized output played")
 			}

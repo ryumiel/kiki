@@ -54,7 +54,7 @@ func trainingWithMemory(t *testing.T, r *memory.Registry, remote string) *traini
 	s.config.mode = "general"
 	t.Cleanup(s.workers.Wait)
 	j := new(training.Job)
-	id, _ := j.Start(training.Scope{Conversation: s.shared.ID(), Generation: 1}, training.Snapshot{Revision: "one", Clearance: "approved", Completion: "done"})
+	id, _ := j.Start(training.Scope{Conversation: s.shared.ID(), Generation: 1}, training.Snapshot{Revision: "one"})
 	response, ok := j.Input(training.Request{Lesson: id, Turn: 1, ID: 1}, "begin")
 	d := training.Decision{Action: training.Brief, Line: "briefing"}
 	if !ok || !j.Final(response, d) || !j.Played(response) {

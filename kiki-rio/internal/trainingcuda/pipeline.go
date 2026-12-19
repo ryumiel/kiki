@@ -50,15 +50,19 @@ func (p *voicePipeline) synthesize(ctx context.Context, text string, slow bool) 
 	if len(text) == 0 || len(text) > maxTextBytes || strings.ContainsRune(text, 0) {
 		return nil, errors.New("invalid Training speech text length or encoding")
 	}
-	var pcm []int16
+	var audio []float32
 	for len(text) > 0 {
 		end := sentenceEnd(text)
 		var err error
-		pcm, err = p.appendChunk(ctx, pcm, text[:end])
+		audio, err = p.appendChunk(ctx, audio, text[:end])
 		if err != nil {
 			return nil, err
 		}
 		text = strings.TrimSpace(text[end:])
+	}
+	pcm, err := encodePCM(audio)
+	if err != nil {
+		return nil, err
 	}
 	if slow {
 		if err := ctx.Err(); err != nil {
@@ -85,7 +89,7 @@ func sentenceEnd(text string) int {
 	return len(text)
 }
 
-func (p *voicePipeline) appendChunk(ctx context.Context, dst []int16, text string) ([]int16, error) {
+func (p *voicePipeline) appendChunk(ctx context.Context, dst []float32, text string) ([]float32, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -93,6 +97,9 @@ func (p *voicePipeline) appendChunk(ctx context.Context, dst []int16, text strin
 	if err != nil {
 		return nil, fmt.Errorf("English phonemization: %w", err)
 	}
+	// The pinned English vocabulary has schwa and n, but no syllabic
+	// diacritic. Preserve the syllable in eSpeak's n̩ as a vowel plus n.
+	ipa = strings.ReplaceAll(ipa, "n\u0329", "ən")
 	var ids [bucketSize]int64
 	count := 0
 	for _, phone := range ipa {
@@ -114,7 +121,7 @@ func (p *voicePipeline) appendChunk(ctx context.Context, dst []int16, text strin
 	if err != nil {
 		return nil, fmt.Errorf("CUDA synthesis: %w", err)
 	}
-	chunk, err := toPCM(waveform, durations)
+	chunk, err := trimWaveform(waveform, durations)
 	if errors.Is(err, errDurationCap) {
 		return p.appendSplit(ctx, dst, text)
 	}
@@ -127,7 +134,7 @@ func (p *voicePipeline) appendChunk(ctx context.Context, dst []int16, text strin
 	return append(dst, chunk...), nil
 }
 
-func (p *voicePipeline) appendSplit(ctx context.Context, dst []int16, text string) ([]int16, error) {
+func (p *voicePipeline) appendSplit(ctx context.Context, dst []float32, text string) ([]float32, error) {
 	words := strings.Fields(text)
 	if len(words) < 2 {
 		return nil, errors.New("unsplittable Training speech chunk exceeds the model limit")
@@ -140,7 +147,7 @@ func (p *voicePipeline) appendSplit(ctx context.Context, dst []int16, text strin
 	return p.appendChunk(ctx, pcm, strings.Join(words[middle:], " "))
 }
 
-func toPCM(waveform []float32, durations []int64) ([]int16, error) {
+func trimWaveform(waveform []float32, durations []int64) ([]float32, error) {
 	if len(waveform) != waveformSize || len(durations) != bucketSize {
 		return nil, errors.New("incorrect model output size")
 	}
@@ -157,7 +164,7 @@ func toPCM(waveform []float32, durations []int64) ([]int16, error) {
 	lastAudible := -1
 	for i, sample := range waveform {
 		peak := math.Abs(float64(sample))
-		if math.IsNaN(peak) || peak > 1 {
+		if math.IsNaN(peak) || math.IsInf(peak, 0) {
 			return nil, errors.New("invalid waveform sample")
 		}
 		if peak > 0.01 {
@@ -168,13 +175,29 @@ func toPCM(waveform []float32, durations []int64) ([]int16, error) {
 		return nil, errors.New("silence from model")
 	}
 	end := min(len(waveform), lastAudible+1+SampleRate*15/100)
-	pcm := make([]int16, end)
-	for i, sample := range waveform[:end] {
+	for i := range waveform[:end] {
 		// Fade only the final sub-threshold padding, never the spoken tail.
 		if fade := min(120, end-lastAudible-1); fade > 1 && i >= end-fade {
-			sample *= float32(end-1-i) / float32(fade-1)
+			waveform[i] *= float32(end-1-i) / float32(fade-1)
 		}
-		pcm[i] = int16(math.Round(float64(sample) * 32767))
+	}
+	return waveform[:end], nil
+}
+
+// b96 produces raw float samples. Use one gain for every validated
+// chunk in the utterance to preserve relative levels across boundaries.
+func encodePCM(audio []float32) ([]int16, error) {
+	divisor := 1.0
+	for _, sample := range audio {
+		divisor = max(divisor, math.Abs(float64(sample)))
+	}
+	pcm := make([]int16, len(audio))
+	for i, sample := range audio {
+		scaled := float64(sample) / divisor
+		if math.IsNaN(scaled) || math.Abs(scaled) > 1 {
+			return nil, errors.New("invalid PCM sample")
+		}
+		pcm[i] = int16(math.Round(scaled * 32767))
 	}
 	return pcm, nil
 }

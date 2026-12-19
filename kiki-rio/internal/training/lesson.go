@@ -17,7 +17,7 @@ const (
 )
 
 // Snapshot stands for the already validated, pinned lesson inputs.
-type Snapshot struct{ Revision, Clearance, Completion string }
+type Snapshot struct{ Revision string }
 
 // Scope is issued by the live job. A new conversation or Activity selection
 // gets a fresh generation, even when selecting the same lesson.
@@ -70,7 +70,7 @@ func (j *Job) Start(scope Scope, material Snapshot) (LessonID, bool) {
 	if id, ok := j.starts[scope]; ok {
 		return id, false
 	}
-	if j.active != nil || material.Revision == "" || material.Clearance == "" || material.Completion == "" {
+	if j.active != nil || material.Revision == "" {
 		return LessonID{}, false
 	}
 	if j.starts == nil {
@@ -180,9 +180,9 @@ func (l *lesson) allows(d Decision) bool {
 	case Clarify:
 		return l.stage == InitialCall || l.stage == Readback
 	case Clear:
-		return l.stage == InitialCall && d.Line == l.material.Clearance
+		return l.stage == InitialCall
 	case Finish:
-		return l.stage == Readback && d.Line == l.material.Completion
+		return l.stage == Readback
 	}
 	return false
 }

@@ -854,6 +854,8 @@ struct Worker {
 struct LiveMetrics {
     released: Option<Instant>,
     utterance_written: Option<Instant>,
+    frame_read_at: Option<Instant>,
+    first_audio_frame_ms: Option<f64>,
     wire_first_pcm_ms: Option<f64>,
     playback_unavailable: bool,
     first_pcm_ms: Option<f64>,
@@ -1650,6 +1652,7 @@ impl Worker {
                     "played_samples": self.playback.active().map_or(0, |output| output.played),
                     "live": {
                         "first_pcm_ms": self.live_metrics.first_pcm_ms,
+                        "first_audio_frame_ms": self.live_metrics.first_audio_frame_ms,
                         "wire_first_pcm_ms":self.live_metrics.wire_first_pcm_ms,
                         "first_non_silent_sample": self.live_metrics.first_non_silent_sample,
                         "first_non_silent_played_ms": self.live_metrics.first_non_silent_played_ms,
@@ -2318,6 +2321,12 @@ impl Worker {
                         return;
                     }
                     Ok(count) => {
+                        // A frame belongs to the read that supplied its last byte.
+                        // Preserve this time only for the first accepted PCM frame.
+                        #[cfg(all(test, any(windows, target_os = "macos")))]
+                        {
+                            self.live_metrics.frame_read_at = Some(Instant::now());
+                        }
                         let mut values = Vec::new();
                         let valid = self.decoder.as_mut().is_some_and(|decoder| {
                             decoder
@@ -4531,6 +4540,12 @@ impl Worker {
                 let now = Instant::now();
                 self.live_metrics.first_pcm_ms =
                     Some(now.duration_since(released).as_secs_f64() * 1000.0);
+                self.live_metrics.first_audio_frame_ms = self
+                    .live_metrics
+                    .frame_read_at
+                    .zip(self.live_metrics.utterance_written)
+                    .and_then(|(read, sent)| read.checked_duration_since(sent))
+                    .map(|elapsed| elapsed.as_secs_f64() * 1000.0);
                 self.live_metrics.wire_first_pcm_ms = self
                     .live_metrics
                     .utterance_written
@@ -5908,7 +5923,11 @@ fn activity_recovery_guidance(reason: &str, snapshot: &ClientSnapshot) -> Option
                 || activity.unavailable_client_activity.as_deref() == Some("flight_training")
         })
     {
-        return recovery_guidance("training_voice_unavailable");
+        return Some(if snapshot.operation_active {
+            "Training reply unavailable. Retry at the current lesson stage.".into()
+        } else {
+            "Training reply unavailable. Start voice before trying again.".into()
+        });
     }
     recovery_guidance(reason)
 }
@@ -6075,6 +6094,31 @@ fn owned_general_recovers_only_after_confirmed_playback_teardown() {
         worker.disconnect("recover requested");
         assert_eq!(worker.media.is_some(), cleanup_fails);
     }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn activity_playback_failure_guidance_uses_native_activity_state() {
+    let mut snapshot =
+        crate::client::ClientState::transport_fixture("protected fixture".into()).snapshot();
+    let reason = "activity_playback_unavailable";
+    assert!(activity_recovery_guidance(reason, &snapshot)
+        .unwrap()
+        .contains("Activity playback unavailable"));
+    snapshot.shared_activity = Some(kiki_desktop_contracts::activity::Snapshot {
+        activity_revision: 1,
+        state_revision: 2,
+        selection: None,
+        unavailable_client_activity: Some("flight_training".into()),
+        cores: Vec::new(),
+    });
+    assert!(activity_recovery_guidance(reason, &snapshot)
+        .unwrap()
+        .contains("Start voice"));
+    snapshot.operation_active = true;
+    let message = activity_recovery_guidance(reason, &snapshot).unwrap();
+    assert!(message.contains("Retry at the current lesson stage"));
+    assert!(!message.contains("Start") && !message.contains("Kokoro"));
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -12508,26 +12552,6 @@ mod tests {
             }
         }
         assert!(recovery_guidance("secret credential detail").is_none());
-    }
-
-    #[test]
-    fn activity_playback_failure_guidance_uses_native_activity_state() {
-        let source = snapshot(Path::new("/private/tmp/unused.sock"));
-        let mut snapshot = source.lock();
-        let reason = "activity_playback_unavailable";
-        assert!(activity_recovery_guidance(reason, &snapshot)
-            .unwrap()
-            .contains("Activity playback unavailable"));
-        snapshot.shared_activity = Some(kiki_desktop_contracts::activity::Snapshot {
-            activity_revision: 1,
-            state_revision: 2,
-            selection: None,
-            unavailable_client_activity: Some("flight_training".into()),
-            cores: Vec::new(),
-        });
-        assert!(activity_recovery_guidance(reason, &snapshot)
-            .unwrap()
-            .contains("Kokoro"));
     }
 
     #[test]

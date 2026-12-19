@@ -15,10 +15,14 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
-func fallonSource(t *testing.T) (*memory.Source, string) {
+func fallonSource(t *testing.T) *memory.Source {
+	t.Helper()
+	return lessonSource(t, false)
+}
+
+func lessonSource(t *testing.T, legacy bool) *memory.Source {
 	t.Helper()
 	src := stationFiles(t, "fallon", "ordinary")
-	var card string
 	for _, path := range []string{"common.md", "instructor.md", "lessons/intro/guidance.md", "assessment/rubric.md", "curriculum.md", "lessons/intro/material.md"} {
 		from := filepath.Join("../../training/fallon", path)
 		if path == "lessons/intro/material.md" {
@@ -28,8 +32,8 @@ func fallonSource(t *testing.T) (*memory.Source, string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if path == "lessons/intro/material.md" {
-			card = string(data)
+		if legacy && path == "lessons/intro/material.md" {
+			data = append(data, []byte("\n**Tower clearance:** “"+sampleClearance+"”\n\n**Coach:** “"+sampleCompletion+"”\n")...)
 		}
 		dest := filepath.Join(src.Root, path)
 		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
@@ -41,7 +45,7 @@ func fallonSource(t *testing.T) (*memory.Source, string) {
 	memoryGit(t, src.Root, "add", ".")
 	memoryGit(t, src.Root, "commit", "-qm", "lesson")
 	grantInstructions(t, src, "training", fallonInstructions()...)
-	return src, card
+	return src
 }
 
 type lessonFrontendListener struct {
@@ -62,15 +66,25 @@ func lessonResult(action, line string) object {
 }
 
 func TestTrainingProduct(t *testing.T) {
-	t.Run("paired", func(t *testing.T) { exerciseTrainingProduct(t, false) })
-	t.Run("standalone", func(t *testing.T) { exerciseTrainingProduct(t, true) })
+	for _, mode := range []string{"paired", "standalone"} {
+		for _, wording := range []string{"standard", "alternate", "legacy"} {
+			t.Run(mode+"/"+wording, func(t *testing.T) {
+				exerciseTrainingProduct(t, mode == "standalone", wording != "standard", wording == "legacy")
+			})
+		}
+	}
 }
-func exerciseTrainingProduct(t *testing.T, standalone bool) {
-	src, card := fallonSource(t)
-	snap := fallonSnapshot("a", card)
+func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
+	src := lessonSource(t, legacy)
+	clearanceLine, completionLine := sampleClearance, sampleCompletion
+	if alternate {
+		clearanceLine = "Gunfighter 11, Navy Fallon Tower. Wind three zero zero at eight knots. Cleared for takeoff, runway three one left. After departure fly heading zero four zero and contact Departure on three six zero point two."
+		completionLine = "That readback was right. Drill complete."
+	}
+
 	primary, _ := changeRepositories(t)
 	r := memoryFixture(t, src, primary)
-	var assessments, saves, public, handoffs atomic.Int32
+	var saves, public, clarifications, clearances, completions atomic.Int32
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		if standalone {
 			return lessonFrontendListener{ln, t.Context()}
@@ -82,7 +96,22 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 		if standalone {
 			cfg.requiredActivity = LegacyTrainingActivity
 		}
-		cfg.activitySpeech = activityOwnerFixtureConfig().activitySpeech
+		speech := activityOwnerFixtureConfig().activitySpeech
+		cfg.activitySpeech = func(ctx context.Context, text string, slow bool) ([]byte, error) {
+			switch text {
+			case clearanceLine:
+				clearances.Add(1)
+			case completionLine:
+				completions.Add(1)
+			}
+			if instructorVoice(ctx) != (text != clearanceLine) {
+				t.Error("wrong Kokoro voice", text)
+			}
+			if text == "Please separate your lesson answer from your Memory request." {
+				clarifications.Add(1)
+			}
+			return speech(ctx, text, slow)
+		}
 		cfg.memoryRequest = func(_ *memory.Job, _ context.Context, name, raw string) object {
 			if name != "memory_change" || raw != recordFeedback {
 				t.Error("unexpected record", name, raw)
@@ -95,42 +124,49 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 			if err := json.Unmarshal([]byte(input), &data); err != nil {
 				t.Error(err)
 			}
-			if lane == 1 {
-				if data["input"] != "call" && data["input"] != "readback" || data["tools"] != nil {
-					t.Error("unexpected assessment context", input)
-				}
-				assessments.Add(1)
-				return object{"status": "correct"}, nil
-			}
-			if data["input"] == "help" && data["utterance"] == nil {
-				if data["tools"] != nil || !strings.Contains(instructions, "Flight Instructor") {
-					t.Error("wrong coaching context")
-				}
-				handoffs.Add(1)
-				return object{"line": "Include your runway."}, nil
+			if lane != 0 || !strings.Contains(instructions, "Private attempt assessment") || !strings.Contains(instructions, "Flight Instructor") {
+				t.Error("unexpected separate call or missing lesson context")
 			}
 			public.Add(1)
+			if strings.Contains(instructions, "separate response containing only") || !strings.Contains(instructions, "each supported improvement") {
+				t.Error("conflicting Training or tool guidance")
+			}
 			if !strings.Contains(instructions, "Fallon departure lesson card") {
 				t.Error("unexpected classification call")
 			}
+			review, _ := data["review_only"].(map[string]any)
 			switch data["utterance"] {
 			case "brief":
 				return lessonResult("brief", "Call the tower."), nil
 			case "help":
-				return lessonResult("coach", ""), nil
-			case "save feedback":
+				return lessonResult("coach", "Include your runway."), nil
+			case "call then save feedback":
+				return object{"action": "clarify", "line": "Retry.", "answer": "call", "request": "", "tool": "", "arguments": ""}, nil
+			case "save feedback then call":
 				return object{"action": "memory", "line": "", "answer": "", "request": "save feedback", "tool": "memory_change", "arguments": recordFeedback}, nil
+			case "save feedback":
+				return object{"action": "memory", "line": "", "answer": "", "request": "  save feedback  ", "tool": "memory_change", "arguments": recordFeedback}, nil
 			case "ambiguous":
 				return lessonResult("separate", ""), nil
 			case "call / save feedback":
-				if data["stage"] != "initial_call" {
+				if data["stage"] != "initial_call" || review["feedback"] != nil {
 					t.Error("unexpected progress", input)
 				}
-				return object{"action": "clear", "line": snap.Clearance, "answer": "call", "request": "save feedback", "tool": "memory_change", "arguments": recordFeedback}, nil
+				return object{"action": "clear", "line": clearanceLine, "assessment": object{"status": "correct"}, "answer": "call", "request": "save feedback", "tool": "memory_change", "arguments": recordFeedback}, nil
+			case "replay":
+				if data["stage"] != "readback" || review["stage"] != "initial_call" || review["answer"] != nil || review["feedback"] != "correct" {
+					t.Error("lost prior attempt before replay", input)
+				}
+				return lessonResult("coach", "Heading zero four zero."), nil
 			case "readback":
-				return lessonResult("finish", snap.Completion), nil
+				if review["answer"] != nil || review["feedback"] != "correct" {
+					t.Error("mixed attempt lost or contaminated", input)
+				}
+				result := lessonResult("finish", completionLine)
+				result["assessment"] = object{"status": "correct", "items": []any{"heading"}, "tool": "memory_change", "arguments": recordFeedback, "reason": "private reason"}
+				return result, nil
 			case "review":
-				if data["answer"] != "readback" {
+				if review["stage"] != "readback" || strings.Contains(input, "private reason") || review["answer"] != nil || review["feedback"] != "correct" {
 					t.Error("review", input)
 				}
 				return lessonResult("coach", "Reviewed."), nil
@@ -165,7 +201,7 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 		done := p.until("output_done", nil)
 		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
 	}
-	for i, text := range []string{"brief", "help", "save feedback", "ambiguous", "call / save feedback", "readback", "review"} {
+	for i, text := range []string{"brief", "help", "save feedback", "ambiguous", "call then save feedback", "save feedback then call", "call / save feedback", "replay", "readback", "review"} {
 		id := i + 1
 		p.send(object{"type": "utterance_start", "request_id": 102 + i*2, "operation_id": op, "utterance_id": id, "interruption": object{"kind": "none"}})
 		p.until("reply", object{"request_id": float64(102 + i*2), "result": "ok"})
@@ -175,7 +211,7 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 			f.wsCommand("input_audio_buffer.append")
 		}
 		endInput(p.peer, op, 103+i*2, id, len(pcm)/2)
-		if !standalone && text == "readback" {
+		if !standalone && text == "replay" {
 			for n := 1; n < id; n++ {
 				ackTrainingDelete(t, f, "utterance"+strconv.Itoa(n))
 			}
@@ -186,6 +222,9 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 		f.provider(pilotFinal(item, text))
 		f.provider(pilotFinal(item, text))
 		play()
+		if text == "save feedback then call" && (clarifications.Load() != 3 || saves.Load() != 1) {
+			t.Fatal("contradictory excerpts", clarifications.Load(), saves.Load())
+		}
 		if text == "call / save feedback" {
 			play()
 			if !standalone {
@@ -200,10 +239,13 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 			}
 		}
 	}
-	if public.Load() != 7 || handoffs.Load() != 1 || assessments.Load() != 2 || saves.Load() != 2 {
-		t.Fatal(public.Load(), handoffs.Load(), assessments.Load(), saves.Load())
+	if clearances.Load() != 1 || completions.Load() != 1 {
+		t.Fatal("generated clearance and completion at synthesis", clearances.Load(), completions.Load())
 	}
-	p.send(object{"type": activityRequest, "request_id": 120, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+	if public.Load() != 10 || saves.Load() != 2 {
+		t.Fatal(public.Load(), saves.Load())
+	}
+	p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 	if reply := p.until("activity_reply", nil); reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
@@ -211,10 +253,10 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 
 func TestTrainingProductMemory(t *testing.T) {
 	for _, mode := range []string{"standalone", "paired"} {
-		cases := []string{"lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished", "mixed-worker", "mixed-worker-required", "mixed-worker-cancel", "mixed-success", "mixed-split", "mixed-required", "mixed-cancel", "mixed-invalid", "mixed-oversize", "mixed-unknown", "mixed-missing"}
+		cases := []string{"empty", "partial", "pending", "lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished", "mixed-worker", "mixed-worker-required", "mixed-worker-cancel", "mixed-success", "mixed-split", "mixed-required", "mixed-cancel", "mixed-invalid", "mixed-oversize", "mixed-unknown", "mixed-missing"}
 		if mode == "paired" {
 			cases = append(cases, "limit-low", "limit-high", "slow", "prior-normal", "prior-withdraw", "prior-current", "prior-target")
-			cases = append(cases, "handoff", "partial", "mixed-early", "compare", "forget-during-setup", "mixed-read", "mixed-correct", "mixed-forget")
+			cases = append(cases, "handoff", "mixed-early", "compare", "forget-during-setup", "mixed-read", "mixed-correct", "mixed-forget")
 		}
 		for _, intent := range cases {
 			t.Run(mode+"/"+intent, func(t *testing.T) {
@@ -264,8 +306,8 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 	}()
 
-	src, card := fallonSource(t)
-	snap := fallonSnapshot("a", card)
+	src := fallonSource(t)
+
 	primary, _ := changeRepositories(t)
 	saveGeneralNickname(t, primary)
 	if intent == "partial" {
@@ -302,7 +344,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	if compare {
 		adapter = newSetupFixture(t, setupFixtureOptions{})
 	}
-	var lessonCalls, assessments atomic.Int32
+	var lessonCalls, assessments, deliveries atomic.Int32
 	before := memoryGit(t, primary.Root, "rev-parse", "HEAD")
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		if standalone {
@@ -360,7 +402,20 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		cfg.clientPolicy = true
 		speak := activityOwnerFixtureConfig().activitySpeech
 		cfg.activitySpeech = func(ctx context.Context, line string, slow bool) ([]byte, error) {
-			if line == snap.Clearance {
+			if intent == "pending" {
+				n := int(deliveries.Add(1))
+				want := []string{"The full brief.", "Here is help.", "The full brief.", sampleClearance}
+				if n > len(want) || line != want[n-1] {
+					t.Errorf("delivery %d: %q", n, line)
+				}
+				if n == 1 {
+					return nil, errTrainingVoice
+				}
+			}
+			if intent == "empty" && line != "No matches." {
+				t.Error("incorrect empty search response")
+			}
+			if line == sampleClearance {
 				lessonCalls.Add(1)
 			}
 			if intent == "slow" && slow != (line == "Repeat slowly.") {
@@ -379,9 +434,10 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 		cfg.activityModel = func(ctx context.Context, lane int, instructions, input string, schema object, _ func(string) bool) (object, error) {
 			var data struct {
-				Utterance, Stage, Request, Input string
-				Tools                            []struct{ Name string }
-				Result                           struct {
+				Utterance, Stage, Request string
+				Review                    struct{ Answer, Feedback string } `json:"review_only"`
+				Tools                     []struct{ Name string }
+				Result                    struct {
 					Matches     []memory.Hit
 					Citation    memory.Hit
 					Text, Error string
@@ -389,6 +445,41 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			}
 			if err := json.Unmarshal([]byte(input), &data); err != nil {
 				t.Error(err)
+			}
+			if strings.Contains(instructions, "separate response containing only") {
+				t.Error("Realtime instructions on Activity request")
+			}
+			if intent == "pending" {
+				if data.Review.Feedback != "" {
+					t.Error("unplayed prompt or help counted as attempt")
+				}
+				if data.Stage == "briefing" {
+					switch data.Utterance {
+					case "wrong stage":
+						return lessonResult("clear", sampleClearance), nil
+					case "empty speech":
+						return lessonResult("brief", "   "), nil
+					case "Tower, ready for departure.":
+						return lessonResult("brief", "The full brief."), nil
+					case "How do I call the tower?":
+						return lessonResult("coach", "Here is help."), nil
+					case "Retry the briefing.":
+						return lessonResult("brief", "A different brief."), nil
+					}
+				} else if data.Stage == "initial_call" && data.Utterance == "call" {
+					return lessonResult("clear", sampleClearance), nil
+				}
+				t.Error("unexpected stage on retry", data.Stage, data.Utterance)
+				return nil, errTrainingVoice
+			}
+			if intent == "empty" {
+				if data.Utterance != "" {
+					return object{"answer": "", "request": "nickname", "action": "memory", "line": "", "tool": "memory_search", "arguments": `{"source":"fallon","query":"absentmarker","intent":"lookup"}`}, nil
+				}
+				if data.Result.Error != "" || len(data.Result.Matches) != 0 || !strings.Contains(input, `"matches":[]`) || strings.Contains(input, `"partial":true`) {
+					t.Error("expected complete zero-hit search", input)
+				}
+				return object{"tool": "", "arguments": "", "line": "No matches."}, nil
 			}
 			if limit != 0 {
 				if data.Utterance != "" {
@@ -409,15 +500,15 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				}
 				return object{"tool": "", "arguments": "", "line": "Done."}, nil
 			}
+			if lane != 0 {
+				t.Error("extra model call")
+			}
 			if intent == "slow" {
-				if lane == 1 {
-					return object{"status": "unclear"}, nil
-				}
 				switch data.Utterance {
 				case "brief":
 					return lessonResult("brief", "Call tower."), nil
 				case "call":
-					return lessonResult("clear", snap.Clearance), nil
+					return lessonResult("clear", sampleClearance), nil
 				case "clear error":
 					return lessonResult("correct_error", "Correct the runway."), nil
 				case "unclear":
@@ -476,21 +567,11 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				return object{"tool": "", "arguments": "", "line": "New search."}, nil
 			}
 			if data.Utterance == "readback" {
-				if data.Stage != "readback" {
-					t.Error("independent lesson did not advance", data.Stage)
+				if data.Stage != "readback" || data.Review.Answer != "" || data.Review.Feedback != "correct" {
+					t.Error("independent assessment", input)
 				}
-				return lessonResult("finish", snap.Completion), nil
-			}
-			if lane == 1 {
-				if data.Stage == "initial_call" {
-					if data.Input != "call" {
-						t.Error("mixed assessment input", input)
-					}
-					assessments.Add(1)
-				} else if data.Stage != "readback" {
-					t.Error("unexpected assessment", input)
-				}
-				return object{"status": "correct"}, nil
+				assessments.Add(1)
+				return lessonResult("finish", sampleCompletion), nil
 			}
 			if data.Utterance == "brief" {
 				return lessonResult("brief", "Call the tower."), nil
@@ -499,7 +580,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				if data.Stage != "initial_call" {
 					t.Error("wrong stage on fresh input", data.Stage)
 				}
-				return lessonResult("clear", snap.Clearance), nil
+				return lessonResult("clear", sampleClearance), nil
 			}
 			action := strings.TrimPrefix(intent, "mixed-")
 			if worker || intent == "mixed-success" || duringSplit || prior || compare || action == "read" || action == "early" {
@@ -537,7 +618,8 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				}
 				res := lessonResult("memory", "")
 				if mixed {
-					res = lessonResult("clear", snap.Clearance)
+					res = lessonResult("clear", sampleClearance)
+					res["assessment"] = object{"status": "correct"}
 				}
 				res["answer"], res["request"], res["tool"], res["arguments"] = answer, "nickname", "memory_search", args
 				return res, nil
@@ -662,6 +744,20 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		done := p.until("output_done", nil)
 		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
 	}
+	if intent == "pending" {
+		for i, text := range []string{"wrong stage", "empty speech", "Tower, ready for departure."} {
+			send(i+1, text)
+			p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
+		}
+		for i, text := range []string{"How do I call the tower?", "Retry the briefing.", "call"} {
+			send(i+4, text)
+			play()
+		}
+		if deliveries.Load() != 4 {
+			t.Fatal("unexpected repeated output")
+		}
+		return
+	}
 	if intent == "slow" {
 		for i, text := range []string{"brief", "unclear", "unclear", "clear error", "unclear", "call", "unclear", "unclear"} {
 			send(i+1, text)
@@ -721,7 +817,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 		return
 	}
-	if intent == "partial" || limit != 0 {
+	if intent == "empty" || intent == "partial" || limit != 0 {
 		play()
 		return
 	}
@@ -732,10 +828,10 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			t.Fatal("missing withdrawal point")
 		}
 		if intent == "mixed-cancel" {
-			p.send(object{"type": activityRequest, "request_id": 120, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+			p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 			p.untilWithout("activity_reply", object{"result": "ok"}, "output_audio")
 			close(release)
-			if lessonCalls.Load() != 0 || assessments.Load() != 0 {
+			if lessonCalls.Load() != 0 {
 				t.Fatal("cancelled lesson processed")
 			}
 			return
@@ -755,16 +851,16 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 		close(release)
 		if intent == "mixed-worker-cancel" {
-			p.send(object{"type": activityRequest, "request_id": 120, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+			p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 			p.untilWithout("activity_reply", object{"result": "ok"}, "output_audio")
-			if lessonCalls.Load() != 0 || assessments.Load() != 0 {
+			if lessonCalls.Load() != 0 {
 				t.Fatal("cancelled answer submitted")
 			}
 			return
 		}
 		if intent == "mixed-required" || intent == "mixed-worker-required" {
 			p.untilWithout("activity_state", object{"selection": nil, "activity_revision": "2"}, "output_audio")
-			if lessonCalls.Load() != 0 || assessments.Load() != 0 {
+			if lessonCalls.Load() != 0 {
 				t.Fatal("withdrawn lesson processed")
 			}
 			return
@@ -857,7 +953,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			return
 		}
 		checkPublishedHistory(t, f.ln, p.conversation, "nickname", "Your nickname is Indigo.")
-		p.send(object{"type": activityRequest, "request_id": 120, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+		p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 		p.until("activity_reply", object{"result": "ok"})
 		memoryWrite(t, reg.Path(), "{}")
 		if err := p.c.Close(); err != nil {
@@ -880,7 +976,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 		return
 	}
-	if mixed && (lessonCalls.Load() != 0 || assessments.Load() != 0) {
+	if mixed && (lessonCalls.Load() != 0) {
 		t.Fatal("self-withdrawal restarted lesson work")
 	}
 	if status["reason"] != "operation_ended" || memoryGit(t, primary.Root, "rev-parse", "HEAD") == before {
@@ -897,8 +993,8 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		f.watch(f.peers)
 		send(10, "call")
 		play()
-		if lessonCalls.Load() != 1 || assessments.Load() != 1 {
-			t.Fatal("expected one fresh assessment")
+		if lessonCalls.Load() != 1 {
+			t.Fatal("expected one fresh clearance")
 		}
 	}
 	checkedSearch(t, reg.Lookup(""), "Indigo", 0)
@@ -957,9 +1053,9 @@ func ackTrainingDelete(t *testing.T, f *realtimeFixture, id string) {
 func TestTrainingProductReturnToGeneral(t *testing.T) {
 	for _, mode := range []string{"standalone", "paired", "missing-ack", "prior-general", "prior-unchanged", "prior-split", "prior-split-unchanged"} {
 		t.Run(mode, func(t *testing.T) {
-			src, card := fallonSource(t)
-			snap := fallonSnapshot("a", card)
-			var attempts, assessments atomic.Int32
+			src := fallonSource(t)
+
+			var attempts atomic.Int32
 			prior := strings.HasPrefix(mode, "prior-")
 			mixed := strings.HasPrefix(mode, "prior-split")
 			withdrawn := mode == "prior-general" || mode == "prior-split"
@@ -996,15 +1092,11 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 							if withdrawn {
 								withdraw(ctx)
 							}
-							return object{"answer": "call", "request": "again", "action": "clear", "line": snap.Clearance, "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
+							return object{"answer": "call", "request": "again", "action": "clear", "line": sampleClearance, "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
 						}
 						return lessonResult("brief", "Call the tower."), nil
 					}
 					if mixed && strings.Contains(input, `"stage":"initial_call"`) {
-						if lane == 1 {
-							assessments.Add(1)
-							return object{"status": "correct"}, nil
-						}
 						t.Error("duplicate role call")
 						return nil, nil
 					}
@@ -1128,10 +1220,10 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 				}
 			}
 			if mixed {
-				if attempts.Load() != 1 || assessments.Load() != 1 {
-					t.Fatal("attempt or assessment count", attempts.Load(), assessments.Load())
+				if attempts.Load() != 1 {
+					t.Fatal("role decisions", attempts.Load())
 				}
-				checkPublishedHistory(t, f.ln, p.conversation, "First General", "brief", "Call the tower.", "call again", snap.Clearance, "Found.", "Second General")
+				checkPublishedHistory(t, f.ln, p.conversation, "First General", "brief", "Call the tower.", "call again", sampleClearance, "Found.", "Second General")
 			}
 			if mode == "paired" {
 				checkPublishedHistory(t, f.ln, p.conversation, "First General", "brief", "Call the tower.", "Second General", "brief", "Call the tower.")

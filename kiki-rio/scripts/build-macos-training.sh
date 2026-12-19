@@ -45,6 +45,7 @@ asset() {
 asset "$model_repo" "$model_rev" config.json kokoro/model 5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f
 asset "$model_repo" "$model_rev" kokoro-v1_0.safetensors kokoro/model 4e9ecdf03b8b6cf906070390237feda473dc13327cb8d56a43deaa374c02acd8
 asset "$model_repo" "$model_rev" voices/am_adam.safetensors kokoro/model a4f60a3b9c20353c2604a17485ba53260502a758681a84d41e8af53cc559d929
+asset "$model_repo" "$model_rev" voices/af_heart.safetensors kokoro/model 2c1c733b0e6576c810e268d3e440c21dea4e0f0131a3ba4cfc98d7fe6136d094
 asset "$english_repo" "$english_rev" us_bart.safetensors "$english" dc4a02e62d4fcb4bb4097ecf00db89b8e1a12a549a52ab6adfbba220b80a55c5
 asset "$english_repo" "$english_rev" us_bart_config.json "$english" 8deb3537fb29c63cd9f20d75515ae06e4c92f1b6db0703a2d45bca95b33a53a4
 asset "$english_repo" "$english_rev" us_gold.json "$english" 8507f89840f0813b10cf584740942f58e9cc9ad3660e24088b442ab0a6b126be

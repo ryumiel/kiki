@@ -37,7 +37,7 @@ func (a *activityInstructions) rebind(set *instructionSet) {
 }
 
 // Only the service loop settles a current result. Its caller checks the
-// admission or advisory lease before interpreting a failed binding check.
+// admission before interpreting a failed binding check.
 func (s *voiceService) acceptActivityResult(r *activityReply, resume func()) bool {
 	if r.ctx.Err() != nil {
 		return false
@@ -61,9 +61,8 @@ type activityReply struct {
 	guidance      *activityInstructions
 	memory        *memoryScope
 	slow          bool
-	request       *voiceRequest // advisory work has no public output
+	request       *voiceRequest
 	generation    *generation
-	model         func(object) (string, string, bool)
 	continueModel func(object)
 	afterPlayback func()
 	playback      func(bool)
@@ -111,24 +110,15 @@ type activityPrompt struct {
 func (s *voiceService) activityModelRequest(r *activityReply, prompt activityPrompt) {
 	g := r.generation
 	job := clientActivityJob{local: r, memory: r.memory, turn: g.token, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
-	if r.request == nil {
-		job.modelLane = 1
-	}
 	s.leaseActivityModel(&job, r.ctx, g.token)
-	// Several original assessments can outlive their public turns. The
-	// service loop retires all outstanding leases on conversation renewal.
 	if s.activities.localModels == nil {
 		s.activities.localModels = make(map[*clientActivityModelLease]*activityInstructions)
 	}
 	s.activities.localModels[job.modelLease] = r.guidance
-	if r.request != nil {
-		g.cancelActivitySpeech = job.modelLease.cancel
-	}
+	g.cancelActivitySpeech = job.modelLease.cancel
 	s.launchActivityModel(job, prompt.instructions, prompt.input, prompt.schema)
 }
 
-// Advisory work outlives the public turn. Retire its dispatch owner only
-// when the originating Activity binding ends, even after a registry refresh.
 func (s *voiceService) retireActivityModels(binding *activityInstructions) {
 	for lease, owner := range s.activities.localModels {
 		if owner == binding {
@@ -146,14 +136,12 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 		current := lease.owner.Live() && lease.owner.Conversation() == s.shared.ID() && lease.ctx.Err() == nil
 		if !current || !r.admitted() || job.media.epoch.revoked.Load() {
 			lease.cancel()
-			if r.request == nil && r.ctx.Err() == nil {
-				r.model(nil)
-			} else if r.request != nil && s.currentRequest(r.generation) {
+			if s.currentRequest(r.generation) {
 				s.failActivityReply(r)
 			}
 			return
 		}
-		if r.request != nil && !s.currentRequest(r.generation) {
+		if !s.currentRequest(r.generation) {
 			lease.cancel()
 			return
 		}
@@ -165,16 +153,12 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 		if job.err != nil || err != nil || len(raw) > maxActivityResultBytes {
 			job.result = nil
 		}
-		if r.request == nil {
-			r.model(job.result)
-			return
-		}
 		if next := r.continueModel; next != nil {
 			r.continueModel = nil
 			next(job.result)
 			return
 		}
-		s.deliverActivityDecision(r, job.result)
+		s.failActivityReply(r)
 		return
 	}
 	if !s.currentRequest(job.audioGen) {
@@ -192,15 +176,6 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 		return
 	}
 	s.deliverActivitySpeech(job)
-}
-
-func (s *voiceService) deliverActivityDecision(reply *activityReply, decision object) {
-	text, role, ok := reply.model(decision)
-	if !ok {
-		s.failActivityReply(reply)
-		return
-	}
-	s.speakActivityReply(reply, text, role)
 }
 
 func (s *voiceService) speakActivityReply(r *activityReply, text, role string) {

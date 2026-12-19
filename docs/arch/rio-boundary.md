@@ -677,12 +677,13 @@ execution rules.
 [Radio Training](../specs/radio-training.md) runs independently of Core.
 The [standalone and paired paths](../../kiki-rio/README.md#fallon-training)
 use the same [Rio lesson](../../kiki-rio/internal/training/lesson.go).
-The [exchange](../../kiki-rio/internal/voice/training_exchange.go) uses the current
-[lesson role](../../kiki-rio/internal/voice/training_activity.go) to decide the
-response and propose any explicit Memory operation together. Only proposed
-operations enter common tool handling. An Instructor can take over coaching
-without sharing its guidance with the Director. A private
-assessment annotates its own attempt. Rio maps the selected
+The [exchange](../../kiki-rio/internal/voice/training_exchange.go) makes one
+[Training decision](../../kiki-rio/internal/voice/training_activity.go)
+using the approved lesson inputs. It proposes an action with its speaker,
+line and optional assessment. Only explicit user requests enter common
+Memory handling. Review explains the retained result without regrading.
+The common speech adapter selects the local Kokoro voice for the action.
+Rio maps the selected
 `flight_training` Activity to the existing `training` source scope.
 The [Memory worker](../../kiki-rio/internal/voice/memory_turn.go) verifies
 citations for local Activity model requests using the same checks as the

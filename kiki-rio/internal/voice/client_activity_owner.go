@@ -440,7 +440,11 @@ func (s *voiceService) launchClientActivitySpeech(job clientActivityJob, text st
 	s.launch(func() {
 		defer cancel()
 		if s.claimClientActivityJob(ctx, job) {
-			job.audio, job.err = s.config.activitySpeech(job.sourceContext(ctx), text, slow)
+			speechCtx := job.sourceContext(ctx)
+			if job.local != nil && job.role == "instructor" {
+				speechCtx = context.WithValue(speechCtx, instructorVoiceKey{}, true)
+			}
+			job.audio, job.err = s.config.activitySpeech(speechCtx, text, slow)
 		}
 		s.post(s.ctx, job)
 	})

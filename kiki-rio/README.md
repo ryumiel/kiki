@@ -227,10 +227,14 @@ session loss. Live xAI acceptance of the product build remains pending.
 
 ### Fallon Training
 
-On Apple Silicon macOS, Go Rio synthesizes tower speech in-process with
-Swift MLX and the Kokoro `am_adam` voice. Configure the
-[OpenAI personal route](#openai-personal-route) for transcription, the Director
-and the Instructor. From the repository root, build the Training distribution
+On Apple Silicon macOS, the build script pins both Kokoro voices at the same
+MLX model revision. Tower uses `am_adam` and Instructor uses `af_heart`.
+Rebuild the Swift library and install both matching safetensors files.
+An older bridge can still serve Tower but lacks the Instructor entry point.
+A missing or invalid voice fails its output without substituting the other.
+Configure the [OpenAI personal route](#openai-personal-route) for
+transcription and one decision per model-led lesson turn.
+From the repository root, build the Training distribution
 and start its protected General listener:
 
 ```sh
@@ -306,6 +310,12 @@ Set `instruction_targets` on that source to the JSON array of approved
 identifiers and `allow_instructions` to `true`. Replace the registry atomically.
 Keep the rubric out of other readable registrations. Revoke use by setting
 `allow_instructions` to `false`. A fresh lesson requires all five grants.
+Keep operator edits when updating the lesson. The model can use an
+existing card with example dialogue or a card containing just the scene,
+facts and teaching criteria. No sentence labels or exact wording are required.
+The Training model receives the approved instructions together. It supplies
+the response and any assessment in one decision. No separate grading or
+Instructor call is needed. Review explains the stored result.
 During registration changes, requests that need lesson materials wait for
 the common loader to confirm the pinned revision. If a required source is unavailable,
 disabled or revoked, restore access and start a new lesson.
@@ -330,9 +340,11 @@ uses an enrolled Frontend profile directory in `KIKI_NATIVE_ENDPOINT` and
 `KIKI_TEST_OUTPUT_ID` and a directory of prepared mono PCM16LE inputs in
 `KIKI_TEST_PCM_ROOT`. Use the `training-start` command before voice `start`,
 then send `turn` commands with a case ID and absolute PCM path. Record
-`wire_first_pcm_ms` from the final utterance write and `handoff_ms` from
-release to the first non-silent output callback. Record `first_pcm_ms` as
-the separate release-to-PCM interval. End the activity with `training-end`.
+`first_audio_frame_ms` from the final utterance write to the socket read
+completing the first accepted audio frame. The existing `wire_first_pcm_ms`
+includes decoding and playback admission. Use that same endpoint for older
+comparisons. Record `handoff_ms` from release to the first non-silent output
+callback and `first_pcm_ms` from release to PCM admission. End the activity with `training-end`.
 
 From the repository root run
 `cargo test -p kiki-desktop --bin kiki-desktop live_desktop_training_driver -- --ignored --nocapture`.
@@ -883,8 +895,7 @@ terminal running Rio.
 Native calls run one at a time. A canceled caller can leave immediately while
 an active GPU call finishes. Rio discards canceled audio and keeps the native
 model alive until the call returns. The next synthesis waits for the previous
-model to retire. The native activity owner controls scene lifetime separately
-from the speech backend.
+model to retire. Rio controls the lesson lifetime independently of the speech backend.
 
 Dialogue that exceeds one Kokoro context window is synthesized in word-bounded
 chunks within Rio’s existing 60-second PCM limit.
@@ -897,10 +908,11 @@ export RIO_TRAINING_SWIFT_DIR="$PWD/target/macos-training"
 (cd kiki-rio && KIKI_TRAINING_SWIFT_QUALIFY=1 go test -race -count=1 -v ./internal/voice -run '^TestSwiftTraining')
 ```
 
-The Swift checks exercise the packaged synthesis backend. The native-owner
-fixture separately verifies incremental output and playback over loopback with
-inert provider and synthesis peers. Listening devices and the live OpenAI
-service are outside these checks.
+The Swift checks exercise the packaged synthesis backend. The timing fixture
+below uses a generic client-driven drill with inert provider and synthesis
+peers. It checks incremental playback over loopback. For the Fallon product
+paths use `TestTrainingProduct` and the
+[protected desktop driver](#measure-reply-pcm-arrival) on Windows or macOS.
 
 ```sh
 (cd kiki-rio && go test ./internal/voice -run '^TestTrainingOwnerTiming$')
@@ -924,19 +936,30 @@ Create a local qualification directory with the following layout.
 | --- | --- |
 | `runtime/` | AMD64 Microsoft Windows GPU ONNX Runtime 1.26.0 core, shared provider and CUDA provider DLLs. Put the CUDA 12.8 and cuDNN 9 runtime DLLs and their dependencies in this directory. Install a compatible NVIDIA driver and x64 Visual C++ runtime. |
 | `english/` | The eSpeak NG DLL and its matching `espeak-ng-data` directory. Qualification used the Windows files from `espeakng-loader` 0.2.4. |
-| `assets/` | The pinned b96 ONNX file, `tokenizer.json`, and the `am_adam.bin` float32 style matrix. |
+| `assets/` | The pinned b96 ONNX file, `tokenizer.json`, and the `am_adam.bin` and `af_heart.bin` float32 style matrices. |
 | `fallon-clearance.txt` | Actual Fallon clearance text for both normal and slow synthesis. |
 
 The model and voice are from [msgflux b96 revision 31b4170](https://huggingface.co/msgflux/Kokoro-82M-streaming-onnx/tree/31b41705192e128512e27276ee0dc1bb197a2cc1).
 Provision the unmodified `kokoro-82m-streaming-b96-fp16.onnx` and extract the
-`am_adam` entry of `voices.npz` as 510 by 256 little-endian float32 values in
-row-major order. The tokenizer is the Kokoro v1.0
+`am_adam` and `af_heart` entries of `voices.npz` to the corresponding
+`.bin` files, each with 510 by 256 little-endian float32 values in row-major
+order. The original Tower matrix stays unchanged. Both platforms use the
+same voice data. Do not interchange the raw and safetensors containers. The tokenizer is the Kokoro v1.0
 [tokenizer at revision 1939ad2](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/blob/1939ad2a8e416c0acfeecc08a694d14ef25f2231/tokenizer.json).
-The backend checks the SHA-256 of all three files at startup.
+The backend checks the SHA-256 of the model, tokenizer and selected voice at open.
+The Windows adapter renders eSpeak's syllabic n (n plus U+0329) as `ən`
+using the pinned vocabulary. Other unsupported phones fail synthesis.
+The [b96 model card](https://huggingface.co/msgflux/Kokoro-82M-streaming-onnx/blob/31b41705192e128512e27276ee0dc1bb197a2cc1/README.md)
+specifies raw 24 kHz floating-point output. Reject non-finite samples.
+When speech exceeds PCM full scale, divide the entire utterance by its peak
+absolute amplitude before conversion. This preserves relative levels
+across chunks without boosting quiet speech or clipping individual samples.
 
 Set `KIKI_TRAINING_CUDA_QUALIFY` to the absolute qualification directory and run
 `go test -count=1 -tags training_cuda -v ./internal/trainingcuda -run TestFallonOnCUDA`.
-The probe emits separate normal and slow PCM WAVs and the ORT node execution
+Run `go test -count=1 -tags training_cuda -v ./internal/trainingcuda -run TestFallonRoleVoices`
+for both voices, including syllabic n, peak handling and missing-asset checks.
+The original probe emits separate normal and slow PCM WAVs and the ORT node execution
 profile. Verify audible speech and the last words at both speeds. Check
 that all executed model nodes belong to CUDA, with zero CPU or unlabelled
 model nodes. The [Sonic sources and license](internal/trainingcuda/sonic/README.md)

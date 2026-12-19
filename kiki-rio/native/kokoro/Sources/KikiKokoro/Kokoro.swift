@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import HuggingFace
 import Metal
@@ -7,6 +8,7 @@ import MLXAudioTTS
 // The Rio worker serializes all three ABI calls, across session boundaries.
 // Each blocking call joins its Swift task before releasing any borrowed buffer.
 private var model: KokoroModel?
+private var activeVoice: String?
 
 private func blocking(_ operation: @escaping () async throws -> Int32) -> Int32 {
     let done = DispatchSemaphore(value: 0)
@@ -61,6 +63,15 @@ private func englishProcessor(cacheDirectory: URL) async throws -> MisakiTextPro
 
 @_cdecl("kiki_kokoro_open_v1")
 public func openModel(_ modelPath: UnsafePointer<CChar>, _ englishPath: UnsafePointer<CChar>) -> Int32 {
+    openVoice(modelPath, englishPath, voice: "am_adam")
+}
+
+@_cdecl("kiki_kokoro_open_instructor_v1")
+public func openInstructor(_ modelPath: UnsafePointer<CChar>, _ englishPath: UnsafePointer<CChar>) -> Int32 {
+    openVoice(modelPath, englishPath, voice: "af_heart")
+}
+
+private func openVoice(_ modelPath: UnsafePointer<CChar>, _ englishPath: UnsafePointer<CChar>, voice: String) -> Int32 {
     let directory = URL(fileURLWithPath: String(cString: modelPath), isDirectory: true)
     let english = URL(fileURLWithPath: String(cString: englishPath), isDirectory: true)
     return blocking {
@@ -76,10 +87,17 @@ public func openModel(_ modelPath: UnsafePointer<CChar>, _ englishPath: UnsafePo
         _ = try device.makeLibrary(URL: root.appending(path: "mlx.metallib"))
         try requireFile(directory.appending(path: "config.json"), bytes: 2351)
         try requireFile(directory.appending(path: "kokoro-v1_0.safetensors"), bytes: 327115152)
-        try requireFile(directory.appending(path: "voices/am_adam.safetensors"), bytes: 522320)
+        let asset = directory.appending(path: "voices/\(voice).safetensors")
+        try requireFile(asset, bytes: 522320)
+        let expected = voice == "af_heart"
+            ? "2c1c733b0e6576c810e268d3e440c21dea4e0f0131a3ba4cfc98d7fe6136d094"
+            : "a4f60a3b9c20353c2604a17485ba53260502a758681a84d41e8af53cc559d929"
+        let digest = SHA256.hash(data: try Data(contentsOf: asset))
+        guard digest.map({ String(format: "%02x", $0) }).joined() == expected else { return -1 }
         let processor = try await englishProcessor(cacheDirectory: english)
         let loaded = try await KokoroModel.fromModelDirectory(directory, textProcessor: processor)
         guard loaded.sampleRate == 24000 else { return -1 }
+        activeVoice = voice
         model = loaded
         return 0
     }
@@ -92,7 +110,7 @@ public func synthesize(
 ) -> Int32 {
     let phrase = String(cString: text)
     return blocking {
-        guard let model, speed.isFinite, speed > 0, capacity > 0 else { return -1 }
+        guard let model, let activeVoice, speed.isFinite, speed > 0, capacity > 0 else { return -1 }
         // The pinned English BART fallback has 64 positions, including BOS/EOS.
         // Reject an oversized word before upstream can index past its embedding.
         let folded = phrase.folding(options: .diacriticInsensitive, locale: nil)
@@ -101,7 +119,7 @@ public func synthesize(
         }
         model.speed = speed
         let audio = try await model.generate(
-            text: phrase, voice: "am_adam", refAudio: nil, refText: nil,
+            text: phrase, voice: activeVoice, refAudio: nil, refText: nil,
             language: "en-us", generationParameters: model.defaultGenerationParameters
         )
         guard audio.size > 0, audio.size <= Int(capacity) else { return -1 }
@@ -117,4 +135,5 @@ public func synthesize(
 @_cdecl("kiki_kokoro_close_v1")
 public func closeModel() {
     model = nil
+    activeVoice = nil
 }

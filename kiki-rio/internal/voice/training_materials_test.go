@@ -91,7 +91,7 @@ func TestTrainingMaterials(t *testing.T) {
 		replace()
 		if active := s.lessonMaterials; active != nil {
 			// A request races the watcher. Neither old nor new grants may be assumed.
-			if in, err := active.input("evaluator"); err == nil || in != (trainingInput{}) {
+			if in, err := active.input(); err == nil || in != (trainingInput{}) {
 				t.Fatal("role input released before registry installation")
 			}
 			if active.ctx.Err() != nil {
@@ -159,8 +159,8 @@ func TestTrainingMaterials(t *testing.T) {
 		t.Fatal("local lesson unavailable during discovery")
 	}
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-	director, err := a.input("director")
-	if err != nil || director.instructions != "" || !strings.Contains(director.curriculum, "Radio practice") || !strings.Contains(director.material, "Fallon departure lesson card") {
+	director, err := a.input()
+	if err != nil || director.instructions == "" || !strings.Contains(director.curriculum, "Radio practice") || !strings.Contains(director.material, "Fallon departure lesson card") {
 		t.Fatal("missing first lesson", err)
 	}
 	close(release)
@@ -169,12 +169,12 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	done()
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-	if next, err := a.input("director"); err != nil || next != director || a.ctx.Err() != nil {
+	if next, err := a.input(); err != nil || next != director || a.ctx.Err() != nil {
 		t.Fatal("remote observation replaced or retired the lesson", err)
 	}
 	reload()
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-	if _, err := a.input("instructor"); err != nil {
+	if _, err := a.input(); err != nil {
 		t.Fatal("unchanged grants lost the lesson", err)
 	}
 	// Reload the actual registration while the common media and assessment
@@ -221,9 +221,9 @@ func TestTrainingMaterials(t *testing.T) {
 	f.heard()
 	f.stage(training.InitialCall)
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-	f.turn("call", object{"action": "clear", "line": a.snapshot.Clearance}, false)
+	f.turn("call", object{"action": "clear", "line": sampleClearance}, false)
 	waitForFrontendSignal(t, ready, "missing first model")
-	waitForFrontendSignal(t, ready, "missing second model")
+
 	replace()
 	unblock()
 	awaitBinding()
@@ -260,9 +260,7 @@ func TestTrainingMaterials(t *testing.T) {
 	if stage, _ := a.router.job.Scene(a.router.lesson); stage != training.Readback || s.operation.activityPlaybackDeadline != nil {
 		t.Error("valid playback lost or deadline left active after rebind")
 	}
-	f.private <- object{"status": "correct"}
-	f.event()
-	if attempt, _ := a.router.job.Review(a.router.lesson); attempt.Assessment != "correct" || attempt.Attempt != 1 || f.grades.Load() != 1 || len(f.publicInput) != 2 || len(f.spoken) != 2 {
+	if attempt, _ := a.router.job.Review(a.router.lesson); attempt.Assessment != "correct" || attempt.Attempt != 1 || len(f.publicInput) != 2 || len(f.spoken) != 2 {
 		t.Error("assessment left pending after rebind")
 	}
 	clock.nanos.Add(int64(61 * time.Second))
@@ -274,30 +272,18 @@ func TestTrainingMaterials(t *testing.T) {
 	// Supply the already separated answer on that same input admission.
 	readback := s.generationFor(s.input.request)
 	s.input, peer.input = nil, 0
-	f.result = object{"action": "finish", "line": a.snapshot.Completion}
-	if !s.respondTraining(readback, "confirmed readback", false, nil) || s.respondTraining(readback, "confirmed readback", false, nil) {
-		t.Fatal("readback admission")
-	}
+	f.decide(readback, "confirmed readback", object{"action": "finish", "line": sampleCompletion}, false)
 	f.audio()
-	for range 2 {
-		select {
-		case <-f.started:
-		case <-time.After(5 * time.Second):
-			t.Fatal("missing evaluation")
-		}
-	}
 	replace()
 	f.heard()
-	f.private <- object{"status": "correct"}
-	f.event()
 	f.stage(training.Readback)
-	if attempt, _ := f.router.job.Review(f.router.lesson); attempt.Assessment != "" {
-		t.Fatal("released assessment during replacement")
+	if attempt, _ := f.router.job.Review(f.router.lesson); attempt.Assessment != "correct" {
+		t.Fatal("lost completed assessment during replacement")
 	}
 	reload()
 	f.stage(training.Complete)
 	if attempt, _ := f.router.job.Review(f.router.lesson); attempt.Attempt != 2 || attempt.Answer != "confirmed readback" ||
-		attempt.Assessment != "correct" || f.grades.Load() != 2 || len(f.spoken) != 3 || f.spoken[2] != a.snapshot.Completion {
+		attempt.Assessment != "correct" || len(f.spoken) != 3 || f.spoken[2] != sampleCompletion {
 		t.Fatal("lost deferred assessment")
 	}
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
@@ -365,7 +351,7 @@ func TestTrainingMaterials(t *testing.T) {
 	refuse(errInstructionPermission)
 	src.Disabled = false
 	reload()
-	if _, err := a.input("instructor"); err == nil {
+	if _, err := a.input(); err == nil {
 		t.Fatal("restoring access revived the old lesson")
 	}
 	// A failed registration can produce a current registry with an
@@ -384,7 +370,7 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	refuse(errInstructionPermission)
 	reload()
-	if in, err := unavailable.input("evaluator"); !errors.Is(err, errInstructionPermission) || in != (trainingInput{}) {
+	if in, err := unavailable.input(); !errors.Is(err, errInstructionPermission) || in != (trainingInput{}) {
 		t.Fatal("healthy registration revived the previous assessment", err)
 	}
 
@@ -396,7 +382,7 @@ func TestTrainingMaterials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in, err := stopped.input("evaluator"); !errors.Is(err, context.Canceled) || in != (trainingInput{}) {
+	if in, err := stopped.input(); !errors.Is(err, context.Canceled) || in != (trainingInput{}) {
 		t.Fatal("ended lesson released an assessment", err)
 	}
 
@@ -429,7 +415,8 @@ func TestTrainingMaterials(t *testing.T) {
 				t.Fatal("expired check retired the lesson", loss, err)
 			}
 		}
-		if active.respondTraining(gen, "begin", false, nil) || !errors.Is(context.Cause(lost.ctx), errInstructionRead) ||
+		active.routeTraining(gen, "begin")
+		if !errors.Is(context.Cause(lost.ctx), errInstructionRead) ||
 			active.activities.selection.ID != "" || active.activeRequest != nil || active.lessonMaterials != nil {
 			t.Fatal("unavailable pin left the Activity or request active", loss)
 		}
@@ -446,7 +433,7 @@ func TestTrainingMaterials(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if in, err := lost.input("evaluator"); !errors.Is(err, errInstructionRead) || in != (trainingInput{}) {
+		if in, err := lost.input(); !errors.Is(err, errInstructionRead) || in != (trainingInput{}) {
 			t.Fatal("restored checkout revived the old assessment", loss, err)
 		}
 		expectLoad()
@@ -473,10 +460,8 @@ func TestTrainingMaterials(t *testing.T) {
 		if phase == "assessment" {
 			active.brief()
 			g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-			active.turn("call", object{"action": "clear", "line": lesson.snapshot.Clearance}, false)
-			active.audio()
-			active.heard()
-			active.private <- object{"status": "correct"}
+			active.turn("call", object{"action": "clear", "line": sampleClearance}, false)
+
 		} else {
 			active.turn("begin", object{"action": "brief", "line": "Begin."}, false)
 		}
@@ -637,7 +622,7 @@ func TestTrainingMaterials(t *testing.T) {
 	src.InstructionTargets = nil
 	grantInstructions(t, src, "training", fallonInstructions()...)
 	reload()
-	if in, err := lesson.input("evaluator"); !errors.Is(err, errInstructionPermission) || in != (trainingInput{}) || s.lessonMaterials != nil {
+	if in, err := lesson.input(); !errors.Is(err, errInstructionPermission) || in != (trainingInput{}) || s.lessonMaterials != nil {
 		t.Fatal("lesson survived a branch change", err)
 	}
 	// A process restart must restore the same private designations.
@@ -659,7 +644,7 @@ func TestTrainingMaterials(t *testing.T) {
 	for i, path := range []string{material, "common.md", "instructor.md", "lessons/intro/guidance.md", rubric} {
 		text := "# RevisionBravo " + path + "\n"
 		if path == material {
-			text += strings.Replace(docs[path].text, "Drill complete.", "Drill B complete.", 1)
+			text += docs[path].text
 		}
 		docs[path] = gitDocument{path, strings.Repeat(string(rune('a'+i)), 40), text}
 	}
@@ -668,7 +653,7 @@ func TestTrainingMaterials(t *testing.T) {
 	// Supersede a granting registry between acceptance and rebinding.
 	// Access stays fenced until the next installation, but A must survive.
 	install(replace)
-	if in, err := a.input("evaluator"); !errors.Is(err, errInstructionPermission) || in != (trainingInput{}) {
+	if in, err := a.input(); !errors.Is(err, errInstructionPermission) || in != (trainingInput{}) {
 		t.Fatal("superseded installation released evaluator input", err)
 	}
 	if a.ctx.Err() != nil || s.lessonMaterials != a {
@@ -687,18 +672,19 @@ func TestTrainingMaterials(t *testing.T) {
 	g.Check()
 	check := func(l *trainingMaterials, rev, common, guide, brief, private, facts string) {
 		t.Helper()
-		g.Expect(root, 2, "commit\n", "cat-file", "-t", rev)
-		instructor, err := l.input("instructor")
-		if err != nil || strings.Count(instructor.instructions, common) != 1 || !strings.Contains(instructor.instructions, guide) || !strings.Contains(instructor.instructions, brief) || strings.Contains(instructor.instructions, private) || !strings.Contains(instructor.material, facts) {
-			t.Fatal("retry", err)
+		g.Expect(root, 1, "commit\n", "cat-file", "-t", rev)
+		in, err := l.input()
+		if err != nil || !strings.Contains(in.material, facts) {
+			t.Fatal("lesson input", err)
 		}
-		evaluator, err := l.input("evaluator")
-		if err != nil || strings.Count(evaluator.instructions, common) != 1 || !strings.Contains(evaluator.instructions, private) || strings.Contains(evaluator.instructions, guide) || strings.Contains(evaluator.instructions, brief) || evaluator.material != instructor.material {
-			t.Fatal("delayed evaluation", err)
+		for _, part := range []string{common, guide, brief, private} {
+			if !strings.Contains(in.instructions, part) {
+				t.Fatal("missing approved instructions")
+			}
 		}
 	}
 	check(a, first, "Radio practice roles", "Fallon coaching", "Flight Instructor", "Private attempt assessment", "Fallon departure lesson card")
-	if a.snapshot.Revision != first || a.snapshot.Completion != "Readback correct. Drill complete." {
+	if a.snapshot.Revision != first || strings.Contains(a.material, "RevisionBravo") {
 		t.Fatal("A changed")
 	}
 	// A failed replacement must leave a graded attempt in A intact.
@@ -708,17 +694,15 @@ func TestTrainingMaterials(t *testing.T) {
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", first)
 	owner.brief()
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", first)
-	owner.turn("call", object{"action": "clear", "line": a.snapshot.Clearance}, false)
+	owner.turn("call", object{"action": "clear", "line": sampleClearance}, false)
 	owner.audio()
 	owner.heard()
-	owner.private <- object{"status": "correct"}
-	owner.event()
 	history := owner.shared.Snapshot()
-	if len(history) != 2 || history[0].payload["text"] != "Call the tower." || history[1].payload["text"] != a.snapshot.Clearance {
+	if len(history) != 2 || history[0].payload["text"] != "Call the tower." || history[1].payload["text"] != sampleClearance {
 		t.Fatal("unexpected public history during replacement")
 	}
 	card := docs[material]
-	for _, text := range []string{"No progression lines.", card.text + card.text} {
+	for _, text := range []string{"   ", "\xff"} {
 		bad := card
 		bad.text = text
 		docs[material] = bad
@@ -734,7 +718,7 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	docs[material] = card
 	b := start()
-	if b.router == nil || b.snapshot.Revision != second || b.snapshot.Completion != "Readback correct. Drill B complete." {
+	if b.router == nil || b.snapshot.Revision != second || !strings.Contains(b.material, "RevisionBravo") {
 		t.Fatal("B not selected", b.snapshot)
 	}
 	if a.ctx.Err() == nil {
@@ -772,7 +756,7 @@ func TestTrainingMaterials(t *testing.T) {
 		if phase != "unchanged" {
 			if phase == "invalid" {
 				bad := card
-				bad.text = "No progression lines."
+				bad.text = "   "
 				docs[material] = bad
 			}
 			expectLoad()
@@ -852,16 +836,16 @@ func TestTrainingMaterials(t *testing.T) {
 			case <-t.Context().Done():
 			}
 		}
-		f.turn("call", object{"action": "clear", "line": f.lessonMaterials.snapshot.Clearance}, false)
-		waitForFrontendSignal(t, ready, "public or private model")
-		waitForFrontendSignal(t, ready, "other model")
+		f.turn("call", object{"action": "clear", "line": sampleClearance}, false)
+		waitForFrontendSignal(t, ready, "lesson model")
+
 		f.config.beforeActivityDispatch = nil
 		var pending []*clientActivityModelLease
 		for lease := range f.activities.localModels {
 			pending = append(pending, lease)
 		}
-		if len(pending) != 2 {
-			t.Fatal("missing public or private lease")
+		if len(pending) != 1 {
+			t.Fatal("missing lesson lease")
 		}
 		other := clientActivityJob{media: clientActivityMedia{peer: f.current}}
 		f.leaseActivityModel(&other, f.ctx, f.nextToken)
@@ -882,7 +866,7 @@ func TestTrainingMaterials(t *testing.T) {
 			f.router = next.router
 		case "reject":
 			bad := card
-			bad.text = "No progression lines."
+			bad.text = "   "
 			docs[material] = bad
 			expectLoad()
 			if _, err := f.startFallon(ctx); !errors.Is(err, errInstructionRead) {
@@ -906,16 +890,13 @@ func TestTrainingMaterials(t *testing.T) {
 		if phase == "reject" {
 			f.audio()
 			f.heard()
-			f.private <- object{"status": "correct"}
-			f.event()
-			if a, ok := f.router.job.Review(f.router.lesson); !ok || a.Attempt != 1 || a.Assessment != "correct" || f.grades.Load() != 1 {
+			if a, ok := f.router.job.Review(f.router.lesson); !ok || a.Attempt != 1 || a.Assessment != "correct" {
 				t.Fatal("lost original assessment", a)
 			}
 			continue
 		}
 		f.event()
-		f.event()
-		if len(f.activities.localModels) != 0 || f.grades.Load() != 0 || len(f.publicInput) != 1 {
+		if len(f.activities.localModels) != 0 || len(f.publicInput) != 1 {
 			t.Fatal("retired model entered adapter", phase)
 		}
 		if phase == "replace" {
@@ -939,13 +920,13 @@ func TestTrainingMaterials(t *testing.T) {
 		t.Fatal("rubric revocation did not cancel late assessment")
 	}
 	reload()
-	if _, err := b.input("evaluator"); !errors.Is(err, errInstructionPermission) {
+	if _, err := b.input(); !errors.Is(err, errInstructionPermission) {
 		t.Fatal("restoring the rubric revived the canceled lesson")
 	}
 	src.AllowInstructions = false
 	reload()
 	checkExcluded()
-	if _, err := b.input("evaluator"); !errors.Is(err, errInstructionPermission) {
+	if _, err := b.input(); !errors.Is(err, errInstructionPermission) {
 		t.Fatal("late assessment allowed after withdrawal")
 	}
 	refuse(errInstructionPermission)

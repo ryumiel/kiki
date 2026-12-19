@@ -3,8 +3,6 @@ package voice
 import (
 	"slices"
 	"strings"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
 
 // One finalized utterance owns the split and any Memory continuations.
@@ -40,12 +38,7 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 		s.failActivityReply(reply)
 		return
 	}
-	instructor := stage == training.Briefing || stage == training.Complete
-	role := "director"
-	if instructor {
-		role = "instructor"
-	}
-	in, err := l.input(role)
+	in, err := l.input()
 	if err != nil {
 		if err == errInstructionRead {
 			s.withdrawLesson(l, err)
@@ -57,25 +50,28 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 	}
 	data := object{"stage": trainingStages[stage], "utterance": t.final, "tools": t.definition.Tools}
 	direction, choices := lessonDirection(stage, l.router.uncertain)
-	var spoken string
-	if instructor {
-		l.router.addReview(data)
-		spoken = "Required spoken response for every lesson action. Leave empty only for memory or separate."
-		direction += " When using coach, respond in line. " + lessonCoaching
-	} else {
-		direction += " Delegate requests to review a prior attempt or repeat a prompt to the Instructor with coach and empty line, even when you cannot see that attempt. Never treat the request itself as a new attempt."
-		spoken = "Required spoken response for every radio action including retries. Leave empty only for memory, separate or coach."
-	}
+	l.router.addReview(data)
+	direction += "\n" + lessonCoaching + "\n" + lessonAssessment
 	choices = append(choices, "coach", "memory", "separate")
 	fields := object{
 		"action":  object{"type": "string", "enum": choices, "description": "Use separate if unsure whether to save or repeat. Use coach for help, review, or asking to hear something again without submitting an answer. Use radio actions only for actual attempts."},
-		"line":    object{"type": "string", "description": spoken, "maxLength": 1600},
+		"line":    object{"type": "string", "description": "Speak a concise line for every lesson action, including coach and retries. Empty only for memory or separate.", "maxLength": 1600},
 		"answer":  object{"type": "string", "description": "Verbatim lesson excerpt only for mixed lesson and Memory tasks. Otherwise empty."},
-		"request": object{"type": "string", "description": "Explicit Memory task only. Empty for lesson help, review, replay and Instructor handoff."},
+		"request": object{"type": "string", "description": "Explicit Memory task only. Empty for lesson help, review and replay."},
 		"tool":    stringField(), "arguments": stringField(),
 	}
-	prompt := trainingPrompt(in, direction+"\n"+t.definition.Instructions, data, fields)
+	prompt := trainingPrompt(in, t.definition.Instructions+"\n"+direction, data, fields)
+	// Omit assessment on non-attempts. The proposal envelope and its
+	// required fields remain independent of the optional advisory.
+	if items := assessmentItems(stage); len(items) > 0 {
+		fields["assessment"] = object{"type": "object", "additionalProperties": false, "required": []string{"status"}, "properties": object{
+			"status": object{"type": "string", "enum": []string{"correct", "needs_practice", "unclear"}},
+			"items":  object{"type": "array", "items": object{"type": "string", "enum": items}},
+		}}
+	}
 	reply.continueModel = func(result object) {
+		assessment, _ := result["assessment"].(object)
+		delete(result, "assessment")
 		action, a := result["action"].(string)
 		line, b := result["line"].(string)
 		answer, c := result["answer"].(string)
@@ -84,8 +80,15 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 			s.failActivityReply(reply)
 			return
 		}
+		// A single task must account for the entire utterance. Do not
+		// expand a partial lesson quote or dispatch a partial Memory request.
+		answer, request = strings.TrimSpace(answer), strings.TrimSpace(request)
+		final := strings.TrimSpace(t.final)
 		memoryOnly := action == "memory"
-		if action == "separate" || memoryOnly && (answer != "" || request == "") || !memoryOnly && request != "" && answer == "" {
+		incomplete := memoryOnly && (answer != "" || request == "" || request != final) ||
+			!memoryOnly && request != "" && answer == "" ||
+			request == "" && answer != "" && answer != final
+		if action == "separate" || incomplete {
 			s.speakActivityReply(reply, "Please separate your lesson answer from your Memory request.", "instructor")
 			return
 		}
@@ -98,9 +101,7 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 			return
 		}
 		x.coaching = action == "coach"
-		if !x.coaching || instructor {
-			x.decision = object{"action": action, "line": line}
-		}
+		x.decision = object{"action": action, "line": line, "assessment": assessment}
 		x.request = request
 		ask := s.resolveTraining(t, trainingSplit{answer: answer, request: request, call: call}, func(text string) {
 			x.answer = text

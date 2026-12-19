@@ -5,6 +5,7 @@ package voice
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -102,5 +103,33 @@ func testCUDAActivitySpeechWaitsForRetiringVoice(t *testing.T) {
 		got.voice.Close()
 	case <-ctx.Done():
 		t.Fatal("successor did not return")
+	}
+}
+
+func TestCUDAActivitySpeechLifecycle(t *testing.T) {
+	root := os.Getenv("KIKI_TRAINING_CUDA_QUALIFY")
+	if root == "" {
+		t.Skip("requires local Training CUDA resources")
+	}
+	t.Setenv("RIO_TRAINING_CUDA_DIR", root)
+	// Each Activity utterance opens and drains its own voice on a worker.
+	// Do not play the samples or send a request to a provider.
+	for i, role := range "TTIITITITI" {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		ctx = context.WithValue(ctx, instructorVoiceKey{}, role == 'I')
+		done := make(chan error, 1)
+		go func() {
+			pcm, err := synthesizeClientActivity(ctx, "Certain. Call the tower. Runway Three One Left. Fly heading zero four zero.", false)
+			if err == nil && len(pcm) == 0 {
+				err = errTrainingVoice
+			}
+			done <- err
+		}()
+		err := <-done
+		cancel()
+		if err != nil {
+			t.Fatalf("turn %d role %c: %v", i, role, err)
+		}
+		t.Logf("turn %d role %c completed", i, role)
 	}
 }

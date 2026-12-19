@@ -266,6 +266,7 @@ fn live_desktop_training_driver() {
                             "event":"handoff", "id":id,
                             "handoff_ms":observed["live"]["first_non_silent_handoff_ms"],
                             "first_pcm_ms":observed["live"]["first_pcm_ms"],
+                            "first_audio_frame_ms": observed["live"]["first_audio_frame_ms"],
                             "wire_first_pcm_ms": observed["live"]["wire_first_pcm_ms"],
                         }));
                         reported_handoff = true;

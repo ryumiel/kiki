@@ -8,22 +8,23 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync/atomic"
+
 	"testing"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
 
+// Synthetic responses for state tests. Nothing reads these lines from the lesson.
+const sampleClearance = "Gunfighter One One, Navy Fallon Tower, wind 300 at 8 knots. Runway 31 Left, cleared for takeoff. After departure fly 040 and contact Departure on 360.2."
+const sampleCompletion = "Correct readback. You have finished the drill."
+
 type lessonFixture struct {
 	*voiceService
 	t           *testing.T
 	router      *trainingRouter
 	result      object
-	grades      atomic.Int32
-	private     chan object
 	publicInput chan string
-	started     chan struct{}
 	spoken      []string
 	failSpeech  bool
 }
@@ -49,39 +50,19 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancelCause(s.ctx)
-	l := &trainingMaterials{ctx: ctx, cancel: cancel, curriculum: "CURRICULUM", material: string(card), snapshot: fallonSnapshot("A", string(card))}
+	l := &trainingMaterials{ctx: ctx, cancel: cancel, curriculum: "CURRICULUM", material: string(card), snapshot: training.Snapshot{Revision: "A"}}
 	l.guidance.Store(&instructionSet{text: map[string]string{"evaluator": "RUBRIC_SECRET", "instructor": "COACH_GUIDE"}})
 	s.lessonMaterials = l
 	if !s.beginFallonActivity() || s.beginFallonActivity() {
 		t.Fatal("start")
 	}
-	f := &lessonFixture{voiceService: s, t: t, router: l.router, private: make(chan object, 8), publicInput: make(chan string, 12), started: make(chan struct{}, 8)}
+	f := &lessonFixture{voiceService: s, t: t, router: l.router, publicInput: make(chan string, 12)}
 	s.config.activityModel = func(ctx context.Context, lane int, instructions, input string, schema object, delta func(string) bool) (object, error) {
 		if delta != nil || !strings.Contains(instructions, "Fallon departure lesson card") {
 			t.Error("missing pinned lesson or unexpected preview")
 		}
-		if lane == 1 {
-			required, _ := schema["required"].([]string)
-			if len(required) != 1 || required[0] != "status" {
-				t.Error("assessment details must be optional")
-			}
-			if !strings.Contains(instructions, "RUBRIC_SECRET") && !strings.Contains(instructions, "Private attempt assessment") || strings.Contains(instructions, "COACH_GUIDE") {
-				t.Error("private context")
-			}
-			f.grades.Add(1)
-			f.started <- struct{}{}
-			select {
-			case result := <-f.private:
-				if result == nil {
-					return nil, errors.New("private provider unavailable")
-				}
-				return result, nil
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		if strings.Contains(instructions+input, "RUBRIC_SECRET") || strings.Contains(input, "private reasoning") {
-			t.Error("private disclosure")
+		if lane != 0 || !strings.Contains(instructions, "RUBRIC_SECRET") && !strings.Contains(instructions, "Private attempt assessment") && !strings.Contains(instructions, "rubric.md") || strings.Contains(input, "private reasoning") {
+			t.Error("unexpected decision context")
 		}
 		f.publicInput <- input
 		if f.result == nil {
@@ -108,12 +89,32 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 
 func (f *lessonFixture) turn(answer string, result object, review bool) {
 	f.t.Helper()
-	f.result = result
 	f.nextToken++
 	g := f.reserveGeneration(f.nextToken, f.current)
-	if !f.respondTraining(g, answer, review, nil) || f.respondTraining(g, answer, review, nil) {
-		f.t.Fatal("turn admission")
+	f.decide(g, answer, result, review)
+}
+
+func (f *lessonFixture) decide(g *generation, answer string, result object, review bool) {
+	if result == nil && answer == "repeat" {
+		result = object{"action": "clarify", "line": "Again."}
+		if stage, _ := f.router.job.Scene(f.router.lesson); stage == training.Briefing {
+			result["action"] = "brief"
+		}
 	}
+	if result != nil {
+		if review {
+			result["action"] = "coach"
+		}
+		for _, k := range []string{"tool", "arguments", "answer", "request"} {
+			result[k] = ""
+		}
+		if _, provided := result["assessment"]; !provided && !review {
+			result["assessment"] = object{"status": "correct"}
+		}
+	}
+	f.result = result
+	f.routeTraining(g, answer)
+	f.routeTraining(g, answer)
 }
 
 func (f *lessonFixture) event() {
@@ -188,7 +189,7 @@ func (f *lessonFixture) brief() {
 func TestRioTrainingProgress(t *testing.T) {
 	f := newLessonFixture(t)
 	f.brief()
-	f.turn("initial call", object{"action": "clear", "line": f.lessonMaterials.snapshot.Clearance}, false)
+	f.turn("initial call", object{"action": "clear", "line": sampleClearance}, false)
 	f.audio()
 	f.stage(training.InitialCall)
 	id := f.current.output
@@ -201,15 +202,11 @@ func TestRioTrainingProgress(t *testing.T) {
 		t.Fatal("duplicate")
 	}
 	f.stage(training.Readback)
-	f.turn("readback", object{"action": "finish", "line": f.lessonMaterials.snapshot.Completion}, false)
+	f.turn("readback", object{"action": "finish", "line": sampleCompletion}, false)
 	f.audio()
 	f.heard()
 	f.stage(training.Complete)
-	f.private <- object{"status": "correct"}
-	f.private <- object{"status": "correct"}
-	f.event()
-	f.event()
-	if a, _ := f.router.job.Review(f.router.lesson); a.Assessment != "correct" || a.Attempt != 2 || f.grades.Load() != 2 {
+	if a, _ := f.router.job.Review(f.router.lesson); a.Assessment != "correct" || a.Attempt != 2 {
 		t.Fatal(a)
 	}
 	f.turn("review", object{"line": "Readback correct."}, true)
@@ -238,28 +235,13 @@ func TestRioTrainingRetry(t *testing.T) {
 	f.audio()
 	f.heard()
 	f.stage(training.InitialCall)
-	checkLessonHandoff(t, f, false)
+	checkLessonHandoff(t, f)
 }
 
-func TestRioTrainingCompletedGradeHandoff(t *testing.T) {
-	f := newLessonFixture(t)
-	f.brief()
-	checkLessonHandoff(t, f, true)
-}
-
-func checkLessonHandoff(t *testing.T, f *lessonFixture, completed bool) {
+func checkLessonHandoff(t *testing.T, f *lessonFixture) {
 	t.Helper()
-	f.turn("call", object{"action": "clear", "line": f.lessonMaterials.snapshot.Clearance}, false)
+	f.turn("call", object{"action": "clear", "line": sampleClearance}, false)
 	f.audio()
-	select {
-	case <-f.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("private model not started")
-	}
-	if completed {
-		f.private <- object{"status": "correct"}
-		f.event()
-	}
 	p := f.current
 	old := p.output
 	if err := f.receipt(old, 1, "playing"); err != nil {
@@ -290,13 +272,7 @@ func checkLessonHandoff(t *testing.T, f *lessonFixture, completed bool) {
 	f.stage(training.InitialCall)
 	f.heard()
 	f.stage(training.Readback)
-	want := "correct"
-	if !completed {
-		f.private <- object{"status": "correct"}
-		f.event()
-		want = "unavailable"
-	}
-	if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Assessment != want || f.grades.Load() != 1 {
+	if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Assessment != "correct" {
 		t.Fatal("repeat grading", a)
 	}
 }
@@ -340,7 +316,7 @@ func TestRioTrainingEnd(t *testing.T) {
 		t.Run(end, func(t *testing.T) {
 			f := newLessonFixture(t)
 			f.brief()
-			f.turn("answer", object{"action": "clear", "line": f.lessonMaterials.snapshot.Clearance}, false)
+			f.turn("answer", object{"action": "clear", "line": sampleClearance}, false)
 			f.audio()
 			p := f.current
 			switch end {
@@ -353,8 +329,6 @@ func TestRioTrainingEnd(t *testing.T) {
 			case "withdraw":
 				f.withdrawLesson(f.lessonMaterials, errInstructionPermission)
 			}
-			f.private <- object{"status": "correct"}
-			f.event()
 			p.played = 2
 			f.clientActivityDrained(p)
 			if _, ok := f.router.job.Scene(f.router.lesson); ok {
@@ -382,29 +356,21 @@ func TestRioTrainingDispatchRetirement(t *testing.T) {
 			}
 			f.turn("first", object{"action": "clarify", "line": "Again."}, false)
 			waitForFrontendSignal(t, ready, "first model")
-			waitForFrontendSignal(t, ready, "second model")
 			f.config.beforeActivityDispatch = nil
-			want, calls := "correct", int32(1)
 			if mode == "renew" {
 				f.transitionConversation(renewConversation)
-				want, calls = "unavailable", 0
 			} else {
 				f.cancelRequest()
-				f.private <- object{"status": "correct"}
 			}
 			close(release)
 			f.event()
-			f.event()
-			if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Assessment != want ||
-				len(f.publicInput) != 1 || f.grades.Load() != calls || len(f.activities.localModels) != 0 {
-				t.Fatal("retired model or lost assessment", a, f.grades.Load())
+			if _, ok := f.router.job.Review(f.router.lesson); ok || len(f.publicInput) != 1 || len(f.activities.localModels) != 0 {
+				t.Fatal("retired decision entered lesson")
 			}
-			f.turn("fresh", object{"action": "clear", "line": f.lessonMaterials.snapshot.Clearance}, false)
+			f.turn("fresh", object{"action": "clear", "line": sampleClearance}, false)
 			f.audio()
 			f.heard()
-			f.private <- object{"status": "correct"}
-			f.event()
-			if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 2 || a.Assessment != "correct" || f.grades.Load() != calls+1 {
+			if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Assessment != "correct" {
 				t.Fatal("new assessment", a)
 			}
 		})
@@ -437,15 +403,9 @@ func TestRioTrainingPrivateReview(t *testing.T) {
 	f.turn("first", object{"action": "clarify", "line": "Say again."}, false)
 	f.audio()
 	f.heard()
-	f.turn("second", object{"action": "clear", "line": f.lessonMaterials.snapshot.Clearance}, false)
+	f.turn("second", object{"action": "clear", "line": sampleClearance, "assessment": object{"status": "needs_practice", "items": []any{"heading", "holding_short", "runway", "runway", "private reasoning"}, "reason": "private reasoning"}}, false)
 	f.audio()
 	f.heard()
-	// Both evaluations finish only after the clearance has been heard.
-	f.private <- object{"status": "needs_practice", "items": []any{"heading", "holding_short", "runway", "runway", "private reasoning"}, "reason": "private reasoning"}
-	f.private <- object{"status": "needs_practice", "items": []any{"heading", "holding_short", "runway", "runway", "private reasoning"}, "reason": "private reasoning"}
-	for i := 0; i < 2; i++ {
-		f.event()
-	}
 	if a, _ := f.router.job.Review(f.router.lesson); a.Assessment != "needs_practice holding_short runway" || a.Answer != "second" {
 		t.Fatal(a)
 	}
@@ -496,15 +456,9 @@ func TestRioTrainingUncertainty(t *testing.T) {
 		t.Run(tc.want, func(t *testing.T) {
 			f := newLessonFixture(t)
 			f.brief()
-			f.turn("conflicting callsigns", object{"action": "clarify", "line": "Please repeat."}, false)
+			f.turn("conflicting callsigns", object{"action": "clarify", "line": "Please repeat.", "assessment": object{"status": tc.status}}, false)
 			f.audio()
 			f.heard()
-			if tc.status == "" {
-				f.private <- nil
-			} else {
-				f.private <- object{"status": tc.status}
-			}
-			f.event()
 			f.turn("review", object{"line": "Try again."}, true)
 			f.audio()
 			f.heard()
@@ -517,5 +471,75 @@ func TestRioTrainingUncertainty(t *testing.T) {
 			}
 			f.stage(training.InitialCall)
 		})
+	}
+}
+
+func TestRioTrainingCurrentUtterance(t *testing.T) {
+	// All comparisons enter the same stage with the identical final transcript.
+	// The fixture controls the public decision independently of assessment.
+	for _, prior := range []string{"none", "correct", "needs_practice"} {
+		for _, tc := range []struct{ name, text, action string }{
+			{"call", "Navy Fallon Tower, Gunfighter 11 holding short runway 31L, ready for departure.", "clear"},
+			{"review", "Please review my latest attempt.", "coach"},
+			{"replay", "Say the runway again.", "coach"},
+			{"retry", "Let me retry. Navy Fallon Tower, Gunfighter One One holding short runway three one left, ready for takeoff.", "clear"},
+			{"wrong-stage", "Runway 31R, cleared for takeoff, heading 040, departure 360.2, Gunfighter 11.", "correct_error"},
+		} {
+			t.Run(prior+"/"+tc.name, func(t *testing.T) {
+				f := newLessonFixture(t)
+				f.brief()
+				<-f.publicInput
+				var count uint64
+				expected := ""
+				if prior != "none" {
+					count++
+					f.turn("prior transcript marker", object{"action": "correct_error", "line": "Retry.", "assessment": object{"status": prior, "items": []any{"holding_short", "runway"}}}, false)
+					f.audio()
+					f.heard()
+					<-f.publicInput
+					expected = prior
+					if prior == "needs_practice" {
+						expected += " holding_short runway"
+					}
+				}
+				f.stage(training.InitialCall)
+				line := "Requested guidance."
+				if tc.action == "clear" {
+					line = sampleClearance
+				}
+				f.turn(tc.text, object{"action": tc.action, "line": line}, tc.action == "coach")
+				f.audio()
+				input := <-f.publicInput
+				var data struct {
+					Stage, Utterance string
+					Review           *struct{ Stage, Feedback string } `json:"review_only"`
+				}
+				if json.Unmarshal([]byte(input), &data) != nil || data.Stage != "initial_call" || data.Utterance != tc.text || strings.Contains(input, "prior transcript marker") || len(f.publicInput) != 0 {
+					t.Fatal(input)
+				}
+				if prior == "none" && data.Review != nil || prior != "none" && (data.Review == nil || data.Review.Stage != "initial_call" || data.Review.Feedback != expected) {
+					t.Fatal(input)
+				}
+				f.stage(training.InitialCall)
+				f.heard()
+				if tc.action == "clear" {
+					f.stage(training.Readback)
+				} else {
+					f.stage(training.InitialCall)
+				}
+				a, ok := f.router.job.Review(f.router.lesson)
+				if tc.action != "coach" {
+					count++
+					if a.Answer != tc.text {
+						t.Fatal("wrong answer attribution")
+					}
+				} else if count != 0 && (a.Answer != "prior transcript marker" || a.Assessment != expected) {
+					t.Fatal("changed previous attempt")
+				}
+				if ok != (count != 0) || a.Attempt != count {
+					t.Fatal("attempt count", a.Attempt, count)
+				}
+			})
+		}
 	}
 }
