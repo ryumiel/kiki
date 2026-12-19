@@ -21,7 +21,18 @@ Reuse the [General voice baseline](general-voice-chat.md) and
 [Activity authorization decision](../adr/activity-capability-and-client-boundaries.md)
 owns the prohibition on DCS dispatch.
 A specification alone does not deliver working Training.
-See the [proposed Rio transition](radio-training-transition.md) for future ownership and cutover checks.
+
+### Which implementation to verify
+
+Standalone and paired clients still use the native owner. Its early
+clarification behavior, media deadlines and drill retirement rules describe
+the shipping paths. Both switch together in [12-E](https://github.com/ryumiel/kiki/issues/1288).
+
+For the staged Rio implementation, use the [Activity acceptance cases](radio-training-transition.md#one-writer-per-lesson).
+An interrupted clearance remains available for replay at the original
+attempt. The learner can retry after a temporary failure. Neither early
+speech nor restarting the drill after a timeout is a cutover requirement.
+Retain the lesson semantics and the separate latency measurements below.
 
 ## RT-01 — Self-contained lesson
 

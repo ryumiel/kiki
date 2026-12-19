@@ -8,6 +8,11 @@ import (
 
 func (s *voiceService) reportClientActivityInterruption(delivery *deliveryState, outputID, samples int) {
 	output := delivery.activityOutput
+	if output != nil && output.local != nil {
+		delivery.activityInterrupted = true
+		output.local.settle(false)
+		return
+	}
 	if output == nil || output.activity == nil || output.activity != s.activities.client || delivery.activityPlayed || delivery.activityInterrupted ||
 		!slices.Contains(output.activity.definition.publication.peer.activityFeatures, clientActivityOutputFeature) {
 		return

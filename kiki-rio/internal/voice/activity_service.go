@@ -239,6 +239,7 @@ func activityStartStatus(r activityStartResult) string {
 }
 
 func (s *voiceService) activitySelectionChanged() {
+	s.endFallonActivity()
 	s.requestScopeChanged()
 	if s.guidance != nil && s.guidance.activity != s.activities.selection.ID {
 		s.replaceInstructions(nil)
@@ -276,6 +277,7 @@ func (s *voiceService) revokeActivityEnrollment(enrollment <-chan struct{}) {
 }
 
 func (s *voiceService) resetActivities() {
+	s.endFallonActivity()
 	s.maintenance.endActivity()
 	s.expireMemoryActivity()
 	if a := s.activities.client; a != nil && a.cancel != nil {

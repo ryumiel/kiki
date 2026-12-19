@@ -660,6 +660,7 @@ func (s *Transport) attachVerified(conn net.Conn) {
 }
 
 func (s *Transport) Stop() {
+	s.endFallonActivity()
 	s.clearPendingFrontend()
 	s.listenerErr = s.listener.Close()
 	s.end()
@@ -1841,6 +1842,9 @@ func (s *voiceService) retireActivityDelivery(p *voiceAttachment) {
 		// The delivery can outlive its generation while awaiting playback.
 		s.stopActivityPlaybackTimer(op)
 		delivery.settleActivityPlayback(p.played, p.played)
+		if r := delivery.activityOutput.local; r != nil {
+			r.settle(false)
+		}
 	}
 }
 
@@ -4028,8 +4032,8 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 			response: g.response, part: g.progress.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, observationSpeech: g.observationSpeech(), relayProofs: g.relayProofs}
 		if g.clientTurn != nil {
 			p.delivery.clientActivity = g.clientTurn.activity
-			p.delivery.activityOutput = g.activityOutput
 		}
+		p.delivery.activityOutput = g.activityOutput
 		if c := p.epoch.character; c != nil && c.phase == "ready" && g.characterEligible() {
 			p.delivery.character = c
 			c.phase = "busy"

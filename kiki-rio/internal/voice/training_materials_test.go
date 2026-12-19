@@ -151,6 +151,10 @@ func TestTrainingMaterials(t *testing.T) {
 	go func() { report <- checkRemote(ctx) }()
 	waitForFrontendSignal(t, entered, "no startup observation")
 	a := start()
+	s.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{})
+	if !s.beginFallonActivity() || a.snapshot.Revision != pin {
+		t.Fatal("local lesson unavailable during discovery")
+	}
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
 	director, err := a.input("director")
 	if err != nil || director.instructions != "" || !strings.Contains(director.curriculum, "Radio practice") || !strings.Contains(director.material, "Fallon departure lesson card") {
@@ -244,9 +248,16 @@ func TestTrainingMaterials(t *testing.T) {
 			t.Fatal("cannot publish revision")
 		}
 	}
+	if !s.beginFallonActivity() {
+		t.Fatal("start A")
+	}
 	first := pin
 	for i, path := range []string{material, "common.md", "instructor.md", "lessons/intro/guidance.md", rubric} {
-		docs[path] = gitDocument{path, strings.Repeat(string(rune('a'+i)), 40), "# RevisionBravo " + path + "\n"}
+		text := "# RevisionBravo " + path + "\n"
+		if path == material {
+			text += strings.Replace(docs[path].text, "Drill complete.", "Drill B complete.", 1)
+		}
+		docs[path] = gitDocument{path, strings.Repeat(string(rune('a'+i)), 40), text}
 	}
 	publish(strings.Repeat("b", 40))
 	second := pin
@@ -283,7 +294,13 @@ func TestTrainingMaterials(t *testing.T) {
 		}
 	}
 	check(a, first, "Radio practice roles", "Fallon coaching", "Flight Instructor", "Private attempt assessment", "Fallon departure lesson card")
+	if a.snapshot.Revision != first || a.snapshot.Completion != "Readback correct. Drill complete." {
+		t.Fatal("A changed")
+	}
 	b := start()
+	if !s.beginFallonActivity() || b.snapshot.Revision != second || b.snapshot.Completion != "Readback correct. Drill B complete." {
+		t.Fatal("B not selected", b.snapshot)
+	}
 	if a.ctx.Err() == nil {
 		t.Fatal("old lesson active")
 	}

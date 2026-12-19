@@ -705,13 +705,18 @@ The [Rio Training Activity](../../kiki-rio/internal/training/lesson.go)
 implements the [lesson transition cases](../specs/radio-training-transition.md#one-writer-per-lesson)
 in isolation. Only [Go tests](../../kiki-rio/internal/training/lesson_test.go)
 drive it before [product integration](https://github.com/ryumiel/kiki/issues/1288).
-The common loop supplies ordered job, cancellation and connection events.
-Voice supplies media facts. Training alone owns the scene and progression.
+At the Rio boundary, [Voice](../../kiki-rio/internal/voice/training_turn.go)
+passes an already separated answer to the lesson. The common Activity
+path owns model work, request cancellation, output scheduling, deadlines,
+device selection and playback checks. The lesson accepts a final decision
+for one response. Only a verified completion for that response can change
+the scene. An interruption invalidates the response and preserves the
+required instruction for the next turn.
 
 | Event in the isolated Activity | Result |
 | --- | --- |
 | Start and finalized answer | Pin one lesson per selection. Retain the original answer and stage per attempt. A fresh retry gets a new attempt. |
-| Final decision and complete measured playback | Advance once when both match the current reservation. Completion leaves the lesson available for review. Private assessment updates only its own attempt. |
+| Final decision and complete measured playback | Award credit once for the matching response. Completion leaves the lesson available for review. Private assessment updates only its own attempt. |
 | A leaves while B has voice | Continue on B. Losing B retires its delivery and holds the lesson without a reconnect deadline. Selecting voice again allows an explicit repeat with a fresh reservation. |
 | End or required Instruction revocation | End the affected lesson even offline. Reject outstanding work and release lesson state. |
 | Conversation restart, job end or Rio restart | Discard the lesson. A new job starts empty. |

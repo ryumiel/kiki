@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
+	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
 
 // The first lesson uses one registered Secondary. These declarations select
@@ -24,6 +25,8 @@ func fallonInstructions() []instructionRef {
 // The service loop owns the lesson. Pending consumers inherit its context,
 // never the registry or another recipient's instructions.
 type trainingMaterials struct {
+	router               *trainingRouter
+	snapshot             training.Snapshot
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
 	guidance             *instructionSet
@@ -87,12 +90,17 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 		s.lessonMaterials.end(context.Canceled)
 	}
 	lesson := &trainingMaterials{guidance: set, curriculum: curriculum, material: material}
+	lesson.snapshot = fallonSnapshot(pin.Revision(), material)
 	lesson.ctx, lesson.cancel = context.WithCancelCause(parent)
 	s.lessonMaterials = lesson
 	return lesson, nil
 }
 
 func (l *trainingMaterials) end(reason error) {
+	if l.router != nil {
+		l.router.job.Close()
+		l.router = nil
+	}
 	l.guidance.retire()
 	l.cancel(reason)
 }
@@ -124,4 +132,11 @@ func (l *trainingMaterials) input(role string) (trainingInput, error) {
 		return trainingInput{}, errInstructionPermission
 	}
 	return in, nil
+}
+
+func (s *voiceService) endFallonActivity() {
+	if l := s.lessonMaterials; l != nil && l.router != nil {
+		l.end(context.Canceled)
+		s.lessonMaterials = nil
+	}
 }

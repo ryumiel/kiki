@@ -4,7 +4,6 @@ package training
 
 import (
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -22,7 +21,10 @@ type Snapshot struct{ Revision, Clearance, Completion string }
 
 // Scope is issued by the live job. A new conversation or Activity selection
 // gets a fresh generation, even when selecting the same lesson.
-type Scope struct{ Conversation, Generation uint64 }
+type Scope struct {
+	Conversation string
+	Generation   uint64
+}
 type LessonID struct {
 	scope Scope
 	run   *byte
@@ -48,23 +50,21 @@ type Job struct {
 	ended  bool
 	starts map[Scope]LessonID
 	active *lesson
-	voice  string
-	epoch  uint64
 }
 type lesson struct {
-	id               LessonID
-	material         Snapshot
-	stage            Stage
-	turns            map[uint64]Response
-	attempts         []Attempt
-	current          Response
-	pendingClearance uint64
-	delivery         *delivery
-	reservations     map[uint64]bool
+	id       LessonID
+	material Snapshot
+	stage    Stage
+	turns    map[uint64]Response
+	attempts []Attempt
+	current  Response
+	final    Decision
+	pending  Decision
+	original uint64
 }
 
 func (j *Job) Start(scope Scope, material Snapshot) (LessonID, bool) {
-	if j.ended || scope.Conversation == 0 || scope.Generation == 0 {
+	if j.ended || scope.Conversation == "" || scope.Generation == 0 {
 		return LessonID{}, false
 	}
 	if id, ok := j.starts[scope]; ok {
@@ -78,7 +78,7 @@ func (j *Job) Start(scope Scope, material Snapshot) (LessonID, bool) {
 	}
 	id := LessonID{scope, new(byte)}
 	j.starts[scope] = id
-	j.active = &lesson{id: id, material: material, turns: make(map[uint64]Response), reservations: make(map[uint64]bool)}
+	j.active = &lesson{id: id, material: material, turns: make(map[uint64]Response)}
 	return id, true
 }
 
@@ -95,34 +95,11 @@ func (j *Job) End(id LessonID) bool {
 func (j *Job) RestartConversation() { j.active = nil }
 func (j *Job) Close()               { *j = Job{ended: true} }
 
-// FailRequest covers required service loss before a reservation exists.
-// Once admitted, only a failure bound to that delivery can retire it.
-func (j *Job) FailRequest(r Response) Outcome {
-	if j.active == nil || j.active.delivery != nil || r.Lesson != j.active.id || r != j.active.current {
-		return Ignored
+func (j *Job) Scene(id LessonID) (Stage, bool) {
+	if j.active == nil || j.active.id != id {
+		return 0, false
 	}
-	j.End(r.Lesson)
-	return Failed
-}
-
-// SelectVoice receives an explicit selection with a fresh media epoch.
-// Merely joining the job supplies no selection event.
-func (j *Job) SelectVoice(device string, epoch uint64) {
-	if j.ended || device == "" || epoch <= j.epoch {
-		return
-	}
-	j.Disconnect(j.voice, j.epoch)
-	j.voice, j.epoch = device, epoch
-}
-func (j *Job) Disconnect(device string, epoch uint64) {
-	if device == "" || device != j.voice || epoch != j.epoch {
-		return
-	}
-	j.voice = ""
-	if l := j.active; l != nil {
-		l.delivery = nil
-		l.current = Response{}
-	}
+	return j.active.stage, true
 }
 
 // Input receives ordered, finalized, already separated ordinary turns.
@@ -139,17 +116,17 @@ func (j *Job) Input(r Request, text string) (Response, bool) {
 		}
 		return old, false
 	}
-	if j.voice == "" || l.delivery != nil || l.stage == Complete || strings.TrimSpace(text) == "" {
+	if l.stage == Complete || strings.TrimSpace(text) == "" {
 		return Response{}, false
 	}
 	response := Response{Request: r, Stage: l.stage}
-	if l.pendingClearance != 0 {
-		response.Attempt = l.pendingClearance
+	if l.pending.Action != 0 {
+		response.Attempt = l.original
 	} else if l.stage != Briefing {
 		response.Attempt = uint64(len(l.attempts) + 1)
 		l.attempts = append(l.attempts, Attempt{Response: response, Answer: text, Material: l.material})
 	}
-	l.current = response
+	l.current, l.final = response, Decision{}
 	l.turns[r.Turn] = response
 	return response, true
 }
@@ -190,16 +167,6 @@ type Decision struct {
 	Line   string
 	Slow   bool
 }
-type Playback struct {
-	Response
-	Reservation, Operation, Epoch, Output uint64
-}
-type delivery struct {
-	Playback
-	decision               Decision
-	deadline               time.Time
-	preview, final, played bool
-}
 
 const maxDecisionRunes = 1600
 
@@ -211,7 +178,7 @@ func (l *lesson) allows(d Decision) bool {
 	case Brief:
 		return l.stage == Briefing
 	case Clarify:
-		return (l.stage == InitialCall || l.stage == Readback) && l.pendingClearance == 0
+		return l.stage == InitialCall || l.stage == Readback
 	case Clear:
 		return l.stage == InitialCall && d.Line == l.material.Clearance
 	case Finish:
@@ -220,114 +187,48 @@ func (l *lesson) allows(d Decision) bool {
 	return false
 }
 
-// Match the native director_preview boundary on already decoded speech.
-// Punctuation following a digit may be part of a number.
-func completePhrase(line string) bool {
-	var previous rune
-	count := 0
-	for offset, r := range line {
-		count++
-		if count > maxDecisionRunes {
-			return false
-		}
-		if count >= 12 && strings.ContainsRune(".!?,;:", r) && (previous < '0' || previous > '9') {
-			return offset+1 == len(line) // all accepted delimiters are ASCII
-		}
-		previous = r
-	}
-	return false
-}
-
-// AdmitPreview is the only path that can reserve speech while the Director
-// is still streaming. The terminal must subsequently confirm the prefix.
-func (j *Job) AdmitPreview(p Playback, d Decision, now time.Time) bool {
-	return d.Action == Clarify && completePhrase(d.Line) && j.admit(p, d, true, now)
-}
-
-// DirectorResult is the completed role request, before speech synthesis.
-// The speech operation still needs its own terminal and measured playback.
-type DirectorResult struct {
-	Response
-	Decision
-	Success bool
-}
-
-func (j *Job) AdmitFinal(p Playback, result DirectorResult, now time.Time) bool {
-	return result.Success && result.Response == p.Response && j.admit(p, result.Decision, false, now)
-}
-func (j *Job) admit(p Playback, d Decision, preview bool, now time.Time) bool {
+// Repeat returns the instruction that was interrupted. Replaying it never
+// creates another assessment, even when voice moves to another device.
+func (j *Job) Repeat(r Response) (Decision, bool) {
 	l := j.active
-	if l == nil || j.voice == "" || p.Epoch != j.epoch || p.Response != l.current || p.Lesson != l.id ||
-		p.Reservation == 0 || p.Operation == 0 || p.Output == 0 || l.delivery != nil || l.reservations[p.Reservation] || !l.allows(d) {
+	if l == nil || r.Lesson != l.id || r != l.current || l.pending.Action == 0 {
+		return Decision{}, false
+	}
+	return l.pending, true
+}
+
+// Final accepts one complete instruction for the current response. The
+// common output path binds its completion callback to this exact response.
+func (j *Job) Final(r Response, d Decision) bool {
+	l := j.active
+	if l == nil || r.Lesson != l.id || r != l.current || l.final.Action != 0 || !l.allows(d) ||
+		(l.pending.Action != 0 && l.pending != d) {
 		return false
 	}
-	l.reservations[p.Reservation] = true
-	if d.Action == Clear {
-		l.pendingClearance = p.Attempt
+	l.final = d
+	if d.Action != Clarify {
+		l.pending, l.original = d, r.Attempt
 	}
-	l.delivery = &delivery{Playback: p, decision: d, preview: preview, deadline: now.Add(time.Minute)}
 	return true
 }
 
-type Outcome uint8
-
-const (
-	Ignored Outcome = iota
-	Waiting
-	Heard
-	Failed
-)
-
-type Fact uint8
-
-const (
-	Terminal        Fact = iota + 1 // speech succeeded and the Director confirmed the final decision
-	FullPlayback                    // exact, measured, complete output only
-	PartialPlayback                 // onset, partial audio or a complete preview phrase
-	Interrupted
-	ServiceFailed
-	Deadline
-)
-
-// Apply joins two independent facts for the same reservation. The runtime
-// supplies a clock and delivers deadline events even in the absence of audio.
-func (j *Job) Apply(p Playback, f Fact, final Decision, now time.Time) Outcome {
+// Interrupt discards the response while retaining any required instruction.
+func (j *Job) Interrupt(r Response) bool {
 	l := j.active
-	if l == nil || l.delivery == nil || l.delivery.Playback != p {
-		return Ignored
+	if l == nil || r.Lesson != l.id || r != l.current {
+		return false
 	}
-	d := l.delivery
-	if !now.Before(d.deadline) || f == ServiceFailed {
-		j.End(l.id)
-		return Failed
+	l.current, l.final = Response{}, Decision{}
+	return true
+}
+
+// Played receives only full playback verified by Rio for this response.
+func (j *Job) Played(r Response) bool {
+	l := j.active
+	if l == nil || r.Lesson != l.id || r != l.current || l.final.Action == 0 {
+		return false
 	}
-	switch f {
-	case Interrupted:
-		l.delivery = nil
-		l.current = Response{}
-		return Ignored
-	case Terminal:
-		if d.final {
-			return Ignored
-		}
-		if final.Action != d.decision.Action || final.Slow != d.decision.Slow ||
-			(!d.preview && final.Line != d.decision.Line) || (d.preview && !strings.HasPrefix(final.Line, d.decision.Line)) || !l.allows(final) {
-			j.End(l.id)
-			return Failed
-		}
-		d.final = true
-	case FullPlayback:
-		d.played = true
-	default:
-		return Ignored
-	}
-	if !d.final || !d.played {
-		return Waiting
-	}
-	l.delivery = nil
-	l.current = Response{}
-	l.pendingClearance = 0
-	switch d.decision.Action {
+	switch l.final.Action {
 	case Brief:
 		l.stage = InitialCall
 	case Clear:
@@ -335,5 +236,6 @@ func (j *Job) Apply(p Playback, f Fact, final Decision, now time.Time) Outcome {
 	case Finish:
 		l.stage = Complete
 	}
-	return Heard
+	l.current, l.final, l.pending, l.original = Response{}, Decision{}, Decision{}, 0
+	return true
 }
