@@ -22,6 +22,9 @@ type activityMemory struct {
 }
 
 func newActivityMemory(s *voiceService, r *activityReply) *activityMemory {
+	// A structured proposal has no Realtime history. Bind its generation to
+	// this reply only, leaving the conversation scope for General reuse.
+	r.generation.memoryContext = r.memory
 	return &activityMemory{reply: r, registry: calls.NewRegistry(s.operation.state.id, maxRealtimeResponses)}
 }
 

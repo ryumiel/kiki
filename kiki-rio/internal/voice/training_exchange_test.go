@@ -936,10 +936,14 @@ func ackTrainingDelete(t *testing.T, f *realtimeFixture, id string) {
 }
 
 func TestTrainingProductReturnToGeneral(t *testing.T) {
-	for _, mode := range []string{"standalone", "paired", "missing-ack", "prior-general", "prior-unchanged"} {
+	for _, mode := range []string{"standalone", "paired", "missing-ack", "prior-general", "prior-unchanged", "prior-split", "prior-split-unchanged"} {
 		t.Run(mode, func(t *testing.T) {
-			src, _ := fallonSource(t)
+			src, card := fallonSource(t)
+			snap := fallonSnapshot("a", card)
+			var attempts, assessments atomic.Int32
 			prior := strings.HasPrefix(mode, "prior-")
+			mixed := strings.HasPrefix(mode, "prior-split")
+			withdrawn := mode == "prior-general" || mode == "prior-split"
 			reg := memoryFixture(t, src)
 			if prior {
 				primary, _ := changeRepositories(t)
@@ -954,18 +958,41 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 			}, nil, func(cfg *serviceConfig) {
 				cfg.fixtureMemory = reg
 				cfg.clientPolicy = true
+				withdraw := func(ctx context.Context) {
+					if result := saveMemory(ctx, admittedJob(t, reg, "withdraw-prior"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed {
+						t.Error(result)
+					}
+				}
 				speak := activityOwnerFixtureConfig().activitySpeech
 				cfg.activitySpeech = func(ctx context.Context, text string, slow bool) ([]byte, error) {
 					if mode == "prior-general" {
-						if result := saveMemory(ctx, admittedJob(t, reg, "withdraw-prior"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed {
-							t.Error(result)
-						}
+						withdraw(ctx)
 					}
 					return speak(ctx, text, slow)
 				}
-				cfg.activityModel = func(_ context.Context, _ int, instructions, input string, _ object, _ func(string) bool) (object, error) {
+				cfg.activityModel = func(ctx context.Context, lane int, instructions, input string, _ object, _ func(string) bool) (object, error) {
 					if strings.Contains(instructions, separateTraining) {
+						if mixed && strings.Contains(input, `"stage":"initial_call"`) {
+							if withdrawn {
+								withdraw(ctx)
+							}
+							return object{"answer": "call", "request": "again", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
+						}
 						return object{"answer": "brief", "request": "", "clarify": false, "coaching": false, "tool": "", "arguments": ""}, nil
+					}
+					if mixed && strings.Contains(input, `"stage":"initial_call"`) {
+						if lane == 1 {
+							assessments.Add(1)
+							return object{"status": "correct", "item": "none"}, nil
+						}
+						attempts.Add(1)
+						return object{"action": "clear", "line": snap.Clearance}, nil
+					}
+					if mixed && strings.Contains(input, "guide.md") {
+						if strings.Contains(input, "Indigo") {
+							t.Error("previous General result in isolated request")
+						}
+						return object{"tool": "", "arguments": "", "line": "Found."}, nil
 					}
 					if !strings.Contains(input, `"stage":"briefing"`) {
 						t.Error("unexpected lesson stage", input)
@@ -987,14 +1014,21 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 				p.send(object{"type": activityRequest, "request_id": 20 + revision, "op": action, "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": strconv.Itoa(revision)})
 				p.until("activity_reply", object{"result": "ok"})
 			}
-			for id, text := range []string{"First General", "brief", "Second General", "brief"} {
+			inputs := []string{"First General", "brief", "Second General", "brief"}
+			back := 2
+			if mixed {
+				inputs = []string{"First General", "brief", "call again", "Second General"}
+				back = 3
+			}
+			for id, text := range inputs {
+				general := id == 0 || id == back
 				if id == 1 {
 					selectLesson("start", 0)
 				}
-				if id == 2 {
+				if id == back {
 					selectLesson("end", 1)
-					if mode == "prior-general" {
-						p.send(object{"type": "utterance_start", "request_id": 180, "operation_id": op, "utterance_id": 3, "interruption": object{"kind": "none"}})
+					if withdrawn {
+						p.send(object{"type": "utterance_start", "request_id": 180, "operation_id": op, "utterance_id": id + 1, "interruption": object{"kind": "none"}})
 						p.until("reply", object{"request_id": float64(180), "reason": "operation_ended"})
 						f.commands = make(chan object, 32)
 						p.send(object{"type": "start", "request_id": 181})
@@ -1002,15 +1036,15 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 						f.watch(f.peers)
 						restored := f.wsCommand("conversation.item.create")["item"].(object)
 						body, _ := json.Marshal(restored)
-						if restored["id"] != "rio-general-restore" || !strings.Contains(string(body), "First General") || strings.Contains(string(body), "Indigo") || strings.Contains(string(body), "brief") {
+						if restored["id"] != "rio-general-restore" || !strings.Contains(string(body), "First General") || strings.Contains(string(body), "Indigo") || strings.Contains(string(body), "brief") || strings.Contains(string(body), "call again") || strings.Contains(string(body), "Found.") {
 							t.Fatal("wrong restored General context", string(body))
 						}
 					}
 				}
-				if id == 3 && prior {
+				if id > back && prior {
 					break
 				}
-				if id == 3 {
+				if id > back {
 					selectLesson("start", 2)
 				}
 				request := 102 + id*2
@@ -1022,7 +1056,7 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 					f.wsCommand("input_audio_buffer.append")
 				}
 				endInput(p.peer, op, request+1, id+1, len(pcm)/2)
-				if id == 2 && mode == "missing-ack" {
+				if id == back && mode == "missing-ack" {
 					if cmd := f.wsCommand("conversation.item.delete"); cmd["item_id"] != "pilot-1" {
 						t.Fatal("wrong pending deletion", cmd)
 					}
@@ -1037,17 +1071,19 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 					}
 					return
 				}
-				if id == 2 && mode != "prior-general" {
-					ackTrainingDelete(t, f, "pilot-1")
+				if id == back && !withdrawn {
+					for n := 1; n < back; n++ {
+						ackTrainingDelete(t, f, "pilot-"+strconv.Itoa(n))
+					}
 				}
-				if id%2 == 0 {
+				if general {
 					f.wsCommand("session.update")
 				}
 				f.wsCommand("input_audio_buffer.commit")
 				item := "pilot-" + strconv.Itoa(id)
 				f.provider(f.committed(item))
 				f.provider(pilotFinal(item, text))
-				if id%2 == 0 {
+				if general {
 					response := f.wsCommand("response.create")["response"].(object)
 					if response["conversation"] != nil || response["input"] != nil {
 						t.Fatal("lost default General history")
@@ -1061,9 +1097,21 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 					f.provider(responsePartDone(key))
 					f.provider(responseTerminal(key))
 				}
-				p.until("output_audio", nil)
-				done := p.until("output_done", nil)
-				p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
+				outputs := 1
+				if id == 2 && mixed {
+					outputs++
+				}
+				for range outputs {
+					p.until("output_audio", nil)
+					done := p.until("output_done", nil)
+					p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
+				}
+			}
+			if mixed {
+				if attempts.Load() != 1 || assessments.Load() != 1 {
+					t.Fatal("attempt or assessment count", attempts.Load(), assessments.Load())
+				}
+				checkPublishedHistory(t, f.ln, p.conversation, "First General", "brief", "Call the tower.", "call again", snap.Clearance, "Found.", "Second General")
 			}
 			if mode == "paired" {
 				checkPublishedHistory(t, f.ln, p.conversation, "First General", "brief", "Call the tower.", "Second General", "brief", "Call the tower.")
