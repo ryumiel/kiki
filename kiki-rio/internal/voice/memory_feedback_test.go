@@ -472,8 +472,8 @@ func TestSharedPrimaryScopes(t *testing.T) {
 	search(dcs, "민수", name)
 	late := listener()
 	s.publishMemoryRecord(object{"type": "transcript", "text": "민수"}, dcs.scope)
-	if (<-original.out).message["event"].(object)["text"] != "민수" || (<-late.out).message["event"].(object)["text"] == "민수" {
-		t.Fatal("late listener received prior citation")
+	if (<-original.out).message["event"].(object)["text"] != "민수" || (<-late.out).message["event"].(object)["text"] != "민수" {
+		t.Fatal("paired listener missed published answer")
 	}
 	search(turn("dcs", 4), "단위", feedback)
 	// Only Training may see the private guide. Supply the same private

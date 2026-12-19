@@ -169,7 +169,7 @@ func TestMemoryActivityExpiry(t *testing.T) {
 	}
 	for i, event := range snapshot.history {
 		text := event.wire("conversation_history")["event"].(object)["text"]
-		if i == 0 && text != "clock" || i == 1 && text == "bench" {
+		if i == 0 && text != "clock" || i == 1 && text != "bench" {
 			t.Fatal(text)
 		}
 	}
@@ -298,6 +298,45 @@ func memoryRealtime(t *testing.T, git bool) {
 		}
 	}
 	expectSharedFrame(observer, "conversation_ready", cut, "4")
+	memoryWrite(t, name, "{}")
+	if err := p.c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkPublishedHistory(t, f.ln, snap["conversation_id"], "The lobby has a green clock.", "What color was it?", "Green.")
+}
+
+// Observe only public wire frames. Recovery cannot replay PCM or make a
+// previously displayed answer depend on the current source registration.
+func checkPublishedHistory(t *testing.T, ln net.Listener, id any, want ...string) peer {
+	t.Helper()
+	p, snap := joinShared(t, ln, object{"type": "hello", "request_id": 1, "version": 3})
+	if snap["conversation_id"] != id {
+		t.Fatal("unexpected conversation", snap)
+	}
+	var texts []string
+	for {
+		line, err := readLine(p.r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var frame object
+		if err := json.Unmarshal(line, &frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame["type"] == "conversation_ready" {
+			break
+		}
+		if frame["type"] != "conversation_history" {
+			t.Fatal("unexpected recovery frame", frame)
+		}
+		if event := frame["event"].(object); event["type"] == "transcript" {
+			texts = append(texts, event["text"].(string))
+		}
+	}
+	if !slices.Equal(texts, want) {
+		t.Fatalf("got %q want %q", texts, want)
+	}
+	return p
 }
 
 func TestMemoryGrokConfiguredOverride(t *testing.T) {
@@ -370,8 +409,8 @@ func TestMemoryQueuedResultAndJoin(t *testing.T) {
 	}
 	joining := peer()
 	s.publishMemoryRecord(object{"type": "transcript", "text": "blue bench"}, turn.scope)
-	if (<-original.out).message["event"].(object)["text"] != "blue bench" || (<-joining.out).message["event"].(object)["text"] == "blue bench" {
-		t.Fatal("audience changed")
+	if (<-original.out).message["event"].(object)["text"] != "blue bench" || (<-joining.out).message["event"].(object)["text"] != "blue bench" {
+		t.Fatal("published reply missing on paired device")
 	}
 	snapshot := s.shared.snapshot()
 	delete(docs, r.Sources[0])
@@ -379,8 +418,8 @@ func TestMemoryQueuedResultAndJoin(t *testing.T) {
 		t.Fatal("stale result entered provider")
 	}
 	memoryWrite(t, r.Path(), "{}")
-	if turn.scope.valid() || snapshot.history[0].wire("conversation_history")["event"].(object)["text"] == "blue bench" {
-		t.Fatal("retired registration replayed")
+	if turn.scope.valid() || snapshot.history[0].wire("conversation_history")["event"].(object)["text"] != "blue bench" {
+		t.Fatal("withdrawal changed published history or retained access")
 	}
 }
 
@@ -1052,7 +1091,7 @@ func TestMemoryWithdrawalDuringRecoveryAndHandoff(t *testing.T) {
 		}
 		for j, event := range recovery.history {
 			text := event.wire("conversation_history")["event"].(object)["text"]
-			if event.seq != uint64(j+1) || text != []string{"first", "[Memory unavailable]", "last"}[j] {
+			if event.seq != uint64(j+1) || text != []string{"first", "blue bench", "last"}[j] {
 				t.Fatalf("history at %d: %v", j, text)
 			}
 		}

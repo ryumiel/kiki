@@ -259,12 +259,16 @@ A future Supporting Task could summarize eligible conversation history
 under the same expiry rules. Such a summary would be working context.
 Only the [Supporting Tasks](#supporting-tasks) below maintain Memory autonomously.
 
-Bind Activity-only results and derived answers to the active selection.
-On change, stop pending output, reject late results and prevent reuse of
-expired provider items. Preserve unrelated ordinary history. A new listener
-cannot recover earlier Activity excerpts from queued delivery or replay.
-Withhold results after registration withdrawal. Speech already delivered
-cannot be recalled.
+Bind Activity-only results and derived answers to the active selection
+until publication. Check source access and verified citations before
+submitting results to a model or accepting a correction or deletion.
+On a selection change or source withdrawal, cancel pending output and
+reject late results and expired provider items. Check queued audio at
+delivery. Speech already delivered cannot be recalled.
+
+Once Rio appends an answer to the [shared conversation](shared-rio-conversation.md#conversation-voice-and-activities),
+the user's paired devices retain the same text in order. Display access
+grants no new lookup, edit, model input or audio permission.
 
 ## Primary recall
 
@@ -627,7 +631,7 @@ Start without Primary.
 | Advance G after search, during inference or during playback. | Follow-up reads and delivery stay on G. Later turns keep G until sync. After successful sync, exclude stale model context. Replacing the registration immediately retires the old handle. |
 | Change the pinned object identity, request beyond the hit, or follow a link outside the root. | Identity, range and containment failures each yield no text. |
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |
-| Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |
+| Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | A and B see published answers and ordinary exchanges in order. No withdrawn lookup, expired model input, unpublished result, pending audio or provider reuse. Recovery plays no audio. |
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
 | Register a second Primary or reuse an ID. Then register a nested independent Secondary repository with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
 | Register a linked worktree or a directory inside it, then reload an existing entry. | Reject the new registration and report the existing one as inactive. Keep its files, the main checkout and an independent clone intact. |

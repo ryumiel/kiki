@@ -147,7 +147,6 @@ type deliveryItem struct {
 	activityPosition *clientActivityModelAudio
 	refresh          *savedCatalogRefresh
 	characterDone    object
-	sharedMemory     *memoryScope
 	memory           *memoryScope
 	message          object
 	privateTask      *privateTaskScope
@@ -449,7 +448,7 @@ type generation struct {
 	spatialOperation       string
 	generalExchange        uint64
 	memory                 *memoryTurn
-	training               *trainingExchange
+	localMemory            *activityMemory
 	memoryContext          *memoryScope
 	base                   *baseDefinition
 	cancelActivitySpeech   context.CancelFunc
@@ -789,7 +788,7 @@ func (s *Transport) Dispatch(item any) {
 	case memoryPreparation:
 		// Let the connection reader preserve input order while Git runs
 		// outside the voice owner and provider delivery loops.
-		registry, activity := s.memory, s.activities.selection.ID
+		registry, activity := s.memory, memoryActivity(s.activities.selection.ID)
 		if registry == nil || e.peer != s.current || !e.peer.hello || s.config.mode != "general" {
 			e.ready <- memory.Snapshot{}
 			return
@@ -1539,9 +1538,6 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			if scope := item.privateTask; scope != nil &&
 				(scope.retired.Load() || !p.capabilityEnrollment.active() || pairingRevoked(p.conn) || s.ctx.Err() != nil) {
 				continue
-			}
-			if !item.sharedMemory.valid() {
-				item.message["event"] = expiredMemoryTranscript(item.message["event"].(object))
 			}
 			if before := s.config.beforeWriterFinal; item.completed != nil && before != nil {
 				before()

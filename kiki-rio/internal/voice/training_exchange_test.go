@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
@@ -185,5 +186,284 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 	p.send(object{"type": activityRequest, "request_id": 120, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 	if reply := p.until("activity_reply", nil); reply["result"] != "ok" {
 		t.Fatal(reply)
+	}
+}
+
+func TestTrainingProductMemory(t *testing.T) {
+	for _, mode := range []string{"standalone", "paired"} {
+		cases := []string{"lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished"}
+		if mode == "paired" {
+			cases = append(cases, "handoff")
+		}
+		for _, intent := range cases {
+			t.Run(mode+"/"+intent, func(t *testing.T) {
+				exerciseTrainingMemory(t, mode == "standalone", intent)
+			})
+		}
+	}
+}
+
+// Seed the same local Primary through a General voice request before the
+// standalone or paired Training job opens its lesson.
+func saveGeneralNickname(t *testing.T, primary *memory.Source) {
+	t.Helper()
+	reg := memoryFixture(t, primary)
+	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} }, nil, func(cfg *serviceConfig) { cfg.fixtureMemory = reg }, realtimeTestTransport{eventDriven: true})
+	p, snap := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	defer p.c.Close()
+	expectSharedFrame(p, "conversation_ready", snap, "0")
+	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	p.reply(2)
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 3})
+	op := p.reply(3)["operation_id"]
+	p.status(op, false, false)
+	expectSharedEvent(p, "conversation_event", snap, "1", "state")
+	f.watch(f.peers)
+	pcm := testPCM(4, 1)
+	sendTurn(p, op, 4, 1, pcm)
+	token := f.create(pcm)
+	f.provider(pilotFinal("pilot-1", "Remember my nickname Indigo"))
+	f.provider(responseCreated("save", token))
+	f.provider(object{"type": "response.done", "response": object{"id": "save", "status": "completed", "output": []object{{"id": "name", "type": "function_call", "status": "completed", "call_id": "nickname", "name": "memory_change", "arguments": `{"action":"add","original":"","text":"Call me Indigo"}`}}}})
+	reply := f.wsCommand("conversation.item.create")["item"].(object)
+	if !strings.Contains(reply["output"].(string), memory.Committed) {
+		t.Fatal(reply)
+	}
+}
+
+func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
+	t.Helper()
+	queued, release := make(chan struct{}, 1), make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+
+	src, _ := fallonSource(t)
+	primary, _ := changeRepositories(t)
+	saveGeneralNickname(t, primary)
+	reg := memoryFixture(t, src, primary)
+	before := memoryGit(t, primary.Root, "rev-parse", "HEAD")
+	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
+		if standalone {
+			return lessonFrontendListener{ln, t.Context()}
+		}
+		return &capabilityFixtureListener{Listener: ln}
+	}, nil, func(cfg *serviceConfig) {
+		if standalone {
+			cfg.requiredActivity = LegacyTrainingActivity
+		}
+		if intent == "withdraw" || intent == "handoff" {
+			cfg.beforeActivityPCM = func() {
+				select {
+				case queued <- struct{}{}:
+				default:
+				}
+				select {
+				case <-release:
+				case <-t.Context().Done():
+				}
+			}
+		}
+		if intent == "unpublished" {
+			var pending atomic.Bool
+			cfg.observeMemoryResult = func(name, status string) {
+				if name == "memory_search" {
+					pending.Store(true)
+				}
+			}
+			cfg.beforeActivityDispatch = func() {
+				if pending.Swap(false) {
+					queued <- struct{}{}
+					select {
+					case <-release:
+					case <-t.Context().Done():
+					}
+				}
+			}
+		}
+		cfg.fixtureMemory = reg
+		cfg.clientPolicy = true
+		cfg.activitySpeech = activityOwnerFixtureConfig().activitySpeech
+		cfg.activityModel = func(_ context.Context, _ int, instructions, input string, _ object, _ func(string) bool) (object, error) {
+			var data struct {
+				Result struct {
+					Matches  []memory.Hit
+					Citation memory.Hit
+					Text     string
+				}
+			}
+			if err := json.Unmarshal([]byte(input), &data); err != nil {
+				t.Error(err)
+			}
+			action := intent
+			if intent == "unpublished" || intent == "withdraw" || intent == "handoff" {
+				action = "lookup"
+			}
+			if action == "invalid" {
+				action = "forget"
+			}
+			if strings.Contains(instructions, separateTraining) {
+				if intent == "fallon" {
+					return object{"answer": "", "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
+				}
+				return object{"answer": "", "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"query":"Indigo","intent":"` + action + `"}`}, nil
+			}
+			if intent == "fallon" {
+				if len(data.Result.Matches) != 1 || data.Result.Matches[0].Path != "guide.md" {
+					t.Error("missing ordinary Fallon guide", input)
+				}
+				return object{"tool": "", "arguments": "", "line": "Found."}, nil
+			}
+			if intent == "unpublished" {
+				t.Error("withdrawn result entered model")
+				return nil, nil
+			}
+			if len(data.Result.Matches) == 1 {
+				return object{"tool": "memory_read", "arguments": `{"match":1}`, "line": ""}, nil
+			}
+			if data.Result.Citation.Target == "" || data.Result.Text != "Call me Indigo" {
+				t.Error(input)
+				return nil, nil
+			}
+			if action == "lookup" {
+				return object{"tool": "", "arguments": "", "line": "Your nickname is Indigo."}, nil
+			}
+			target := data.Result.Citation.Target
+			if intent == "invalid" {
+				target += "stale"
+			}
+			text := ""
+			if action == "correct" {
+				text = "Call me Amber"
+			}
+			raw, _ := json.Marshal(object{"action": action, "target": target, "original": data.Result.Text, "text": text})
+			return object{"tool": "memory_change", "arguments": string(raw), "line": ""}, nil
+		}
+	}, realtimeTestTransport{eventDriven: true})
+	p := attachOwnerFixture(t, f.ln, false)
+	p.send(object{"type": activityRequest, "request_id": 20, "op": "start", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "0"})
+	p.until("activity_reply", object{"result": "ok"})
+	p.send(object{"type": "media_ready", "request_id": 100, "ready": true})
+	p.until("reply", object{"request_id": float64(100), "result": "ok"})
+	p.send(object{"type": "start", "request_id": 101})
+	op := p.until("reply", object{"request_id": float64(101), "result": "ok"})["operation_id"]
+	f.watch(f.peers)
+	p.send(object{"type": "utterance_start", "request_id": 102, "operation_id": op, "utterance_id": 1, "interruption": object{"kind": "none"}})
+	p.until("reply", object{"request_id": float64(102), "result": "ok"})
+	pcm := testPCM(2400, 2)
+	for start := 0; start < len(pcm); start += maxFrame * 2 {
+		sendInputFrame(p.peer, op, 1, start/2, pcm[start:min(start+maxFrame*2, len(pcm))])
+		f.wsCommand("input_audio_buffer.append")
+	}
+	endInput(p.peer, op, 103, 1, len(pcm)/2)
+	f.wsCommand("input_audio_buffer.commit")
+	f.provider(f.committed("nickname"))
+	f.provider(pilotFinal("nickname", "nickname"))
+	if intent == "unpublished" {
+		select {
+		case <-queued:
+		case <-time.After(10 * time.Second):
+			t.Fatal("missing withdrawal point")
+		}
+		if result := saveMemory(t.Context(), admittedJob(t, reg, "withdraw-name"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed {
+			t.Fatal(result)
+		}
+		close(release)
+		for {
+			status := p.untilWithout("status", nil, "output_audio", "output_done")
+			if status["reason"] == "activity_playback_unavailable" || status["operation_id"] == nil {
+				break
+			}
+		}
+		return
+	}
+	if intent == "fallon" {
+		p.until("output_audio", nil)
+		return
+	}
+	if intent == "withdraw" || intent == "handoff" {
+		select {
+		case <-queued:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no queued audio")
+		}
+		var next *ownerFixturePeer
+		if intent == "withdraw" {
+			memoryWrite(t, reg.Path(), "{}")
+		} else {
+			next = attachOwnerFixture(t, f.ln, false)
+			next.send(selectVoiceRequest(next.voiceState, 80))
+			next.untilWithout(voiceSelectReply, object{"result": "busy_reply"}, "output_audio")
+			if err := p.c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			p = nil
+			paused := next.untilWithout(voiceStateType, object{"role": "paused"}, "output_audio")
+			close(release)
+			next.send(selectVoiceRequest(paused, 81))
+			if got := next.untilWithout(voiceSelectReply, nil, "output_audio"); got["result"] != "ok" {
+				for id := 82; got["result"] != "ok"; id++ {
+					if got["result"] != "busy_transition" || id > 120 {
+						t.Fatal(got)
+					}
+					time.Sleep(10 * time.Millisecond)
+					next.send(selectVoiceRequest(paused, id))
+					got = next.untilWithout(voiceSelectReply, nil, "output_audio")
+				}
+			}
+		}
+		if next == nil {
+			close(release)
+		}
+		for _, listener := range []*ownerFixturePeer{p, next} {
+			if listener != nil {
+				listener.send(object{"type": "heartbeat"})
+				listener.untilWithout("heartbeat", nil, "output_audio", "output_done")
+			}
+		}
+		return
+	}
+	if intent == "lookup" {
+		p.until("output_audio", nil)
+		done := p.until("output_done", nil)
+		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
+		if standalone {
+			return
+		}
+		checkPublishedHistory(t, f.ln, p.conversation, "nickname", "Your nickname is Indigo.")
+		p.send(object{"type": activityRequest, "request_id": 120, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+		p.until("activity_reply", object{"result": "ok"})
+		memoryWrite(t, reg.Path(), "{}")
+		if err := p.c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		rejoined := checkPublishedHistory(t, f.ln, p.conversation, "nickname", "Your nickname is Indigo.")
+		rejoined.send(restartRequest(2, object{"conversation_id": p.conversation}))
+		ack := (&ownerFixturePeer{peer: rejoined}).untilWithout("conversation_restart_reply", object{"result": "ok"}, "output_audio")
+		if ack["conversation_id"] == p.conversation {
+			t.Fatal("restart preserved old identity")
+		}
+		checkPublishedHistory(t, f.ln, ack["conversation_id"])
+		return
+	}
+	status := p.until("status", object{"operation_id": nil})
+	if intent == "invalid" {
+		checkedSearch(t, reg.Lookup(""), "Indigo", 1)
+		if memoryGit(t, primary.Root, "rev-parse", "HEAD") != before {
+			t.Fatal("stale citation changed Primary")
+		}
+		return
+	}
+	if status["reason"] != "operation_ended" || memoryGit(t, primary.Root, "rev-parse", "HEAD") == before {
+		t.Fatal(status, "edit not committed")
+	}
+	checkedSearch(t, reg.Lookup(""), "Indigo", 0)
+	if intent == "correct" {
+		checkedSearch(t, reg.Lookup(""), "Amber", 1)
 	}
 }

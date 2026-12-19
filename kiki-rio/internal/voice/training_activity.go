@@ -1,8 +1,6 @@
 package voice
 
 import (
-	"encoding/json"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -45,17 +43,7 @@ func (s *voiceService) bindFallonActivity(l *trainingMaterials) bool {
 }
 
 func trainingPrompt(in trainingInput, role string, data object, properties object) activityPrompt {
-	raw, _ := json.Marshal(data)
-	keys := make([]string, 0, len(properties))
-	for k := range properties {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return activityPrompt{
-		instructions: strings.Join([]string{role, in.instructions, in.curriculum, in.material}, "\n"),
-		input:        string(raw),
-		schema:       object{"type": "object", "properties": properties, "required": keys, "additionalProperties": false},
-	}
+	return structuredActivityPrompt(strings.Join([]string{role, in.instructions, in.curriculum, in.material}, "\n"), data, properties)
 }
 
 var trainingStages = [...]string{"briefing", "initial_call", "readback", "complete"}
@@ -99,7 +87,7 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 	router := l.router
 	j := router.job
 	stage, ok := j.Scene(router.lesson)
-	if !ok || g.token < router.last || g.token == router.last && g.training == nil || stage == training.Complete && !coaching {
+	if !ok || g.token < router.last || g.token == router.last && g.localMemory == nil || stage == training.Complete && !coaching {
 		return false
 	}
 	role := "director"
@@ -116,7 +104,7 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 	router.last = g.token
 	reply := &activityReply{ctx: l.ctx, guidance: &l.guidance, generation: g, request: s.activeRequest}
 	s.activeRequest.activityReply = reply
-	if x := g.training; x != nil && x.announcement != "" {
+	if x := g.localMemory; x != nil && x.announcement != "" {
 		reply.afterPlayback = func() { s.speakActivityReply(reply, x.announcement, "instructor") }
 	}
 	data := object{"stage": trainingStages[stage], "input": answer}

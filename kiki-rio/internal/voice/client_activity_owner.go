@@ -60,6 +60,7 @@ func (s *voiceService) currentModelLease(job clientActivityJob) bool {
 }
 
 type clientActivityJob struct {
+	memory      *memoryScope
 	local       *activityReply
 	activity    *clientActivity
 	media       clientActivityMedia
@@ -390,6 +391,12 @@ func (s *voiceService) reserveClientActivitySpeech(job *clientActivityJob, reque
 			return false
 		}
 		g = s.newGeneration(job.local.request, s.nextToken)
+		// Local synthesis creates no item in the realtime provider.
+		g.outsideConversation = true
+		// Preserve the original request scope across separate speech reservations.
+		if job.memory != nil {
+			g.memoryContext = job.memory
+		}
 	} else {
 		a.spokenTurn, a.spokenMedia = turn, media.id
 		g = s.reserveGeneration(s.nextToken, p)
@@ -432,6 +439,11 @@ func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientAct
 		before()
 	}
 	for {
+		// A local model or speech job can wait behind another request or
+		// a lesson reload. Recheck its source immediately before dispatch.
+		if !job.memory.valid() {
+			return false
+		}
 		claimed, changed := job.tryClaim(ctx)
 		if changed == nil {
 			return claimed

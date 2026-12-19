@@ -243,7 +243,15 @@ records first and reports when the earlier history was truncated. Clients
 continue receiving new events without gaps or duplicates, including changes in
 provider and capability availability. The recovery window leaves the current
 state and provider conversation context intact.
-Catching up never plays earlier speech or executes a command.
+Rio treats devices paired to the same personal conversation as belonging to
+one user. Appending an answer publishes its text to this conversation.
+Joining, reconnecting, ending an Activity or revoking a source preserves
+the original text and order within the retention window. This applies
+equally to General and Activity answers informed by Memory.
+[Source checks](rio-memory-sources.md) still govern new requests,
+unpublished results, model input and pending audio. History access grants
+no tool authority. Catching up never plays earlier speech, executes a
+command, grades an answer or advances a lesson.
 Private instructor assessments and raw DCS telemetry stay with their providers.
 
 Restarting Rio preserves pairings and saved settings, discards live capability

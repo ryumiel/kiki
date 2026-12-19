@@ -147,6 +147,14 @@ type memoryCompletion struct {
 	result     object
 }
 
+// The Activity protocol and the local source registry have distinct names.
+func memoryActivity(id string) string {
+	if id == LegacyTrainingActivity {
+		return "training"
+	}
+	return id
+}
+
 func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	if s.memory == nil || s.config.mode != "general" {
 		return nil
@@ -162,10 +170,10 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	}
 	pins := in.memoryPins
 	if pins == nil {
-		pins = s.memory.Snapshot(context.Background(), id)
+		pins = s.memory.Snapshot(context.Background(), memoryActivity(id))
 	}
 	s.resumeMaintenance(memory.PrimaryReference(pins))
-	m := s.memory.LookupAt(id, pins)
+	m := s.memory.LookupAt(memoryActivity(id), pins)
 	if m == nil && (!s.explicitMemoryInput(in, id) || !s.memory.CanSync()) {
 		return nil
 	}
@@ -441,7 +449,7 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 			return
 		}
 	}
-	if t.scope.activity != "" && g.training == nil {
+	if t.scope.activity != "" && g.localMemory == nil {
 		s.operation.memoryItems = append(s.operation.memoryItems, call.ItemID)
 	}
 	args := call.Arguments
@@ -487,6 +495,7 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 		}
 	}
 	ctx := t.ctx
+	localReply := g.localMemory != nil
 	s.launch(func() {
 		if !permit.Start() {
 			return
@@ -510,11 +519,16 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 		} else {
 			result = t.lookup.Read(ctx, memoryQuery(call.Name, args))
 		}
+		// Local Activity continuations have no realtime writer. Verify on
+		// this worker before handing the result to the service loop.
+		if localReply && !t.verifyReply(ctx, result) {
+			result = nil
+		}
 		s.post(ctx, memoryCompletion{t, g, call, result})
 	})
 }
 
-// Only the provider writer retains dependencies of the verified reply.
+// The worker delivering the result retains only verified dependencies.
 func (t *memoryTurn) verifyReply(ctx context.Context, result object) bool {
 	if t.lookup == nil {
 		return t.syncRegistry.IsCurrent() && ctx.Err() == nil
@@ -531,6 +545,15 @@ func (t *memoryTurn) verifyReply(ctx context.Context, result object) bool {
 	return ok
 }
 
+func memoryReceipt(result object) string {
+	status, _ := result["status"].(string)
+	text := "Memory change: " + status
+	if syncStatus, ok := result["sync_status"].(string); ok {
+		text += ", sync: " + syncStatus
+	}
+	return text
+}
+
 func (s *voiceService) finishMemory(e memoryCompletion) {
 	g, t := e.generation, e.turn
 	if !s.currentRequest(g) {
@@ -543,6 +566,10 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	if e.call.Name == "memory_sync" {
 		g.deadline, g.stop = s.deadline(generationTimeout)
 	}
+	if e.result == nil {
+		s.lose()
+		return
+	}
 	t.trackEdit(e.call.Name, e.result)
 	if observe := s.config.observeMemoryResult; observe != nil {
 		status, _ := e.result["status"].(string)
@@ -551,10 +578,7 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	if e.call.Name == "memory_change" && !t.scope.valid() {
 		// A withdrawal can invalidate this very provider. Never feed it the
 		// old context again. Deliver only a host-owned, content-free receipt.
-		text := "Memory change: " + e.result["status"].(string)
-		if syncStatus, ok := e.result["sync_status"].(string); ok {
-			text += ", sync: " + syncStatus
-		}
+		text := memoryReceipt(e.result)
 		msg := object{"type": "transcript", "operation_id": g.origin.id(), "speaker": "rio", "final": true, "text": text}
 		if !g.origin.shared {
 			_ = g.origin.send(msg)
@@ -570,19 +594,18 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 		s.lose()
 		return
 	}
-	if x := g.training; x != nil {
-		g.memoryContext = t.scope
+	g.memoryContext = t.scope
+	if x := g.localMemory; x != nil {
 		x.memoryResult(s, e)
 		return
 	}
+	s.operation.memoryContext = t.scope
 	seq := uint8(t.calls + 1)
 	if e.call.Name == "memory_change" {
 		t.saveSequence = seq
 	}
 	outputID := "rio-memory-" + dcsTurnSequenceID(g.token, uint16(seq))
 
-	g.memoryContext = t.scope
-	s.operation.memoryContext = t.scope
 	// The provider can retain the result even if the answer is interrupted.
 	if t.scope.activity == "" {
 		s.operation.generalMemory = t.scope
@@ -609,12 +632,6 @@ func (s *voiceService) expireMemoryActivity() {
 		return
 	}
 	scope.expired.Store(true)
-	s.shared.Redact(func(event sharedEvent) sharedEvent {
-		if event.memory == scope {
-			event.payload = expiredMemoryTranscript(event.payload)
-		}
-		return event
-	})
 	op := s.operation
 	if op == nil {
 		return

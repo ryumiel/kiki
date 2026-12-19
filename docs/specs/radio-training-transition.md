@@ -163,6 +163,19 @@ the next attempt after playback and inspect the local and remote Primary.
 In 12-E repeat with live model routing and real role consumers, including
 sequential speech for the lesson and the Memory announcement.
 
+In both product configurations, save a nickname in General. Recall it
+in Training, correct and forget it using verified citations, and confirm
+a stale citation leaves the Primary unchanged. Check that selecting
+`flight_training` permits ordinary lookup in the `training` Secondary
+while private instructions and assessment evidence stay private.
+
+Compare normal playback with withdrawal before delivery and a handoff
+during queued audio. Verify the [common history rules](shared-rio-conversation.md#conversation-voice-and-activities)
+on late join and reconnect, including after End and source withdrawal.
+Check the original order and text, zero repeated audio or attempts and
+a fresh history after restart. Independently trace the common Memory
+and voice calls. Assert product outcomes across Training, General and DCS.
+
 ## Product cutover for 12-E
 
 1. Verify the [ownership decision](../adr/standalone-training-state-ownership.md)

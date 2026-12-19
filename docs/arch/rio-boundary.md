@@ -438,7 +438,11 @@ The relay's ordinary read rules and the client's own tools stay separate.
 
 The voice owner dispatches [lookup](../../kiki-rio/internal/memory/lookup.go)
 off the delivery loop. A late result must still belong to the active generation.
-Ordinary answers use normal provider context and transcript retention.
+The [conversation log](../../kiki-rio/internal/voice/conversation_log.go)
+retains published text for all paired devices in the conversation.
+[Model history](../../kiki-rio/internal/voice/shared_conversation.go)
+separately checks source validity and excludes Activity-only material.
+Pending speech remains bound to its source and selected voice device.
 Activity retirement stops affected delivery and cancels outstanding lookup.
 Rio requires acknowledged cleanup of affected provider items before conversation
 reuse, including queued announcements and voice handoff to a new listener.
@@ -676,7 +680,12 @@ use the same [Rio lesson](../../kiki-rio/internal/training/lesson.go).
 The [exchange](../../kiki-rio/internal/voice/training_exchange.go) routes explicit
 Memory requests through the common tools and sends only lesson input to the
 [role handlers](../../kiki-rio/internal/voice/training_activity.go). A private
-assessment annotates its own attempt. A separate Memory announcement has
+assessment annotates its own attempt. Rio maps the selected
+`flight_training` Activity to the existing `training` source scope.
+The [Memory worker](../../kiki-rio/internal/voice/memory_turn.go) verifies
+citations for local Activity model requests using the same checks as the
+realtime writer. The common voice path carries the result scope through
+synthesis and delivery. A separate Memory announcement has
 no playback credit. See the [ownership decision](../adr/standalone-training-state-ownership.md)
 and [device tests](../../kiki-rio/internal/voice/training_exchange_test.go).
 The common Activity

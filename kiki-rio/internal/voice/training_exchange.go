@@ -1,23 +1,17 @@
 package voice
 
 import (
-	"encoding/json"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
-	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
 
 // One finalized utterance owns the split and any Memory continuations.
 // Only the first result can supply lesson input.
 type trainingExchange struct {
-	reply                         *activityReply
-	registry                      *calls.Registry
-	answer, request, announcement string
-	coaching                      bool
+	*activityMemory
+	answer   string
+	coaching bool
 }
 
 func (s *voiceService) trainingActive() bool {
@@ -25,7 +19,7 @@ func (s *voiceService) trainingActive() bool {
 }
 
 func (s *voiceService) routeTraining(g *generation, final string) {
-	if !s.liveTraining(g) || !s.currentRequest(g) || g.training != nil {
+	if !s.liveTraining(g) || !s.currentRequest(g) || g.localMemory != nil {
 		return
 	}
 	l := s.lessonMaterials
@@ -35,20 +29,21 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 		s.failActivityReply(reply)
 		return
 	}
-	x := &trainingExchange{reply: reply, registry: calls.NewRegistry(s.operation.state.id, 8)}
-	g.training = x
+	x := &trainingExchange{activityMemory: newActivityMemory(s, reply)}
+	x.resume = func() { x.respond(s) }
+	g.localMemory = x.activityMemory
 	s.activeRequest.activityReply = reply
 	stage, _ := l.router.job.Scene(l.router.lesson)
 	data := object{"stage": trainingStages[stage], "utterance": final, "tools": t.definition.Tools}
 	fields := object{"answer": stringField(), "request": stringField(), "clarify": object{"type": "boolean"}, "coaching": object{"type": "boolean"}, "tool": stringField(), "arguments": stringField()}
-	prompt := trainingPrompt(trainingInput{}, t.definition.Instructions+
+	prompt := structuredActivityPrompt(t.definition.Instructions+
 		" Return structured data only. Represent a proposed function by tool and JSON arguments as strings, both empty without a proposal. Include briefing and repeat requests in answer. Set coaching only for help, review or questions, including after completion. Never assess or answer here.", data, fields)
 	reply.continueModel = func(result object) {
 		answer, a := result["answer"].(string)
 		request, b := result["request"].(string)
 		clarify, c := result["clarify"].(bool)
 		coaching, d := result["coaching"].(bool)
-		call, ok := x.proposal(s, result, t.definition)
+		call, ok := x.proposal(result, t.definition)
 		if !a || !b || !c || !d || !ok || len(result) != 6 {
 			s.failActivityReply(reply)
 			return
@@ -68,68 +63,6 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 		}
 	}
 	s.activityModelRequest(reply, prompt)
-}
-
-func stringField() object { return object{"type": "string"} }
-
-func (x *trainingExchange) proposal(s *voiceService, result object, def interaction.Definition) (*calls.Call, bool) {
-	name, n := result["tool"].(string)
-	raw, a := result["arguments"].(string)
-	if !n || !a {
-		return nil, false
-	}
-	if name == "" {
-		return nil, raw == ""
-	}
-	g := x.reply.generation
-	var args object
-	if _, ok := def.LocalProposals[name]; !ok || !memoryName(name) || g.memory == nil || json.Unmarshal([]byte(raw), &args) != nil || args == nil {
-		return nil, false
-	}
-	id := "activity-" + strconv.FormatUint(g.token, 10) + "-" + strconv.Itoa(int(g.memory.calls))
-	call := &calls.Call{Name: name, Arguments: raw, ItemID: id, CallID: id}
-	g.response = id
-	return call, x.registry.Register(g.token, id, call, false)
-}
-
-func (x *trainingExchange) memoryResult(s *voiceService, e memoryCompletion) {
-	g, m := e.generation, e.turn
-	r := x.reply
-	if e.call.Name == "memory_change" {
-		status, _ := e.result["status"].(string)
-		x.announcement = "Memory change: " + status
-		if sync, ok := e.result["sync_status"].(string); ok {
-			x.announcement += ", sync: " + sync
-		}
-		x.respond(s)
-		return
-	}
-	var def interaction.Definition
-	m.memoryOffers(&def, true, e.call.Name != "memory_sync" && m.lookup.Available() && m.calls < 8, false, m.editTarget != "")
-	prompt := trainingPrompt(trainingInput{}, def.Instructions+" Respond only to this Memory request. Return tool and JSON arguments as strings or leave both empty and provide a concise spoken line. Never grade the lesson.", object{"request": x.request, "result": e.result, "tools": def.Tools}, object{"tool": stringField(), "arguments": stringField(), "line": stringField()})
-	r.continueModel = func(result object) {
-		call, ok := x.proposal(s, result, def)
-		line, valid := result["line"].(string)
-		if !valid || !ok || len(result) != 3 || !m.scope.valid() {
-			s.failActivityReply(r)
-			return
-		}
-		if call != nil {
-			if line != "" || !m.canCall(call.Name) || !g.tools.Accepts(call, g.response) {
-				s.failActivityReply(r)
-				return
-			}
-			s.startMemory(g, call)
-			return
-		}
-		if strings.TrimSpace(line) == "" || utf8.RuneCountInString(line) > 1600 {
-			s.failActivityReply(r)
-			return
-		}
-		x.announcement = line
-		x.respond(s)
-	}
-	s.activityModelRequest(r, prompt)
 }
 
 func (x *trainingExchange) respond(s *voiceService) {

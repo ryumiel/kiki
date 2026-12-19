@@ -85,6 +85,14 @@ before speech, including the exact clearance and completion text. A
 clarification cannot advance the lesson. Verified full playback applies
 only to the corresponding reservation.
 
+Training owns the split, pinned lesson, role context, attempt and private
+assessment. Rio's [Memory path](rio-memory-sources.md) owns lookup,
+citation verification, edit targets, saves, synchronization and permissions.
+The Activity adapter translates model requests and results. Rio handles
+synthesis, cancellation, delivery and playback confirmation under the
+same voice and withdrawal rules as other Activities. [Published answers](shared-rio-conversation.md#conversation-voice-and-activities)
+stay readable across a handoff without restoring a lesson or its audio.
+
 The Director proceeds independently of the Assessor. A delayed,
 rejected or disagreeing advisory cannot block public speech, change the
 scene or overwrite a newer attempt. Requested review distinguishes
