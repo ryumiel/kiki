@@ -169,11 +169,11 @@ pending deliveries and scope state. Leave unrelated scopes available.
 | End or switch Activities | Discard the outgoing scope's Instructions. The incoming request uses only its own validated set. |
 
 For General, check that a designated response guide changes only the
-intended role's model input. For Training, give the evaluator a private
-rubric with a unique test phrase and no other readable registration.
-Check that the evaluator receives the pinned rubric. Keep its text and
-private criteria out of instructor requests, public answers and restored
-conversation history. Repeat during
+intended role's model input. For Training, give the single Training model
+a pinned private rubric with a unique test phrase and no other readable
+registration. Check that the authorized decision receives the rubric.
+Keep its text and private criteria out of Memory continuation requests,
+public answers and restored conversation history. Repeat during
 sync and after revocation. Late grading results and playback acknowledgments
 cannot advance an ended lesson.
 

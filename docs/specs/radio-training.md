@@ -130,7 +130,7 @@ speaker. Rio sends only the validated line to the common synthesis path.
 The model can use the approved coaching and assessment instructions together.
 They remain private to the lesson. The audio backend never rewrites a line.
 
-Keep routing, reference findings and internal assessment reasons out of public
+Keep routing and internal assessment reasons out of public
 speech and transcripts. A normal radio exchange uses the tower voice and
 in-character clarification or clearance. The Instructor provides briefings, help,
 explanations and requested review; it does not narrate a field checklist during
@@ -207,8 +207,7 @@ Use only the current completed PTT attempt; never fill gaps from the brief,
 expected answer, or earlier attempts. An explicit within-turn correction such
 as “050, correction, 040” replaces the earlier value. Conflicting values without
 correction, ambiguous number roles, or unresolved meaning
-need clarification. The Training model may recognize equivalent wording beyond the reference
-checker's supported patterns when the current utterance conveys the required content. An unambiguously different value is incorrect; negation is
+need clarification. The Training model may recognize equivalent wording beyond the lesson examples when the current utterance conveys the required content. An unambiguously different value is incorrect; negation is
 not an affirmative clearance.
 
 ### Private assessment and review
@@ -256,8 +255,7 @@ advisory. There are no numerical scores or escalating penalty levels.
 
 The Rio Training Activity keeps the fixed lesson and scenario state.
 The model proposes a transition and may include a private assessment.
-Deterministic checks supply advisory reference
-findings, not a veto or automatic pass. The model cannot replace lesson facts,
+Rio validates the action and playback independently of the assessment. The model cannot replace lesson facts,
 skip an unheard prompt, or complete outside the readback stage. Known
 unintelligible capture cannot be assessed as an attempt. Questions, help and
 review cannot earn scenario progression. Lifecycle validation does not prove
@@ -273,7 +271,7 @@ Natural coaching and model-led progression are probabilistic: the Host does not
 prove semantic correctness of free coaching or its agreement with the chosen
 action. Instructions constrain it to lesson facts and require current-turn
 assessment, but can still be misinterpreted. Validate these behaviors with live
-model cases, including reference disagreements and learner attempts to change
+model cases, including disagreements with expected facts and learner attempts to change
 the lesson or award a pass. Structural fixtures establish lifecycle enforcement,
 not model reliability. No generated dialogue grants DCS authority.
 
@@ -385,7 +383,7 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Departure ambiguity | Otherwise complete “request departure” needs clarification without an error or clearance. A complete readiness retry advances; request wording plus readiness also advances. |
 | Complete readback | All five items, including reordered content and listed equivalents, complete the drill. Wind and controller wording are optional. |
 | Correction and retry | Independently omit or change each required item. Correct missing/wrong content and require a full retry; a retry still missing another item cannot pass. Explicit within-turn corrections use the corrected value. |
-| Uncertainty | Ambiguous/conflicting evidence and unsupported possibly equivalent wording receive clarification, never partial grading. Repeated uncertainty leads to a slow stage-appropriate repeat. Equivalent wording the reference checker misses can be accepted by the coach. |
+| Uncertainty | Ambiguous/conflicting evidence and unsupported possibly equivalent wording receive clarification, never partial grading. Repeated uncertainty leads to a slow stage-appropriate repeat. The model can accept equivalent wording that conveys all required facts. |
 | Acknowledgements and courtesy | Check acknowledgement alone, alongside full content, and after completion. Acknowledgement wording alone never blocks progress; required-content and uncertainty rules still apply. A clear “good morning” gets exactly one advisory on requested review, without blocking completion. |
 | Help and review | No-attempt review is explicit. Later review describes only the latest attempt, including pending, unavailable or not-evaluated uncertainty. Help can repeat individual values or explain the expected call. A full replay follows RT-04 and earns credit only for verified playback of a pending instruction. Lesson information names the Fallon exercise and its training-only status. Unsupported requests remind the learner to continue or End. Help, review and lesson information do not grade, advance or consume pending prompts. |
 | Synthesis failure | Fail initial synthesis and replay synthesis in each product mode. Require a visible failure and a fresh response on the next explicit request at the same stage. Reject late receipts and advance only once after full verified playback. Contrast interruption of playable speech. |
@@ -402,11 +400,12 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Authorized output | Unassociated decisions, illegal progression, retired output and premature progression are rejected. Streaming speech is model-authored and requires live semantic evaluation; fixed lesson data cannot be changed by tools. DCS proposals cannot dispatch an action. Inject DCS proposals with an authenticated Core reachable (or an equivalent dispatch spy); verify rejection before the Core path and zero Core connection/resource attempts. |
 | Local operation | With Core, its token file, and DCS absent, valid provider credentials allow truthful Training readiness. Missing provider credentials fail visibly. General/DCS and peer-mismatch behavior remain intact. |
 
-Use deterministic fixtures for lifecycle enforcement and reference findings,
-including accepted/rejected variations, negation, incomplete numbers and each
-field independently missing or wrong. Inject model decisions that disagree with
-reference findings in both directions and verify that the model decision controls
-scenario progression when lifecycle prerequisites hold; private assessment cannot veto it. Verify natural help/review,
+Use deterministic fixtures to inject valid and invalid stage actions with
+conflicting private assessments in both directions. Include malformed and
+missing assessment details. Verify that only a valid action with the required
+playback can advance the lesson. Compare live decisions against independently
+specified facts for equivalent wording, negation, incomplete numbers and each
+field independently missing or wrong. Verify natural help/review,
 current-turn isolation, cancellation during coaching, malformed decisions, and
 late results through the actual Rio/native-client integration. Check the lesson
 policy and current scene supplied on each Training request. Check review
@@ -425,7 +424,7 @@ no private model output in qualification records.
 
 Run live model
 cases for semantic correctness, natural explanations, equivalent wording outside
-the reference patterns, missing/wrong content, uncertainty and hostile learner
+the lesson examples, missing/wrong content, uncertainty and hostile learner
 requests. Model quality results are observations, not deterministic guarantees.
 
 ### Merge acceptance

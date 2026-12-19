@@ -261,7 +261,7 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 
 func TestTrainingProductMemory(t *testing.T) {
 	for _, mode := range []string{"standalone", "paired"} {
-		cases := []string{"empty", "partial", "pending", "lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished", "mixed-worker", "mixed-worker-required", "mixed-worker-cancel", "mixed-success", "mixed-split", "mixed-required", "mixed-cancel", "mixed-invalid", "mixed-oversize", "mixed-unknown", "mixed-missing"}
+		cases := []string{"empty", "partial", "pending", "open-rebind", "open-withdraw", "open-timeout", "open-cancel", "lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished", "mixed-worker", "mixed-worker-required", "mixed-worker-cancel", "mixed-success", "mixed-split", "mixed-required", "mixed-cancel", "mixed-invalid", "mixed-oversize", "mixed-unknown", "mixed-missing"}
 		if mode == "paired" {
 			cases = append(cases, "limit-low", "limit-high", "slow", "prior-normal", "prior-withdraw", "prior-current", "prior-target")
 			cases = append(cases, "handoff", "mixed-early", "compare", "forget-during-setup", "mixed-read", "mixed-correct", "mixed-forget")
@@ -303,6 +303,14 @@ func saveGeneralNickname(t *testing.T, primary *memory.Source) {
 	}
 }
 
+type rejectedReplayVoice struct{ t *testing.T }
+
+func (v rejectedReplayVoice) Close() {}
+func (v rejectedReplayVoice) Synthesize(context.Context, string, bool) ([]byte, error) {
+	v.t.Error("speech admitted after source or request expired")
+	return nil, errTrainingVoice
+}
+
 func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	t.Helper()
 	queued, release := make(chan struct{}, 1), make(chan struct{})
@@ -329,6 +337,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	if intent == "partial" {
 		reg.Limits.Hits = 2
 	}
+	opening := strings.HasPrefix(intent, "open-")
 	prior := strings.HasPrefix(intent, "prior-")
 	worker := strings.HasPrefix(intent, "mixed-worker")
 	duringSplit := intent == "mixed-split" || intent == "mixed-required" || intent == "mixed-cancel"
@@ -411,6 +420,27 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		cfg.clientPolicy = true
 		speak := activityOwnerFixtureConfig().activitySpeech
 		cfg.activitySpeech = func(ctx context.Context, line string, slow bool) ([]byte, error) {
+			if opening {
+				n := deliveries.Add(1)
+				if n >= 2 && n <= 4 && (line != sampleClearance || instructorVoice(ctx) || slow) {
+					t.Errorf("lost Tower clearance on delivery %d: %q", n, line)
+				}
+				if n == 3 {
+					if intent == "open-timeout" {
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+						defer cancel()
+					}
+					return synthesizeOpenedActivity(ctx, line, slow, func(ctx context.Context) (trainingRoleVoice, error) {
+						queued <- struct{}{}
+						select {
+						case <-release:
+						case <-ctx.Done():
+						}
+						return rejectedReplayVoice{t}, nil
+					})
+				}
+			}
 			if intent == "pending" {
 				n := int(deliveries.Add(1))
 				want := []string{"The full brief.", "Here is help.", "A different brief.", sampleClearance, "Heading zero four zero.", "You called correctly.", sampleClearance, sampleClearance, freshClearance, "General reminder.", sampleCompletion}
@@ -462,12 +492,16 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			if strings.Contains(instructions, "separate response containing only") {
 				t.Error("Realtime instructions on Activity request")
 			}
-			if intent == "pending" {
+			if intent == "pending" || opening {
 				replayDecisions.Add(1)
 				if strings.Contains(input, "pending") || strings.Contains(input, sampleClearance) {
 					t.Error("playback state in decision")
 				}
-				if deliveries.Load() < 4 && data.Review.Feedback != "" || deliveries.Load() >= 4 && data.Review.Feedback != "correct" {
+				firstCall := int32(4)
+				if opening {
+					firstCall = 2
+				}
+				if deliveries.Load() < firstCall && data.Review.Feedback != "" || deliveries.Load() >= firstCall && data.Review.Feedback != "correct" {
 					t.Error("wrong original attempt", data.Review.Feedback)
 				}
 				if data.Stage == "briefing" {
@@ -768,7 +802,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			f.wsCommand("input_audio_buffer.append")
 		}
 		endInput(p.peer, op, request+1, id, len(pcm)/2)
-		if (intent == "mixed-worker" || intent == "mixed-split") && id == 3 || intent == "slow" && id == 9 {
+		if intent == "open-rebind" && id == 4 || (intent == "mixed-worker" || intent == "mixed-split") && id == 3 || intent == "slow" && id == 9 {
 			for prior := 1; prior < id; prior++ {
 				ackTrainingDelete(t, f, "pilot-"+strconv.Itoa(prior))
 			}
@@ -783,6 +817,49 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		p.until("output_audio", nil)
 		done := p.until("output_done", nil)
 		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
+	}
+	if opening {
+		send(1, "Retry the briefing.")
+		play()
+		send(2, "call")
+		p.until("output_audio", nil)
+		stop = estimatedStop(p.until("output_done", nil)["output_id"], 1)
+		send(3, "Repeat the full clearance.")
+		waitForFrontendSignal(t, queued, "missing replay open")
+		switch intent {
+		case "open-cancel":
+			p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+			p.untilWithout("activity_reply", object{"result": "ok"}, "output_audio")
+			close(release)
+			return
+		case "open-rebind", "open-withdraw":
+			sources := []*memory.Source{src}
+			if intent == "open-withdraw" {
+				sources = []*memory.Source{primary}
+			}
+			raw, _ := json.Marshal(object{"sources": sources})
+			memoryWrite(t, reg.Path(), string(raw))
+			if reg.IsCurrent() {
+				t.Fatal("registry unchanged")
+			}
+		}
+		close(release)
+		if intent == "open-withdraw" {
+			p.untilWithout("activity_state", object{"selection": nil, "activity_revision": "2"}, "output_audio")
+			return
+		}
+		p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
+		send(4, "Repeat the full clearance.")
+		play()
+		if lessonCalls.Load() != 2 {
+			t.Fatal("original clearance did not replay")
+		}
+		send(5, "readback")
+		play()
+		if deliveries.Load() != 5 || replayDecisions.Load() != 5 || lessonCalls.Load() != 2 {
+			t.Fatal("unexpected calls", deliveries.Load(), replayDecisions.Load(), lessonCalls.Load())
+		}
+		return
 	}
 	if intent == "pending" {
 		for i, text := range []string{"wrong stage", "empty speech", "nul speech", "Tower, ready for departure."} {

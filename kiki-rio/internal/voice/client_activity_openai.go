@@ -73,13 +73,19 @@ func synthesizeClientActivity(ctx context.Context, text string, slow bool) ([]by
 		defer release()
 		ctx = context.WithValue(ctx, reservedRoleLease{}, true)
 	}
-	voice, err := openTrainingRoleVoice(ctx)
+	return synthesizeOpenedActivity(ctx, text, slow, openTrainingRoleVoice)
+}
+
+func synthesizeOpenedActivity(ctx context.Context, text string, slow bool, open func(context.Context) (trainingRoleVoice, error)) ([]byte, error) {
+	voice, err := open(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer voice.Close()
-	if !activitySourcesValid(ctx) {
-		return nil, errTrainingVoice
+	// Opening the voice can outlive the dispatch admission. No synthesis
+	// has failed here: keep interruption handling for a later valid replay.
+	if ctx.Err() != nil || !activitySourcesValid(ctx) {
+		return nil, context.Canceled
 	}
 	return voice.Synthesize(ctx, text, slow)
 }
