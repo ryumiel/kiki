@@ -115,14 +115,8 @@ func (l *trainingMaterials) input(role string) (trainingInput, error) {
 	}
 	ctx, cancel := context.WithTimeout(l.ctx, generationTimeout)
 	defer cancel()
-	if !l.guidance.Load().verify(ctx) {
-		// Withhold this request while the loader cannot confirm the pin.
-		// Only a retired set makes this failure final.
-		if !l.guidance.Load().retired.Load() {
-			return trainingInput{}, errInstructionPermission
-		}
-		// The caller must still see the active router to end the selection.
-		return trainingInput{}, errInstructionRead
+	if err := l.guidance.Load().verifyRequired(ctx); err != nil {
+		return trainingInput{}, err
 	}
 	in := trainingInput{material: l.material}
 	switch role {

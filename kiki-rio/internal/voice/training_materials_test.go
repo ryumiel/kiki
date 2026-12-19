@@ -368,26 +368,62 @@ func TestTrainingMaterials(t *testing.T) {
 		t.Fatal("ended lesson released an assessment", err)
 	}
 
-	// The common loader retires a pin Git can no longer read.
-	lost := start()
-	active := newLessonFixture(t)
-	active.endFallonActivity()
-	active.memory, active.lessonMaterials = s.memory, lost
-	if !active.beginFallonActivity() {
-		t.Fatal("cannot activate pinned lesson")
-	}
-	active.nextToken++
-	gen := active.reserveGeneration(active.nextToken, active.current)
-	g.Expect(root, 1, "", "cat-file", "-t", pin).Result.ExitCode = 1
-	if active.respondTraining(gen, "begin", false) || !errors.Is(context.Cause(lost.ctx), errInstructionRead) ||
-		active.activities.selection.ID != "" || active.activeRequest != nil || active.lessonMaterials != nil {
-		t.Fatal("unreadable commit left the Activity or request active")
-	}
-	if active.applyActivity(active.current, object{"op": "start", "activity": "dcs"}) == "already_selected" {
-		t.Fatal("lost lesson blocked the next Start")
-	}
-	if in, err := lost.input("evaluator"); !errors.Is(err, errInstructionRead) || in != (trainingInput{}) {
-		t.Fatal("unreadable commit allowed delayed evaluation", err)
+	// A current registration can lose its checkout before the commit
+	// check. Exercise the same admission and End path for both failures.
+	for _, loss := range []string{"commit", "missing", "replaced"} {
+		lost := start()
+		active := newLessonFixture(t)
+		active.endFallonActivity()
+		active.memory, active.lessonMaterials = s.memory, lost
+		if !active.beginFallonActivity() {
+			t.Fatal("cannot activate pinned lesson")
+		}
+		active.nextToken++
+		gen := active.reserveGeneration(active.nextToken, active.current)
+		original := filepath.Join(t.TempDir(), "original")
+		if loss == "commit" {
+			g.Expect(root, 1, "", "cat-file", "-t", pin).Result.ExitCode = 1
+		} else {
+			if err := os.Rename(root, original); err != nil {
+				t.Fatal(err)
+			}
+			if loss == "replaced" {
+				gitDirectory(t, src)
+			}
+			expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+			err := lost.guidance.Load().verifyRequired(expired)
+			cancel()
+			if !errors.Is(err, errInstructionPermission) || lost.ctx.Err() != nil || !active.memory.IsCurrent() {
+				t.Fatal("expired check retired the lesson", loss, err)
+			}
+		}
+		if active.respondTraining(gen, "begin", false) || !errors.Is(context.Cause(lost.ctx), errInstructionRead) ||
+			active.activities.selection.ID != "" || active.activeRequest != nil || active.lessonMaterials != nil {
+			t.Fatal("unavailable pin left the Activity or request active", loss)
+		}
+		if active.applyActivity(active.current, object{"op": "start", "activity": "dcs"}) == "already_selected" {
+			t.Fatal("lost lesson blocked the next Start", loss)
+		}
+		if loss == "replaced" {
+			if err := os.Rename(root, filepath.Join(t.TempDir(), "replacement")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if loss != "commit" {
+			if err := os.Rename(original, root); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if in, err := lost.input("evaluator"); !errors.Is(err, errInstructionRead) || in != (trainingInput{}) {
+			t.Fatal("restored checkout revived the old assessment", loss, err)
+		}
+		expectLoad()
+		fresh, err := active.startFallon(ctx)
+		if err != nil || !active.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{}) ||
+			!active.beginFallonActivity() || fresh == lost {
+			t.Fatal("fresh lesson unavailable after recovery", loss, err)
+		}
+		active.endFallonActivity()
 	}
 
 	// The new branch has its own grants. Rebinding the old pin must fail.

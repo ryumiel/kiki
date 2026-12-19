@@ -36,15 +36,6 @@ func (a *activityInstructions) rebind(set *instructionSet) {
 	}
 }
 
-func (b *activityBinding) pending() bool {
-	for _, pin := range b.pins {
-		if !pin.Current() {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *activityReply) holdUntilRebound(resume func()) bool {
 	if r.ctx.Err() != nil || !r.guidance.current.Load().pending() {
 		return false
