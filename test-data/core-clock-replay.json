@@ -489,7 +489,7 @@
         "id": "execute_jester",
         "readOnly": false,
         "tool": {
-          "description": "Perform one explicitly requested F-14 Jester simulator action. For an ARC-182 preset, supply channel (1-30). Use navigation status for a steering read.",
+          "description": "Perform one explicitly requested F-14 Jester simulator action. For an ARC-182 preset, supply channel (1-30). Use navigation status for a steering read. Ask if the requested radar range or steerpoint is unclear. Crew check is an intercom check.",
           "name": "execute_jester",
           "parameters": {
             "additionalProperties": false,
@@ -553,7 +553,17 @@
                   "JESTER.RADAR_VSL_HIGH",
                   "JESTER.RADAR_VSL_LOW",
                   "JESTER.RADAR_STABILIZE_GROUND",
-                  "JESTER.RADAR_STABILIZE_AIRCRAFT"
+                  "JESTER.RADAR_STABILIZE_AIRCRAFT",
+                  "JESTER.NAV_STEERPOINT_SP1",
+                  "JESTER.NAV_STEERPOINT_SP2",
+                  "JESTER.NAV_STEERPOINT_SP3",
+                  "JESTER.NAV_STEERPOINT_FP",
+                  "JESTER.NAV_STEERPOINT_IP",
+                  "JESTER.NAV_STEERPOINT_ST",
+                  "JESTER.NAV_STEERPOINT_HB",
+                  "JESTER.NAV_STEERPOINT_MAN",
+                  "JESTER.CREW_CHECK",
+                  "JESTER.CREW_LOUD_AND_CLEAR"
                 ],
                 "type": "string"
               },

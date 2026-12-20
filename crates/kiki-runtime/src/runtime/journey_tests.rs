@@ -551,6 +551,16 @@ async fn jester_direct_commands_reach_vaicom_without_menu_actions() {
         ("JESTER.RADAR_VSL_LOW", 3575, 1.0),
         ("JESTER.RADAR_STABILIZE_GROUND", 3587, 1.0),
         ("JESTER.RADAR_STABILIZE_AIRCRAFT", 3588, 1.0),
+        ("JESTER.NAV_STEERPOINT_SP1", 3566, 1.0),
+        ("JESTER.NAV_STEERPOINT_SP2", 3567, 1.0),
+        ("JESTER.NAV_STEERPOINT_SP3", 3568, 1.0),
+        ("JESTER.NAV_STEERPOINT_FP", 3569, 1.0),
+        ("JESTER.NAV_STEERPOINT_IP", 3570, 1.0),
+        ("JESTER.NAV_STEERPOINT_ST", 3571, 1.0),
+        ("JESTER.NAV_STEERPOINT_HB", 3572, 1.0),
+        ("JESTER.NAV_STEERPOINT_MAN", 3573, 1.0),
+        ("JESTER.CREW_CHECK", 3669, 1.0),
+        ("JESTER.CREW_LOUD_AND_CLEAR", 3670, 1.0),
         ("JESTER.UNSILENCE", 3564, 0.0),
     ] {
         let mut harness = CommandHarness::start(fixture()).await;

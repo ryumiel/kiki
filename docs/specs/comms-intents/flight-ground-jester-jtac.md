@@ -25,6 +25,12 @@ when a range request could refer to another display or lacks a setting.
 Core queues one Jester device action, without opening the wheel. A `queued`
 result confirms admission only. Range selection does not confirm target range.
 
+Direct steerpoint selection accepts SP1, SP2, SP3, fixed point, initial point,
+surface target, home base or manual. It does not write coordinates. Keep these
+requests distinct from next/previous waypoint and navigation status reads.
+Jester radio check and loud-and-clear responses are crew actions over ICS;
+they do not advance a checklist or contact an external recipient.
+
 ## Jester PROXY behavior
 
 Jester commands use ICS and retain the existing routing, eligibility and queue

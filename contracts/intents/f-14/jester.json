@@ -466,6 +466,136 @@
       "voice_feedback": "Requested: radar aircraft stabilize",
       "phrases": ["radar aircraft stabilize"],
       "keywords": ["radar", "aircraft", "stabilize"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_SP1",
+      "description": "Request select steerpoint one",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3566,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint one",
+      "phrases": ["select steerpoint one"],
+      "keywords": ["select", "steerpoint", "one"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_SP2",
+      "description": "Request select steerpoint two",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3567,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint two",
+      "phrases": ["select steerpoint two"],
+      "keywords": ["select", "steerpoint", "two"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_SP3",
+      "description": "Request select steerpoint three",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3568,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint three",
+      "phrases": ["select steerpoint three"],
+      "keywords": ["select", "steerpoint", "three"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_FP",
+      "description": "Request select steerpoint fixed point",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3569,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint fixed point",
+      "phrases": ["select steerpoint fixed point"],
+      "keywords": ["select", "steerpoint", "fixed", "point"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_IP",
+      "description": "Request select steerpoint initial point",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3570,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint initial point",
+      "phrases": ["select steerpoint initial point"],
+      "keywords": ["select", "steerpoint", "initial", "point"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_ST",
+      "description": "Request select steerpoint surface target",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3571,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint surface target",
+      "phrases": ["select steerpoint surface target"],
+      "keywords": ["select", "steerpoint", "surface", "target"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_HB",
+      "description": "Request select steerpoint home base",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3572,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint home base",
+      "phrases": ["select steerpoint home base"],
+      "keywords": ["select", "steerpoint", "home", "base"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_MAN",
+      "description": "Request select steerpoint manual",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3573,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint manual",
+      "phrases": ["select steerpoint manual"],
+      "keywords": ["select", "steerpoint", "manual"]
+    },
+    {
+      "id": "JESTER.CREW_CHECK",
+      "description": "Request jester radio check",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3669,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: jester radio check",
+      "phrases": ["jester radio check"],
+      "keywords": ["jester", "radio", "check"]
+    },
+    {
+      "id": "JESTER.CREW_LOUD_AND_CLEAR",
+      "description": "Request jester loud and clear",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3670,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: jester loud and clear",
+      "phrases": ["jester loud and clear"],
+      "keywords": ["jester", "loud", "and", "clear"]
     }
   ]
 }
