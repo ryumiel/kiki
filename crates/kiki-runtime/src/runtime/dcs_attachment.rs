@@ -71,6 +71,9 @@ pub(crate) const SCOPED_INTENTS: &[&str] = &[
     "JESTER.NAV_STEERPOINT_MAN",
     "JESTER.CREW_CHECK",
     "JESTER.CREW_LOUD_AND_CLEAR",
+    "JESTER.RADAR_LOCK_AHEAD",
+    "JESTER.RADAR_LOCK_AHEAD_ENEMY",
+    "JESTER.RADAR_LOCK_AHEAD_FRIENDLY",
 ];
 
 pub(crate) fn rejection_reason(

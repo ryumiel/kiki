@@ -31,6 +31,12 @@ requests distinct from next/previous waypoint and navigation status reads.
 Jester radio check and loud-and-clear responses are crew actions over ICS;
 they do not advance a checklist or contact an external recipient.
 
+For an explicit forward STT request, preserve the pilot's choice of unfiltered,
+enemy or friendly lock ahead. Never substitute a forward lock for a request
+to track a specific unit, bearing or track number. The simulator's `AirTarget`
+mission names are distinct from live radar track identifiers. Neither queue
+admission nor a selected TID track proves that the requested lock succeeded.
+
 ## Jester PROXY behavior
 
 Jester commands use ICS and retain the existing routing, eligibility and queue

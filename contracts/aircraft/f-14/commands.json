@@ -797,6 +797,51 @@
       "voice_feedback": "Requested: jester loud and clear",
       "triggers": ["jester loud and clear"],
       "verified": true
+    },
+    {
+      "id": "JESTER.RADAR_LOCK_AHEAD",
+      "name": "radar_lock_ahead",
+      "category": "radar",
+      "command_type": "direct",
+      "device_id": 62,
+      "command_id": 3584,
+      "value": 1.0,
+      "sequence": null,
+      "label": "Radar lock ahead",
+      "description": "Request radar lock ahead",
+      "voice_feedback": "Requested: radar lock ahead",
+      "triggers": ["radar lock ahead"],
+      "verified": true
+    },
+    {
+      "id": "JESTER.RADAR_LOCK_AHEAD_ENEMY",
+      "name": "radar_lock_ahead_enemy",
+      "category": "radar",
+      "command_type": "direct",
+      "device_id": 62,
+      "command_id": 3585,
+      "value": 1.0,
+      "sequence": null,
+      "label": "Radar lock enemy ahead",
+      "description": "Request radar lock enemy ahead",
+      "voice_feedback": "Requested: radar lock enemy ahead",
+      "triggers": ["radar lock enemy ahead"],
+      "verified": true
+    },
+    {
+      "id": "JESTER.RADAR_LOCK_AHEAD_FRIENDLY",
+      "name": "radar_lock_ahead_friendly",
+      "category": "radar",
+      "command_type": "direct",
+      "device_id": 62,
+      "command_id": 3586,
+      "value": 1.0,
+      "sequence": null,
+      "label": "Radar lock friendly ahead",
+      "description": "Request radar lock friendly ahead",
+      "voice_feedback": "Requested: radar lock friendly ahead",
+      "triggers": ["radar lock friendly ahead"],
+      "verified": true
     }
   ]
 }

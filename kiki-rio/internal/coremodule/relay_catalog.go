@@ -44,6 +44,9 @@ var dcsJester = []string{
 	"JESTER.NAV_STEERPOINT_MAN",
 	"JESTER.CREW_CHECK",
 	"JESTER.CREW_LOUD_AND_CLEAR",
+	"JESTER.RADAR_LOCK_AHEAD",
+	"JESTER.RADAR_LOCK_AHEAD_ENEMY",
+	"JESTER.RADAR_LOCK_AHEAD_FRIENDLY",
 }
 
 var CorePublicationFlightTool = voiceruntime.FunctionDescriptor("query_flight_state", "Read current qualified Core flight instruments and tuned radios.", object{})

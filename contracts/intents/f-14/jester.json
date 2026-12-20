@@ -596,6 +596,45 @@
       "voice_feedback": "Requested: jester loud and clear",
       "phrases": ["jester loud and clear"],
       "keywords": ["jester", "loud", "and", "clear"]
+    },
+    {
+      "id": "JESTER.RADAR_LOCK_AHEAD",
+      "description": "Request radar lock ahead",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3584,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar lock ahead",
+      "phrases": ["radar lock ahead"],
+      "keywords": ["radar", "lock", "ahead"]
+    },
+    {
+      "id": "JESTER.RADAR_LOCK_AHEAD_ENEMY",
+      "description": "Request radar lock enemy ahead",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3585,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar lock enemy ahead",
+      "phrases": ["radar lock enemy ahead"],
+      "keywords": ["radar", "lock", "enemy", "ahead"]
+    },
+    {
+      "id": "JESTER.RADAR_LOCK_AHEAD_FRIENDLY",
+      "description": "Request radar lock friendly ahead",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3586,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar lock friendly ahead",
+      "phrases": ["radar lock friendly ahead"],
+      "keywords": ["radar", "lock", "friendly", "ahead"]
     }
   ]
 }
