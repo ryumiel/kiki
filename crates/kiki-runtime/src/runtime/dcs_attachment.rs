@@ -75,6 +75,44 @@ pub(crate) fn rejection_reason(
 
 #[cfg(test)]
 #[test]
+fn jester_tool_scope_matches_both_f14_catalogs() {
+    use std::collections::BTreeSet;
+
+    let ids: Vec<_> = SCOPED_INTENTS
+        .iter()
+        .copied()
+        .filter(|id| id.starts_with("JESTER."))
+        .collect();
+    let scoped: BTreeSet<_> = ids.iter().copied().collect();
+    assert_eq!(ids.len(), scoped.len(), "duplicate tool intent");
+
+    let commands = kiki_core::aircraft::AircraftCommands::load_f14();
+    let catalog = kiki_core::intents::catalog::IntentCatalog::load_default().unwrap();
+    let intents = catalog.intents_for_class(kiki_core::routing::RecipientClass::Jester);
+    assert_eq!(intents.len(), scoped.len());
+    assert_eq!(commands.commands.len(), scoped.len());
+    let mut remaining = scoped;
+    for intent in intents {
+        let id = intent.id.as_str();
+        assert!(remaining.remove(id), "unexpected or duplicate {id}");
+        let entry = commands.lookup_by_intent_id(id).unwrap();
+        assert!(entry.verified, "{id}");
+        assert_eq!(
+            intent.command_type.as_deref(),
+            Some(entry.command_type.as_str()),
+            "{id}"
+        );
+        if entry.command_type == "direct" {
+            let direct = intent.direct_command.as_ref().unwrap();
+            assert_eq!(Some(direct.device), entry.device_id, "{id}");
+            assert_eq!(Some(direct.command), entry.command_id, "{id}");
+            assert_eq!(Some(direct.value), entry.value, "{id}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn scoped_intents_match_the_existing_go_action_surface() {
     let source = include_str!("../../../../kiki-rio/internal/coremodule/relay_catalog.go");
     let mut advertised = Vec::new();
