@@ -29,7 +29,7 @@ pub(super) fn comm_descriptor() -> Value {
 pub(super) fn catalog() -> [Value; 2] {
     [
         descriptor("execute_checklist", "CHK.", "Start, advance, or abort a named checklist on explicit request. Pausing speech does not change the checklist.", json!({"action":{"type":"string","enum":["start","advance","abort"]}}), &["intent","action"]),
-        descriptor("execute_jester", "JESTER.", "Request one explicit F-14 Jester action. ARC-182 preset: channel 1-30. Read steering via navigation status. Clarify ambiguous ranges or steerpoints. Crew check uses intercom. Lock ahead requires an explicit forward request; preserve enemy/friendly qualifiers. Never substitute for a named target or bearing. Azimuth/elevation knobs require RWS and explicit center or signed 20 percent. Never convert degrees or clock directions, or change modes implicitly.", json!({
+        descriptor("execute_jester", "JESTER.", "Request one explicit F-14 Jester action. ARC-182 preset: channel 1-30. Read steering via navigation status. Clarify ambiguous ranges or steerpoints. Crew check uses intercom. Lock ahead requires an explicit forward request; preserve enemy/friendly qualifiers. Never substitute for a named target or bearing. Azimuth/elevation knobs: RWS or TWS MAN only, explicit center or signed 20 percent. Never convert degrees or clock directions, or change modes implicitly.", json!({
             "index":{"type":"integer","minimum":1,"maximum":100},"channel":{"type":"integer","minimum":1,"maximum":126},
             "band":{"type":"string","enum":["X","Y"]},"mode":{"type":"string","enum":["TR","AA"]}
         }), &["intent"])

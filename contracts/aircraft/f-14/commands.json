@@ -853,7 +853,7 @@
       "value": -0.2,
       "sequence": null,
       "label": "Radar azimuth knob negative 20 percent",
-      "description": "Set the RWS azimuth knob to negative 20 percent",
+      "description": "Set the azimuth knob to negative 20 percent in RWS or TWS MAN",
       "voice_feedback": "Requested: Radar azimuth knob negative 20 percent",
       "triggers": ["radar azimuth knob negative 20 percent"],
       "verified": true
@@ -868,7 +868,7 @@
       "value": 0,
       "sequence": null,
       "label": "Radar azimuth knob center",
-      "description": "Set the RWS azimuth knob to center",
+      "description": "Center the azimuth knob in RWS or TWS MAN",
       "voice_feedback": "Requested: Radar azimuth knob center",
       "triggers": ["radar azimuth knob center"],
       "verified": true
@@ -883,7 +883,7 @@
       "value": 0.2,
       "sequence": null,
       "label": "Radar azimuth knob positive 20 percent",
-      "description": "Set the RWS azimuth knob to positive 20 percent",
+      "description": "Set the azimuth knob to positive 20 percent in RWS or TWS MAN",
       "voice_feedback": "Requested: Radar azimuth knob positive 20 percent",
       "triggers": ["radar azimuth knob positive 20 percent"],
       "verified": true
@@ -898,7 +898,7 @@
       "value": -0.2,
       "sequence": null,
       "label": "Radar elevation knob negative 20 percent",
-      "description": "Set the RWS elevation knob to negative 20 percent",
+      "description": "Set the elevation knob to negative 20 percent in RWS or TWS MAN",
       "voice_feedback": "Requested: Radar elevation knob negative 20 percent",
       "triggers": ["radar elevation knob negative 20 percent"],
       "verified": true
@@ -913,7 +913,7 @@
       "value": 0,
       "sequence": null,
       "label": "Radar elevation knob center",
-      "description": "Set the RWS elevation knob to center",
+      "description": "Center the elevation knob in RWS or TWS MAN",
       "voice_feedback": "Requested: Radar elevation knob center",
       "triggers": ["radar elevation knob center"],
       "verified": true
@@ -928,7 +928,7 @@
       "value": 0.2,
       "sequence": null,
       "label": "Radar elevation knob positive 20 percent",
-      "description": "Set the RWS elevation knob to positive 20 percent",
+      "description": "Set the elevation knob to positive 20 percent in RWS or TWS MAN",
       "voice_feedback": "Requested: Radar elevation knob positive 20 percent",
       "triggers": ["radar elevation knob positive 20 percent"],
       "verified": true

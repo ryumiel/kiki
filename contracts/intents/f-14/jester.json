@@ -638,7 +638,7 @@
     },
     {
       "id": "JESTER.RADAR_AZIMUTH_NEGATIVE_20_PERCENT",
-      "description": "Set the RWS azimuth knob to negative 20 percent",
+      "description": "Set the azimuth knob to negative 20 percent in RWS or TWS MAN",
       "command_type": "direct",
       "direct_command": {
         "device": 1,
@@ -651,7 +651,7 @@
     },
     {
       "id": "JESTER.RADAR_AZIMUTH_CENTER",
-      "description": "Set the RWS azimuth knob to center",
+      "description": "Center the azimuth knob in RWS or TWS MAN",
       "command_type": "direct",
       "direct_command": {
         "device": 1,
@@ -664,7 +664,7 @@
     },
     {
       "id": "JESTER.RADAR_AZIMUTH_POSITIVE_20_PERCENT",
-      "description": "Set the RWS azimuth knob to positive 20 percent",
+      "description": "Set the azimuth knob to positive 20 percent in RWS or TWS MAN",
       "command_type": "direct",
       "direct_command": {
         "device": 1,
@@ -677,7 +677,7 @@
     },
     {
       "id": "JESTER.RADAR_ELEVATION_NEGATIVE_20_PERCENT",
-      "description": "Set the RWS elevation knob to negative 20 percent",
+      "description": "Set the elevation knob to negative 20 percent in RWS or TWS MAN",
       "command_type": "direct",
       "direct_command": {
         "device": 1,
@@ -690,7 +690,7 @@
     },
     {
       "id": "JESTER.RADAR_ELEVATION_CENTER",
-      "description": "Set the RWS elevation knob to center",
+      "description": "Center the elevation knob in RWS or TWS MAN",
       "command_type": "direct",
       "direct_command": {
         "device": 1,
@@ -703,7 +703,7 @@
     },
     {
       "id": "JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT",
-      "description": "Set the RWS elevation knob to positive 20 percent",
+      "description": "Set the elevation knob to positive 20 percent in RWS or TWS MAN",
       "command_type": "direct",
       "direct_command": {
         "device": 1,

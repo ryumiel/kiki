@@ -778,7 +778,7 @@ impl CoreRuntime {
                         .device_id
                         .zip(entry.command_id)
                         .is_some_and(|(device, command)| {
-                            dcs_attachment::requires_rws(device, command)
+                            dcs_attachment::is_radar_knob(device, command)
                         })
                     {
                         return payload.as_ref().is_some_and(|p| {

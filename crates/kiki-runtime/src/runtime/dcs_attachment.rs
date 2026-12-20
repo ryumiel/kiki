@@ -82,8 +82,13 @@ pub(crate) const SCOPED_INTENTS: &[&str] = &[
     "JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT",
 ];
 
-pub(crate) fn requires_rws(device: u32, command: u32) -> bool {
+pub(crate) fn is_radar_knob(device: u32, command: u32) -> bool {
     matches!((device, command), (1, 10033 | 10034))
+}
+
+pub(crate) fn radar_knobs_available(mode: Option<kiki_core::f14_display::WcsMode>) -> bool {
+    use kiki_core::f14_display::WcsMode;
+    matches!(mode, Some(WcsMode::Rws | WcsMode::TwsMan))
 }
 
 pub(crate) fn rejection_reason(

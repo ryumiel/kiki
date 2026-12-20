@@ -994,7 +994,7 @@ async fn concurrent_command_harnesses_keep_recipient_packets_separate() {
 }
 
 #[tokio::test]
-async fn jester_radar_knobs_require_rws_at_admission_and_dispatch() {
+async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
     use kiki_api::world_model::{observations::ObservationTime, SOURCE_DCS_BIOS};
     use kiki_core::context_v2::ControlValue;
     use serde_json::json;
@@ -1005,7 +1005,7 @@ async fn jester_radar_knobs_require_rws_at_admission_and_dispatch() {
     let request = json!({"read_only":false, "capability_id":"execute_jester",
         "arguments":{"intent":"JESTER.RADAR_AZIMUTH_CENTER"}, "trace_id":"missing-mode"});
     let result = crate::core_tools::run_mutation(&world, &mut harness.runtime, &request).unwrap();
-    assert_eq!(result["blocked_reason"], "RWS_REQUIRED");
+    assert_eq!(result["blocked_reason"], "RWS_OR_TWS_MAN_REQUIRED");
     assert_eq!(result["trace_id"], "missing-mode");
     drop(world);
     for payload in [
@@ -1021,39 +1021,57 @@ async fn jester_radar_knobs_require_rws_at_admission_and_dispatch() {
     assert!(queued.executed);
     assert!(harness.actions_until_completion().await.is_empty());
 
-    {
-        let mut world = harness.world.write().await;
-        let now = ObservationTime::now();
-        world.bios_receiver_ready("receiver", now);
-        let source = world.sources.get_mut(SOURCE_DCS_BIOS).unwrap();
-        source.connected = true;
-        source.stale = false;
-        source.last_seen_at = Some(now.instant);
-        let names = [
-            "RWS", "TWS_AUTO", "TWS_MAN", "PSEARCH", "PDSEARCH", "PSTT", "PDSTT",
-        ]
-        .map(|name| format!("RIO_DDD_LIGHT_{name}_2"));
-        let lamps = names
-            .iter()
-            .map(|name| (name.clone(), ControlValue::Bool(name == &names[0])))
-            .collect();
-        world.observe_f14_bios(&lamps, &names, now);
-    }
-    for (axis, command) in [("AZIMUTH", 10033), ("ELEVATION", 10034)] {
-        for (preset, value) in [
-            ("NEGATIVE_20_PERCENT", -0.2),
-            ("CENTER", 0.0),
-            ("POSITIVE_20_PERCENT", 0.2),
-        ] {
-            let intent = format!("JESTER.RADAR_{axis}_{preset}");
-            let result = dispatch_jester(&mut harness, &intent, json!({})).await;
-            assert!(result.executed, "{intent}: {result:?}");
-            let actions = harness.actions_until_completion().await;
-            assert_eq!(actions.len(), 1, "{intent}");
-            assert_eq!(
-                json!(actions[0])["extsequence"],
-                json!([{"device":1,"command":command,"value":value}])
-            );
+    let modes = [
+        "RWS", "TWS_MAN", "TWS_AUTO", "PSEARCH", "PDSEARCH", "PSTT", "PDSTT",
+    ];
+    let names = modes.map(|name| format!("RIO_DDD_LIGHT_{name}_2"));
+    for mode in modes {
+        let allowed = matches!(mode, "RWS" | "TWS_MAN");
+        {
+            let mut world = harness.world.write().await;
+            let now = ObservationTime::now();
+            world.bios_receiver_ready("receiver", now);
+            let source = world.sources.get_mut(SOURCE_DCS_BIOS).unwrap();
+            source.connected = true;
+            source.stale = false;
+            source.last_seen_at = Some(now.instant);
+            let lamps = names
+                .iter()
+                .zip(modes)
+                .map(|(name, lamp)| (name.clone(), ControlValue::Bool(lamp == mode)))
+                .collect();
+            world.observe_f14_bios(&lamps, &names, now);
+            assert!(world.f14_display_status().wcs.mode.is_some(), "{mode}");
+            if !allowed {
+                let result =
+                    crate::core_tools::run_mutation(&world, &mut harness.runtime, &request)
+                        .unwrap();
+                assert_eq!(
+                    result["blocked_reason"], "RWS_OR_TWS_MAN_REQUIRED",
+                    "{mode}"
+                );
+            }
+        }
+        for (axis, command) in [("AZIMUTH", 10033), ("ELEVATION", 10034)] {
+            for (preset, value) in [
+                ("NEGATIVE_20_PERCENT", -0.2),
+                ("CENTER", 0.0),
+                ("POSITIVE_20_PERCENT", 0.2),
+            ] {
+                let intent = format!("JESTER.RADAR_{axis}_{preset}");
+                let result = dispatch_jester(&mut harness, &intent, json!({})).await;
+                assert!(result.executed, "{intent}: {result:?}");
+                let actions = harness.actions_until_completion().await;
+                if !allowed {
+                    assert!(actions.is_empty(), "{mode}: {intent}");
+                    continue;
+                }
+                assert_eq!(actions.len(), 1, "{intent}");
+                assert_eq!(
+                    json!(actions[0])["extsequence"],
+                    json!([{"device":1,"command":command,"value":value}])
+                );
+            }
         }
     }
     harness.stop().await;

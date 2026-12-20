@@ -628,9 +628,9 @@ existing behavior. Normal input metadata such as `input: "ics"` remains valid.
 
 For `JESTER.RADAR_AZIMUTH_` and `JESTER.RADAR_ELEVATION_`, choose one suffix:
 `NEGATIVE_20_PERCENT`, `CENTER` or `POSITIVE_20_PERCENT`. Supply only the
-intent to `execute_jester`. Core returns `blocked` with `RWS_REQUIRED` if it
-cannot confirm RWS at tool admission. A queued operation can still be dropped
-if the RWS indication is lost before dispatch.
+intent to `execute_jester`. Core returns `blocked` with `RWS_OR_TWS_MAN_REQUIRED`
+if it cannot confirm RWS or TWS MAN at tool admission. The worker drops a
+queued operation if neither mode is confirmed at dispatch.
 
 ```json
 {

@@ -167,11 +167,11 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 match cmd {
                     DcsCommand::DeviceAction { payload, .. } => {
                         // The WCS can change after queue admission.
-                        if super::dcs_attachment::requires_rws(payload.device, payload.command)
-                            && world_model.read().await.f14_display_status().wcs.mode
-                                != Some(kiki_core::f14_display::WcsMode::Rws)
+                        if super::dcs_attachment::is_radar_knob(payload.device, payload.command)
+                            && !super::dcs_attachment::radar_knobs_available(
+                                world_model.read().await.f14_display_status().wcs.mode)
                         {
-                            warn!("Radar knob request dropped: RWS indication unavailable");
+                            warn!("Radar knob request dropped: cannot confirm RWS or TWS MAN");
                             continue;
                         }
                         let Some(value) = payload.value.filter(|value| value.is_finite()) else {

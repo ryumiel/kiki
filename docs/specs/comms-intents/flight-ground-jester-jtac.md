@@ -37,7 +37,7 @@ to track a specific unit, bearing or track number. The simulator's `AirTarget`
 mission names are distinct from live radar track identifiers. Neither queue
 admission nor a selected TID track proves that the requested lock succeeded.
 
-In confirmed RWS, a pilot can select center or an absolute signed 20 percent
+In confirmed RWS or TWS MAN, a pilot can select center or an absolute signed 20 percent
 position on either the azimuth or elevation knob. Each preset changes one
 axis. Do not infer a preset from a clock direction, degrees, an unsigned
 percentage or a relative movement. Never switch radar modes implicitly.

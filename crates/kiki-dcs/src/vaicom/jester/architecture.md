@@ -86,12 +86,19 @@ following routing chain:
 The F-14A/B set-command reference (Heatblur F-14 manual, DCS 2.9.31.29434,
 page 1207) bounds azimuth 10033 and elevation 10034 to −1 through 1.
 The proxy forwards that number unchanged. Neither source specifies a conversion
-from clock direction or degrees to signed values. In F-14B RWS, both
+from clock direction or degrees to signed values. In F-14B RWS and TWS MAN, both
 `RIO_RADAR_AZI_CENTER` and `RIO_RADAR_ELE_CENTER` read 26213, 32767 and 39321
 for the respective absolute positions −0.2, 0 and +0.2. Repeating +0.2 on
-elevation did not accumulate. These observations establish knob position only.
-In TWS Auto the WCS can take over the scan pattern when tracks are present
-(manual page 402). The manager rechecks RWS before sending either command.
+elevation did not accumulate. In both modes, `list_indication(4)` showed
+−16.0°, 0.0° and +12.0° for those elevation presets in the tactical symbols
+immediately before `TID_RADEXT_UPPER`. The display reports scan center in
+search and antenna elevation in STT (manual page 363). The graphical azimuth
+limits had no numeric text. These samples do not establish a general conversion.
+
+In TWS AUTO the WCS can take over the scan pattern when tracks are present
+(manual page 402). During a live F-14B test, the elevation knob moved to
++0.2 while the TID stayed at +0.6°. The manager confirms RWS or TWS MAN
+again before sending either command.
 
 ## PROXY Command Range
 
@@ -106,8 +113,8 @@ The PROXY device listens for commands in the `10000-10099` range. These are defi
 | `CMD_SET_TRACK_ZONE` | 10013 | Track named mission zone LantirnZone01–100 (index / 100); 0 releases tracking. |
 | `CMD_SET_TUNE_ARC182` | 10015 | Tune ARC-182 to a channel preset (0.01-0.30 maps to 01-30). |
 | `CMD_SET_TUNE_TACAN` | 10016 | Tune channel 1–126: positive T/R, negative A/A; value magnitude `(channel*10 + Y-bit)/10000`. |
-| `PROXY_Jester_radar_azimuth` | 10033 | RWS azimuth knob preset. |
-| `PROXY_Jester_radar_elevation` | 10034 | RWS elevation knob preset. |
+| `PROXY_Jester_radar_azimuth` | 10033 | RWS or TWS MAN azimuth knob preset. |
+| `PROXY_Jester_radar_elevation` | 10034 | RWS or TWS MAN elevation knob preset. |
 
 ## Jester Menu Commands
 

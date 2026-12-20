@@ -489,7 +489,7 @@
         "id": "execute_jester",
         "readOnly": false,
         "tool": {
-          "description": "Request one explicit F-14 Jester action. ARC-182 preset: channel 1-30. Read steering via navigation status. Clarify ambiguous ranges or steerpoints. Crew check uses intercom. Lock ahead requires an explicit forward request; preserve enemy/friendly qualifiers. Never substitute for a named target or bearing. Azimuth/elevation knobs require RWS and explicit center or signed 20 percent. Never convert degrees or clock directions, or change modes implicitly.",
+          "description": "Request one explicit F-14 Jester action. ARC-182 preset: channel 1-30. Read steering via navigation status. Clarify ambiguous ranges or steerpoints. Crew check uses intercom. Lock ahead requires an explicit forward request; preserve enemy/friendly qualifiers. Never substitute for a named target or bearing. Azimuth/elevation knobs: RWS or TWS MAN only, explicit center or signed 20 percent. Never convert degrees or clock directions, or change modes implicitly.",
           "name": "execute_jester",
           "parameters": {
             "additionalProperties": false,
