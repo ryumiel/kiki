@@ -336,6 +336,136 @@
       "voice_feedback": "Tune TACAN channel, band and mode",
       "phrases": ["tune tacan", "set tacan channel"],
       "keywords": ["tune", "tacan"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_AUTO",
+      "description": "Request radar range auto",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3578,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range auto",
+      "phrases": ["radar range auto"],
+      "keywords": ["radar", "range", "auto"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_25",
+      "description": "Request radar range 25",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3579,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range 25",
+      "phrases": ["radar range 25"],
+      "keywords": ["radar", "range", "25"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_50",
+      "description": "Request radar range 50",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3580,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range 50",
+      "phrases": ["radar range 50"],
+      "keywords": ["radar", "range", "50"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_100",
+      "description": "Request radar range 100",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3581,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range 100",
+      "phrases": ["radar range 100"],
+      "keywords": ["radar", "range", "100"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_200",
+      "description": "Request radar range 200",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3582,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range 200",
+      "phrases": ["radar range 200"],
+      "keywords": ["radar", "range", "200"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_400",
+      "description": "Request radar range 400",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3583,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range 400",
+      "phrases": ["radar range 400"],
+      "keywords": ["radar", "range", "400"]
+    },
+    {
+      "id": "JESTER.RADAR_VSL_HIGH",
+      "description": "Request radar vsl high",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3574,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar vsl high",
+      "phrases": ["radar vsl high"],
+      "keywords": ["radar", "vsl", "high"]
+    },
+    {
+      "id": "JESTER.RADAR_VSL_LOW",
+      "description": "Request radar vsl low",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3575,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar vsl low",
+      "phrases": ["radar vsl low"],
+      "keywords": ["radar", "vsl", "low"]
+    },
+    {
+      "id": "JESTER.RADAR_STABILIZE_GROUND",
+      "description": "Request radar ground stabilize",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3587,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar ground stabilize",
+      "phrases": ["radar ground stabilize"],
+      "keywords": ["radar", "ground", "stabilize"]
+    },
+    {
+      "id": "JESTER.RADAR_STABILIZE_AIRCRAFT",
+      "description": "Request radar aircraft stabilize",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3588,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar aircraft stabilize",
+      "phrases": ["radar aircraft stabilize"],
+      "keywords": ["radar", "aircraft", "stabilize"]
     }
   ]
 }

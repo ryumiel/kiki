@@ -541,6 +541,16 @@ async fn jester_direct_commands_reach_vaicom_without_menu_actions() {
         ("JESTER.RADAR_RWS", 3590, 1.0),
         ("JESTER.RADAR_BREAK_LOCK", 3577, 1.0),
         ("JESTER.SILENCE", 3564, -1.0),
+        ("JESTER.RADAR_RANGE_AUTO", 3578, 1.0),
+        ("JESTER.RADAR_RANGE_25", 3579, 1.0),
+        ("JESTER.RADAR_RANGE_50", 3580, 1.0),
+        ("JESTER.RADAR_RANGE_100", 3581, 1.0),
+        ("JESTER.RADAR_RANGE_200", 3582, 1.0),
+        ("JESTER.RADAR_RANGE_400", 3583, 1.0),
+        ("JESTER.RADAR_VSL_HIGH", 3574, 1.0),
+        ("JESTER.RADAR_VSL_LOW", 3575, 1.0),
+        ("JESTER.RADAR_STABILIZE_GROUND", 3587, 1.0),
+        ("JESTER.RADAR_STABILIZE_AIRCRAFT", 3588, 1.0),
         ("JESTER.UNSILENCE", 3564, 0.0),
     ] {
         let mut harness = CommandHarness::start(fixture()).await;

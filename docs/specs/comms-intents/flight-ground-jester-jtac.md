@@ -16,6 +16,15 @@
 - Recipient class map: [../../../contracts/intents/_recipient_map.json](../../../contracts/intents/_recipient_map.json)
 
 
+## Jester direct controls
+
+For a supported F-14, `execute_jester` accepts an explicit radar range
+(Auto, 25, 50, 100, 200 or 400), VSL High or Low, and ground or aircraft
+stabilization. Each intent takes no additional arguments. Ask for clarification
+when a range request could refer to another display or lacks a setting.
+Core queues one Jester device action, without opening the wheel. A `queued`
+result confirms admission only. Range selection does not confirm target range.
+
 ## Jester PROXY behavior
 
 Jester commands use ICS and retain the existing routing, eligibility and queue

@@ -28,7 +28,11 @@ admission reports `queued` and does not establish a DCS in-mission effect.
 The original five direct catalog mappings are device 62: TWS (3589), RWS (3590), break
 lock (3577), and silence/unsilence (3564 with values -1.0/0.0). The PROXY table
 below also includes external controls beyond Kiki's runtime catalog. Silence
-continues to use device 62.
+continues to use device 62. The F-14 pilot keyboard bindings in DCS
+2.9.31.29434 also map VSL High/Low (3574–3575), radar range (3578–3583)
+and ground/aircraft stabilization (3587–3588) to single device 62 presses.
+Recheck these counter-assigned IDs against `Cockpit/command_defs.lua` and
+`Input/F-14-Pilot/keyboard/default.lua` when the simulator changes.
 
 The runtime catalog additionally maps auto-designation, pause/resume and
 LANTIRN tracking and channel tuning to device 1. Fixed actions carry catalog
