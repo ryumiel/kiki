@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,12 +116,20 @@ func TestCUDAActivitySpeechLifecycle(t *testing.T) {
 	// Each Activity utterance opens and drains its own voice on a worker.
 	// Do not play the samples or send a request to a provider.
 	for i, role := range "TTIITITITI" {
+		if i == 2 || i == 5 {
+			select {
+			case <-time.After(5 * time.Second):
+			case <-t.Context().Done():
+				t.Fatal("cancelled during idle gap")
+			}
+		}
+		start := time.Now()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		ctx = context.WithValue(ctx, instructorVoiceKey{}, role == 'I')
 		done := make(chan error, 1)
 		go func() {
 			pcm, err := synthesizeClientActivity(ctx, "Certain. Call the tower. Runway Three One Left. Fly heading zero four zero.", false)
-			if err == nil && len(pcm) == 0 {
+			if err == nil && (len(pcm)%2 != 0 || !slices.ContainsFunc(pcm, func(b byte) bool { return b != 0 })) {
 				err = errTrainingVoice
 			}
 			done <- err
@@ -130,6 +139,6 @@ func TestCUDAActivitySpeechLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("turn %d role %c: %v", i, role, err)
 		}
-		t.Logf("turn %d role %c completed", i, role)
+		t.Logf("turn %d role %c completed in %v", i, role, time.Since(start))
 	}
 }

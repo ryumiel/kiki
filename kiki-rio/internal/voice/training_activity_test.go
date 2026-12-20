@@ -481,22 +481,32 @@ func TestRioTrainingMalformedReview(t *testing.T) {
 }
 
 func TestRioTrainingRecipientFeedback(t *testing.T) {
+	const addressed = "Navy Fallon Tower, Gunfighter eleven, requesting departure."
 	for _, tc := range []struct {
 		name, call string
 		items      []any
 		want       string
 	}{
-		{"addressed", "Navy Fallon Tower, Gunfighter eleven, requesting departure.", []any{"holding_short", "runway", "readiness"}, "needs_practice holding_short runway readiness"},
+		{"addressed", addressed, []any{"holding_short", "runway", "readiness"}, "needs_practice holding_short runway readiness"},
+		{"reordered", addressed, []any{"readiness", "holding_short", "runway"}, "needs_practice readiness holding_short runway"},
+		{"partial", addressed, []any{"runway"}, "needs_practice runway"},
+		{"status only", addressed, nil, "needs_practice"},
 		{"missing", "Gunfighter eleven, holding short of Runway 31 Left, ready for departure.", []any{"recipient"}, "needs_practice recipient"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLessonFixture(t)
 			f.brief()
-			f.turn(tc.call, object{"action": "correct_error", "line": "Try again.", "assessment": object{"status": "needs_practice", "items": tc.items}}, false)
+			assessment := object{"status": "needs_practice"}
+			if tc.items != nil {
+				assessment["items"] = tc.items
+			}
+			const retry = "Repeat the complete call with your station, callsign, holding position, runway and readiness."
+			f.turn(tc.call, object{"action": "correct_error", "line": retry, "assessment": assessment}, false)
 			f.audio()
 			f.heard()
 			a, _ := f.router.job.Review(f.router.lesson)
-			if a.Assessment != tc.want || a.Answer != tc.call {
+			// Verify transport fidelity to this attempt, not agreement with an ideal item list.
+			if a.Assessment != tc.want || a.Answer != tc.call || a.Attempt != 1 || f.spoken[len(f.spoken)-1] != retry {
 				t.Fatal("assessment attribution")
 			}
 			f.turn("review", object{"line": "Feedback."}, true)
@@ -512,6 +522,17 @@ func TestRioTrainingRecipientFeedback(t *testing.T) {
 				t.Fatal("review changed supported improvements")
 			}
 			f.stage(training.InitialCall)
+			if reviewed, ok := f.router.job.Review(f.router.lesson); !ok || reviewed != a {
+				t.Fatal("review changed the attempt")
+			}
+			f.turn("Navy Fallon Tower, Gunfighter eleven, holding short runway 31 left, ready for departure.", object{"action": "clear", "line": sampleClearance}, false)
+			f.audio()
+			f.stage(training.InitialCall)
+			f.heard()
+			f.stage(training.Readback)
+			if next, ok := f.router.job.Review(f.router.lesson); !ok || next.Attempt != 2 {
+				t.Fatal("retry did not create exactly one new attempt")
+			}
 		})
 	}
 }

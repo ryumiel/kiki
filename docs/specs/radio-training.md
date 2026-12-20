@@ -437,6 +437,64 @@ requests. Model quality results are observations, not deterministic guarantees.
 
 ### Merge acceptance
 
+Review two independent results alongside required CI, repository checks
+and automated lifecycle and integration coverage.
+
+**Teaching quality.** Use the actual model with the fixed final transcripts
+from the 16, 15 and 14 recorded turns. Preserve their order, lesson resets,
+expected stages and facts. Pin the material and model settings. Use simulated
+synthesis and playback receipts without CUDA or device output. Inspect the
+public reply, original attempt and resulting stage together. A single error
+needs the right correction. For combined errors, check for useful guidance
+and a full retry under RT-03. Record missing necessary guidance, false
+accusations, incorrect clearance or completion and undeserved progress as
+defects. Distinguish an example from an accusation. Check review against
+the saved attempt without regrading. Report internal finding order, wording
+and exact set agreement as diagnostics. Differences alone do not block
+merge. Retain failures, stage drift, interruptions and unrun turns in the
+planned population. Never publish private assessment content.
+
+Verify in both products that ordinary calls, retries, help and replay do
+not read the prior attempt. Compare a call after review with the same call
+after an error. Verify one lookup and one explanation on explicit review,
+including no prior attempt. Exercise malformed proposals, cancellation,
+End and replacement during explanation. Check that later model inputs
+carry no review result.
+Count tools and model requests separately for ordinary speech and review.
+At a fixed stage and final transcript, compare the same turn with no prior
+attempt, a correct one and one needing practice. Include review, replay,
+an explicit retry and radio speech. A scripted decision verifies the input
+and state transition but cannot establish semantic accuracy.
+Record recognition, intent, tool calls,
+assessments and verified transitions per turn. Define expected facts before
+measurement. Check callsign, runway number and side, wind, takeoff permission,
+heading, frequency and timing where applicable. Count omissions, substitutions,
+unsupported additions and premature clearances separately. Distinguish
+played transcript evidence from an independent check of the audio content.
+Missing observations remain unknown. Report sample counts,
+timeouts, failures and condition differences. Compare timing only for
+equivalent correct responses, keeping other observations visible.
+
+**Windows CUDA stability.** Use a separate, bounded synthesis run with no
+model service, credentials or audio device. Exercise both voices repeatedly
+and in alternation, multiple chunks, idle gaps and per-turn open, inference
+and teardown. Include known problem inputs and identify substitutes for
+unknown interrupted lines. Record phase boundaries, per-turn results and
+the limits of reproduction. On the first access violation stop all testing,
+preserve sanitized evidence, investigate and block merge. Never retry
+automatically. If the planned run finishes without recurrence, link a
+follow-up issue covering prior crashes and remaining uncertainty. This
+does not prove resolution. An unknown cause alone then does not block merge.
+
+Independent review checks both results, the follow-up link when applicable,
+and playback, cancellation and handoff coverage in both products. Existing
+physical timings remain evidence for their measured build and conditions.
+No full physical audio rerun or fresh device timing is required for merge.
+Keep model response time, CUDA synthesis time and physical route timings
+separate. Compare only matching inputs, conditions and measurement endpoints.
+
+### Route timing evidence
+
 For standalone Rio v3 qualification, use the protected profile and a native
 Frontend connected to Rio. Drive representative exchanges with prepared PCM over the real
 CLI listener. On the client clock, measure from sending
@@ -450,40 +508,9 @@ For the Frontend v3 cutover, exercise representative exchanges through the
 desktop release handler and the actual output path. A test input may trigger
 release. Measure until the output callback first hands non-silent samples from
 that reply to the device. Record the measurements and investigate slow responses.
-Verify in both products that ordinary calls, retries, help and replay do
-not read the prior attempt. Compare a call after review with the same call
-after an error. Verify one lookup and one explanation on explicit review,
-including no prior attempt. Exercise malformed proposals, cancellation,
-End and replacement during explanation. Check that later model inputs
-carry no review result. On Windows compare the same 16, 15 and 14 recordings
-with the previous summary-bearing build and repeat the fixed-transcript
-controls. Count tools and model requests separately for review and ordinary
-speech. Include wrong stages and failures in accuracy and state which
-successful pairs match in stage, recognition and meaning for latency.
 
-For Windows comparisons, reuse the same PCM, lesson stage, material,
-model settings and output device. At a fixed stage and final transcript, compare the same turn with no prior
-attempt, a correct one and one needing practice. Include review, replay,
-an explicit retry and radio speech. A scripted decision verifies the input
-and state transition but cannot establish semantic accuracy.
-Record recognition, intent, tool calls,
-assessments and verified transitions per turn. Define expected facts before
-measurement. Check callsign, runway number and side, wind, takeoff permission,
-heading, frequency and timing where applicable. Count omissions, substitutions,
-unsupported additions and premature clearances separately. Distinguish
-played transcript evidence from an independent check of the audio content.
-Missing observations remain unknown. Report sample counts,
-timeouts, failures and condition differences. Compare timing only for
-equivalent correct responses, keeping other observations visible.
 Reserve the full RT-06 cohort for regression investigations or formal performance
 qualification. Neither port requires the cohort as a routine merge gate.
-
-The implementation may merge after code review, required CI and repository
-validation, automated lifecycle/integration coverage, live semantic evidence
-and the applicable route measurement satisfy their requirements. Physical qualification
-is not a merge or implementation-issue closure prerequisite. Automated evidence
-must retain its measurement limits; merging does not establish physical usability
-or complete Training delivery.
 
 ### Release qualification
 

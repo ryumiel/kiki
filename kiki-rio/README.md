@@ -962,6 +962,14 @@ Set `KIKI_TRAINING_CUDA_QUALIFY` to the absolute qualification directory and run
 `go test -count=1 -tags training_cuda -v ./internal/trainingcuda -run TestFallonOnCUDA`.
 Run `go test -count=1 -tags training_cuda -v ./internal/trainingcuda -run TestFallonRoleVoices`
 for both voices, including syllabic n, peak handling and missing-asset checks.
+For a synthesis-only lifecycle check, run
+`go test -count=1 -tags training_cuda -v ./internal/voice -run '^TestCUDAActivitySpeechLifecycle$'`
+with the same local directory. This exercises both voices with idle gaps
+and no model service or device output. Keep historical incident inputs
+and the diagnostic collector in the separate
+[merge assessment](../docs/specs/radio-training.md#merge-acceptance).
+Stop on a native exception without retrying.
+
 The original probe emits separate normal and slow PCM WAVs and the ORT node execution
 profile. Verify audible speech and the last words at both speeds. Check
 that all executed model nodes belong to CUDA, with zero CPU or unlabelled
