@@ -1,6 +1,7 @@
 //! Explicitly invoked live qualification through the production desktop worker.
 //! Input uses the capture callback/ring/resampler; output uses real CPAL devices.
 use super::*;
+use std::fs;
 use std::io::{self, BufRead};
 
 fn emit(value: Value) {
@@ -83,11 +84,32 @@ fn live_desktop_training_driver() {
     let pcm_root = pcm_root.canonicalize().expect("canonical PCM root");
     let path = PathBuf::from(&endpoint);
     assert!(path.is_absolute(), "absolute private endpoint");
-    let selected = Endpoint::select(
-        path,
-        std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
-    )
-    .expect("valid explicit test endpoint");
+    let configured = std::env::var("KIKI_RIO_CLIENT_ENDPOINT").unwrap_or_default();
+    let selected = if let Some(address) = configured.strip_prefix("tls+v3://") {
+        let address = Endpoint::protected_address(address).expect("protected address");
+        #[cfg(windows)]
+        if std::env::var("KIKI_TEST_ENROLL").as_deref() == Ok("1") {
+            use crate::desktop_rio_profile::{enroll_file_audio_profile, setup_file_audio_profile};
+            assert!(address.ip().is_loopback() && address.port() != 0);
+            assert!(std::env::var_os("KIKI_FILE_AUDIO_INTEGRATION").is_none());
+            if !setup_file_audio_profile(&path).expect("private test profile") {
+                emit(json!({"event":"invite"}));
+                let mut code = zeroize::Zeroizing::new(String::new());
+                io::stdin()
+                    .read_line(&mut code)
+                    .expect("private enrollment");
+                enroll_file_audio_profile(&path, address, code.trim(), "Live Training")
+                    .expect("protected Frontend enrollment");
+            }
+        }
+        Endpoint::ProtectedV3(address, path)
+    } else {
+        Endpoint::select(
+            path,
+            std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
+        )
+        .expect("valid explicit test endpoint")
+    };
     let snapshot = Arc::new(SnapshotSource::new(ClientSnapshot {
         endpoint: selected.label(),
         service_ready: false,
@@ -115,6 +137,7 @@ fn live_desktop_training_driver() {
         recovery: String::new(),
         restart_required: false,
     }));
+    let _observation = crate::client_state::Observation::new(&snapshot);
     let worker = ClientTransport::spawn(selected, Arc::clone(&snapshot));
     let deadline = Instant::now() + Duration::from_secs(15);
     while !snapshot.lock().recovery.contains("Start is available") {
@@ -132,6 +155,43 @@ fn live_desktop_training_driver() {
         let command: Value = serde_json::from_str(&line).expect("live JSON command");
         let op = command["op"].as_str().expect("command op");
         match op {
+            "training-start" | "training-end" => {
+                let (conversation, activity_revision) = {
+                    let state = snapshot.lock();
+                    (
+                        state.shared_conversation_id.clone().expect("conversation"),
+                        state
+                            .shared_activity
+                            .as_ref()
+                            .expect("activity")
+                            .activity_revision
+                            .to_string(),
+                    )
+                };
+                let activity = activity::Activity::FlightTraining;
+                let action = if op == "training-start" {
+                    activity::Operation::Start {
+                        activity,
+                        activity_revision,
+                        target: None,
+                    }
+                } else {
+                    activity::Operation::End {
+                        activity,
+                        activity_revision,
+                    }
+                };
+                let (tx, rx) = oneshot::channel();
+                worker
+                    .send(Command::Activity(
+                        snapshot.attachment_epoch(),
+                        conversation,
+                        action,
+                        tx,
+                    ))
+                    .expect("activity transport");
+                emit(json!({"event":op,"activity":wait_reply(rx).expect("activity response")}));
+            }
             "start" | "press" | "release" | "end" => {
                 action(&worker, op);
                 emit(json!({"event":op,"snapshot":snapshot.lock().clone(),"media":media(&worker)}));
@@ -206,6 +266,8 @@ fn live_desktop_training_driver() {
                             "event":"handoff", "id":id,
                             "handoff_ms":observed["live"]["first_non_silent_handoff_ms"],
                             "first_pcm_ms":observed["live"]["first_pcm_ms"],
+                            "first_audio_frame_ms": observed["live"]["first_audio_frame_ms"],
+                            "wire_first_pcm_ms": observed["live"]["wire_first_pcm_ms"],
                         }));
                         reported_handoff = true;
                     }
@@ -215,6 +277,14 @@ fn live_desktop_training_driver() {
                         action(&worker, "press");
                         emit(
                             json!({"event":"turn_interrupted","id":id,"media":observed,"release_ack_ms":release_ack_ms,"snapshot":snapshot.lock().clone()}),
+                        );
+                        break;
+                    }
+                    if observed["live"]["playback_unavailable"] == true {
+                        let state = snapshot.lock().clone();
+                        emit(
+                            json!({"event":"turn_failed","id":id,"reason":"activity_playback_unavailable",
+                            "transcript":state.transcript.iter().skip(before).collect::<Vec<_>>()}),
                         );
                         break;
                     }

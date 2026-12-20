@@ -3,6 +3,7 @@
 package voice
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -47,6 +48,27 @@ func requireSwiftQualification(t *testing.T) {
 	t.Helper()
 	if os.Getenv("KIKI_TRAINING_SWIFT_QUALIFY") != "1" {
 		t.Skip("set KIKI_TRAINING_SWIFT_QUALIFY=1 with the packaged Swift Training runtime")
+	}
+}
+
+func TestSwiftTrainingRoleVoices(t *testing.T) {
+	requireSwiftQualification(t)
+	synthesize := func(instructor bool) []byte {
+		t.Helper()
+		ctx := context.WithValue(t.Context(), instructorVoiceKey{}, instructor)
+		voice, err := openSwiftRoleVoice(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer voice.Close()
+		pcm, err := voice.Synthesize(ctx, "Gunfighter One One, runway three one left.", false)
+		if err != nil || len(pcm) == 0 {
+			t.Fatalf("role synthesis: %d bytes, %v", len(pcm), err)
+		}
+		return pcm
+	}
+	if bytes.Equal(synthesize(false), synthesize(true)) {
+		t.Fatal("Tower and Instructor returned identical audio")
 	}
 }
 

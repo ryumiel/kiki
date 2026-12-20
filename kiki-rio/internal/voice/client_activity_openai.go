@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 )
 
 func (s personalSetup) runClientActivityModel(ctx context.Context, instructions, input string, schema object, preview func(string) bool) (object, error) {
@@ -61,11 +62,20 @@ func (s personalSetup) runSessionPrivateModel(ctx context.Context, instructions,
 	return text, nil
 }
 
+// Expiry while acquiring a voice interrupts dispatch. A backend's own
+// timeout or an error after Synthesize starts is still an output failure.
+func activityVoiceSetupError(ctx context.Context, err error) error {
+	if ctx.Err() == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded) {
+		return context.Canceled
+	}
+	return err
+}
+
 func synthesizeClientActivity(ctx context.Context, text string, slow bool) ([]byte, error) {
 	if wait := trainingRoleDrainWait(); wait != nil {
 		release, err := wait(ctx)
 		if err != nil {
-			return nil, err
+			return nil, activityVoiceSetupError(ctx, err)
 		}
 		if release == nil {
 			return nil, errTrainingVoice
@@ -73,11 +83,20 @@ func synthesizeClientActivity(ctx context.Context, text string, slow bool) ([]by
 		defer release()
 		ctx = context.WithValue(ctx, reservedRoleLease{}, true)
 	}
-	voice, err := openTrainingRoleVoice(ctx)
+	return synthesizeOpenedActivity(ctx, text, slow, openTrainingRoleVoice)
+}
+
+func synthesizeOpenedActivity(ctx context.Context, text string, slow bool, open func(context.Context) (trainingRoleVoice, error)) ([]byte, error) {
+	voice, err := open(ctx)
 	if err != nil {
-		return nil, err
+		return nil, activityVoiceSetupError(ctx, err)
 	}
 	defer voice.Close()
+	// Opening the voice can outlive the dispatch admission. No synthesis
+	// has failed here: keep interruption handling for a later valid replay.
+	if ctx.Err() != nil || !activitySourcesValid(ctx) {
+		return nil, context.Canceled
+	}
 	return voice.Synthesize(ctx, text, slow)
 }
 

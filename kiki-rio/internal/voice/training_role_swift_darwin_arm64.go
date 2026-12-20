@@ -17,7 +17,7 @@ typedef struct {
 	void (*close)(void);
 } kokoro_api;
 
-static kokoro_api *load_kokoro_api(const char *path, char *why, size_t capacity) {
+static kokoro_api *load_kokoro_api(const char *path, int instructor, char *why, size_t capacity) {
 	kokoro_api *api = calloc(1, sizeof(*api));
 	if (!api) {
 		snprintf(why, capacity, "out of memory");
@@ -26,7 +26,7 @@ static kokoro_api *load_kokoro_api(const char *path, char *why, size_t capacity)
 	// Swift/Objective-C runtime metadata can outlive an individual model.
 	api->image = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
 	if (api->image) {
-		api->open = dlsym(api->image, "kiki_kokoro_open_v1");
+		api->open = dlsym(api->image, instructor ? "kiki_kokoro_open_instructor_v1" : "kiki_kokoro_open_v1");
 		api->synthesize = dlsym(api->image, "kiki_kokoro_synthesize_v1");
 		api->close = dlsym(api->image, "kiki_kokoro_close_v1");
 		if (api->open && api->synthesize && api->close) return api;
@@ -95,7 +95,7 @@ func openSwiftRoleVoice(ctx context.Context) (trainingRoleVoice, error) {
 			}
 			root = filepath.Dir(exe)
 		}
-		session, err := loadSwiftSpeech(root)
+		session, err := loadSwiftVoice(root, instructorVoice(ctx))
 		if err != nil {
 			log.Printf("Training Kokoro: %v. Install the macOS Training resources alongside Rio or set RIO_TRAINING_SWIFT_DIR to their absolute directory.", err)
 			return nil, errTrainingVoice
@@ -105,6 +105,10 @@ func openSwiftRoleVoice(ctx context.Context) (trainingRoleVoice, error) {
 }
 
 func loadSwiftSpeech(root string) (swiftSpeechSession, error) {
+	return loadSwiftVoice(root, false)
+}
+
+func loadSwiftVoice(root string, instructor bool) (swiftSpeechSession, error) {
 	if !filepath.IsAbs(root) {
 		return nil, fmt.Errorf("resource directory %q must be absolute", root)
 	}
@@ -119,7 +123,11 @@ func loadSwiftSpeech(root string) (swiftSpeechSession, error) {
 	libPath := C.CString(filepath.Join(root, "libKikiKokoro.dylib"))
 	defer C.free(unsafe.Pointer(libPath))
 	var diagnostic [1024]C.char
-	api := C.load_kokoro_api(libPath, &diagnostic[0], C.size_t(len(diagnostic)))
+	var selected C.int
+	if instructor {
+		selected = 1
+	}
+	api := C.load_kokoro_api(libPath, selected, &diagnostic[0], C.size_t(len(diagnostic)))
 	if api == nil {
 		return nil, fmt.Errorf("load libKikiKokoro.dylib: %s", C.GoString(&diagnostic[0]))
 	}
@@ -129,7 +137,7 @@ func loadSwiftSpeech(root string) (swiftSpeechSession, error) {
 	defer C.free(unsafe.Pointer(english))
 	if status := C.open_kokoro(api, model, english); status != 0 {
 		C.release_kokoro_api(api)
-		return nil, fmt.Errorf("open local Kokoro model, am_adam and English resources under %q (Swift status %d)", root, status)
+		return nil, fmt.Errorf("open local Kokoro model, selected voice and English resources under %q (Swift status %d)", root, status)
 	}
 	return &nativeSwiftSpeech{api: api}, nil
 }

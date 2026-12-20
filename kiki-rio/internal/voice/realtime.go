@@ -159,6 +159,9 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		initial := !c.followup && !c.rioResult && !c.clockResult
 		resumeEdit := c.memoryFollowup && action.memory.editTarget != ""
 		c.memoryOffered = action.memory.memoryOffers(&definition, c.memoryFollowup, action.memoryEnabled && action.memory.scope.valid(), initial, resumeEdit)
+		if c.memoryOffered {
+			definition.Instructions += "\nCall each Memory tool silently in a separate response containing only that function call. Do not speak a preamble. Wait for the result before speaking."
+		}
 		if action.saveSequence != 0 && c.memoryFollowup && action.memory.scope.valid() {
 			// Restore only an originally offered, still eligible read. Do not
 			// reopen application actions or any Memory tool on this continuation.

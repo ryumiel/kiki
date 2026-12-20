@@ -54,7 +54,7 @@ func trainingWithMemory(t *testing.T, r *memory.Registry, remote string) *traini
 	s.config.mode = "general"
 	t.Cleanup(s.workers.Wait)
 	j := new(training.Job)
-	id, _ := j.Start(training.Scope{Conversation: s.shared.ID(), Generation: 1}, training.Snapshot{Revision: "one", Clearance: "approved", Completion: "done"})
+	id, _ := j.Start(training.Scope{Conversation: s.shared.ID(), Generation: 1}, training.Snapshot{Revision: "one"})
 	response, ok := j.Input(training.Request{Lesson: id, Turn: 1, ID: 1}, "begin")
 	d := training.Decision{Action: training.Brief, Line: "briefing"}
 	if !ok || !j.Final(response, d) || !j.Played(response) {
@@ -77,7 +77,7 @@ func (f *trainingFixture) begin(t *testing.T, final string) *trainingTurn {
 		t.Fatal("memory admission")
 	}
 	turn := f.beginTrainingTurn(&f.router, final)
-	if turn == nil || f.beginTrainingTurn(&f.router, final) != nil || !strings.Contains(turn.definition.Instructions, separateTraining) {
+	if turn == nil || f.beginTrainingTurn(&f.router, final) != nil || !strings.Contains(turn.definition.Instructions, trainingIntent) {
 		t.Fatal("input admission")
 	}
 	return turn
@@ -91,7 +91,13 @@ func (f *trainingFixture) resolve(t *testing.T, turn *trainingTurn, split traini
 			t.Fatal("call registration")
 		}
 	}
-	assess := func(a training.Attempt) {
+	assess := func(answer string) {
+		r := &f.router
+		response, fresh := r.job.Input(training.Request{Lesson: r.lesson, Turn: f.generation.token, ID: f.generation.token}, answer)
+		a, ok := r.job.Review(r.lesson)
+		if !fresh || !ok || a.Response != response {
+			return
+		}
 		f.assessed = append(f.assessed, a)
 		if !f.router.job.Assess(a.Response, "accepted") {
 			t.Fatal("assessment")

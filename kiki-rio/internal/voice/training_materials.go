@@ -88,7 +88,7 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	}
 	lesson := &trainingMaterials{curriculum: curriculum, material: material}
 	lesson.guidance.Store(set)
-	lesson.snapshot = fallonSnapshot(pin.Revision(), material)
+	lesson.snapshot = training.Snapshot{Revision: pin.Revision()}
 	lesson.ctx, lesson.cancel = context.WithCancelCause(parent)
 	if old := s.lessonMaterials; old != nil {
 		// Replacing an active lesson must commit the new Start before
@@ -117,9 +117,9 @@ func (s *voiceService) closeLesson(l *trainingMaterials, reason error) {
 	l.cancel(reason)
 }
 
-// Build each request on the service loop, including retries and deferred
-// evaluations. Only ordinary facts may enter shared context.
-func (l *trainingMaterials) input(role string) (trainingInput, error) {
+// Registration targets remain separate grants. Only the lesson decision
+// receives their combined instructions, never the Memory continuation.
+func (l *trainingMaterials) input() (trainingInput, error) {
 	if err := context.Cause(l.ctx); err != nil {
 		return trainingInput{}, err
 	}
@@ -128,16 +128,9 @@ func (l *trainingMaterials) input(role string) (trainingInput, error) {
 	if err := l.guidance.Load().verifyRequired(ctx); err != nil {
 		return trainingInput{}, err
 	}
-	in := trainingInput{material: l.material}
-	switch role {
-	case "director":
-		in.curriculum = l.curriculum
-	case "instructor", "evaluator":
-		in.instructions = l.guidance.Load().compose(role, "")
-	default:
-		return trainingInput{}, errInstructionPermission
-	}
-	return in, nil
+	set := l.guidance.Load()
+	return trainingInput{material: l.material, curriculum: l.curriculum,
+		instructions: set.compose("evaluator", set.compose("instructor", ""))}, nil
 }
 
 func (s *voiceService) endFallonActivity() {

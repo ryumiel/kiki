@@ -25,13 +25,11 @@ pub struct Invocation {
     pub result: oneshot::Sender<Option<Value>>,
 }
 
+pub(super) const OWNER_FEATURE: &str = "client-activity-owner/1";
+pub(super) const OUTPUT_FEATURE: &str = "client-activity-output/1";
+pub(super) const MODEL_AUDIO_FEATURE: &str = "client-activity-model-audio/1";
+
 pub enum Operation {
-    TrainingStart {
-        expected_revision: Option<String>,
-    },
-    TrainingEnd {
-        expected_revision: Option<String>,
-    },
     Install(Module),
     Register,
     Select,
@@ -170,9 +168,7 @@ impl Owner {
             "definition_revision": module.revision,
         });
         let (op, effect) = match operation {
-            Operation::Install(_)
-            | Operation::TrainingStart { .. }
-            | Operation::TrainingEnd { .. } => return None,
+            Operation::Install(_) => return None,
             Operation::Register => {
                 fields["publication_id"] = json!(publication?);
                 fields["instructions"] = json!(module.instructions);

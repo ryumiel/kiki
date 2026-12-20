@@ -579,7 +579,8 @@ cross-session cache, and retains session/revision fencing.
   [VR preview architecture](../docs/arch/vr-system.md#9-vr-preview-and-config).
 
 Training uses the General attachment and the same native controls and measured
-playback. The native owner retains the lesson and scene until End or owner loss.
+playback. Rio retains the lesson across voice-device loss. Select voice
+on an authorized device in the same conversation to resume the lesson.
 The transcript identifies Instructor and Tower responses. See
 [Radio Training](../docs/specs/radio-training.md) for the exercise and
 qualification boundary.

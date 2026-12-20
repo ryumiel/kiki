@@ -23,7 +23,10 @@ import (
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
+	"github.com/ryumiel/kiki/kiki-rio/internal/testgit"
 )
 
 const testPairingRole = "KIKI_TEST_PAIRING_ROLE"
@@ -86,6 +89,50 @@ func TestPairingSubprocess(t *testing.T) {
 		os.Exit(28)
 	}
 	os.Exit(0)
+}
+
+func pairingLesson(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	src := &memory.Source{SourceRef: &sources.SourceRef{ID: "fallon", Root: root, Kind: "git", Activity: "training", Branch: "main", AllowInstructions: true}}
+	for _, path := range []string{"common.md", "instructor.md", "lessons/intro/guidance.md", "assessment/rubric.md", "curriculum.md", "lessons/intro/material.md"} {
+		from := filepath.Join("../../training/fallon", path)
+		if path == "lessons/intro/material.md" {
+			from = "../../../docs/specs/radio-training-fallon-departure.md"
+		}
+		data, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testgit.Run(t, root, "init", "-q", "-b", "main")
+	testgit.Run(t, root, "add", ".")
+	testgit.Run(t, root, "commit", "-qm", "lesson")
+	for role, paths := range map[string][]string{"instructor": {"common.md", "instructor.md", "lessons/intro/guidance.md"}, "evaluator": {"common.md", "assessment/rubric.md"}} {
+		for _, path := range paths {
+			id, err := memory.FixtureInstructionTarget(src, sources.InstructionRef{Source: "fallon", Role: role, Path: path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			src.InstructionTargets = append(src.InstructionTargets, id)
+		}
+	}
+	config, err := json.Marshal(map[string]any{"sources": []*memory.Source{src}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(t.TempDir(), "sources.json")
+	if err := os.WriteFile(name, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return name
 }
 
 func TestProtectedPairingThroughCLI(t *testing.T) {
@@ -547,7 +594,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	}
 	stop(afterRevoke)
 	if authFixture := os.Getenv("KIKI_TEST_RIO_TRAINING_AUTH"); authFixture != "" {
-		t.Run("ProtectedNativeTrainingOwner", func(t *testing.T) {
+		t.Run("ProtectedRioTraining", func(t *testing.T) {
 			frontend := os.Getenv("KIKI_TEST_CLIENT_ACTIVITY_FRONTEND")
 			product := os.Getenv("KIKI_TEST_RIO_PRODUCT")
 			if frontend == "" || product == "" || !filepath.IsAbs(authFixture) {
@@ -558,6 +605,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 				t.Fatal("Training qualification requires the inert credential fixture")
 			}
 			t.Setenv("RIO_CODEX_AUTH_PATH", authFixture)
+			t.Setenv("KIKI_RIO_MEMORY_SOURCES", pairingLesson(t))
 			process = command("rio", "-provider", "openai", "-pairing-profile", hostA, "-listen", original.Address)
 			var diagnostics bytes.Buffer
 			process.Stderr = &diagnostics
@@ -573,33 +621,23 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 				"optional_features": []string{"activity-selection/2", "device-capabilities/2",
 					"client-activity/1", "client-activity-owner/1", "client-activity-observer/1"}})
 			if initial := readFrame(read, "activity_state"); initial["selection"] != nil {
-				t.Fatal("Training started before owner admission")
+				t.Fatal("Training started before selection")
 			}
 			invitation, err := lifecycle.PairCode(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			ownerProfile := filepath.Join(t.TempDir(), "A")
-			first := runNativeClientActivityJourney(t, frontend, invitation, ownerProfile)
-			assertRetired := func() {
-				t.Helper()
-				selected := readFrame(read, "activity_state")
-				for selected["selection"] == nil {
-					selected = readFrame(read, "activity_state")
-				}
-				for selected["selection"] != nil {
-					selected = readFrame(read, "activity_state")
-				}
-				if selected["unavailable_client_activity"] != "flight_training" {
-					t.Fatalf("owner loss did not report unavailability: %v", selected)
-				}
+			profileDir := filepath.Join(t.TempDir(), "A")
+			revision := runNativeClientActivityJourney(t, frontend, invitation, profileDir)
+			selected := readFrame(read, "activity_state")
+			if selected["activity_revision"] != revision || selected["selection"].(map[string]any)["activity"] != "flight_training" {
+				t.Fatal("starter departure lost the drill", selected)
 			}
-			assertRetired()
-			fresh := runNativeClientActivityJourney(t, frontend, lifecycle.Invitation{Address: ready.Address}, ownerProfile)
-			if fresh == first {
-				t.Fatal("reconnected native Training owner reused the retired drill")
+			ended := runNativeClientActivityJourney(t, frontend, lifecycle.Invitation{Address: ready.Address}, profileDir)
+			cleared := readFrame(read, "activity_state")
+			if ended == revision || cleared["activity_revision"] != ended || cleared["selection"] != nil || cleared["unavailable_client_activity"] != nil {
+				t.Fatal("shared End did not clear Training", cleared)
 			}
-			assertRetired()
 			if err := observer.Close(); err != nil {
 				t.Fatal(err)
 			}

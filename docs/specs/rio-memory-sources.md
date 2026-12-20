@@ -169,11 +169,11 @@ pending deliveries and scope state. Leave unrelated scopes available.
 | End or switch Activities | Discard the outgoing scope's Instructions. The incoming request uses only its own validated set. |
 
 For General, check that a designated response guide changes only the
-intended role's model input. For Training, give the evaluator a private
-rubric with a unique test phrase and no other readable registration.
-Check that the evaluator receives the pinned rubric. Keep its text and
-private criteria out of instructor requests, public answers and restored
-conversation history. Repeat during
+intended role's model input. For Training, give the single Training model
+a pinned private rubric with a unique test phrase and no other readable
+registration. Check that the authorized decision receives the rubric.
+Keep its text and private criteria out of Memory continuation requests,
+public answers and restored conversation history. Repeat during
 sync and after revocation. Late grading results and playback acknowledgments
 cannot advance an ended lesson.
 
@@ -259,12 +259,16 @@ A future Supporting Task could summarize eligible conversation history
 under the same expiry rules. Such a summary would be working context.
 Only the [Supporting Tasks](#supporting-tasks) below maintain Memory autonomously.
 
-Bind Activity-only results and derived answers to the active selection.
-On change, stop pending output, reject late results and prevent reuse of
-expired provider items. Preserve unrelated ordinary history. A new listener
-cannot recover earlier Activity excerpts from queued delivery or replay.
-Withhold results after registration withdrawal. Speech already delivered
-cannot be recalled.
+Bind Activity-only results and derived answers to the active selection
+until publication. Check source access and verified citations before
+submitting results to a model or accepting a correction or deletion.
+On a selection change or source withdrawal, cancel pending output and
+reject late results and expired provider items. Check queued audio at
+delivery. Speech already delivered cannot be recalled.
+
+Once Rio appends an answer to the [shared conversation](shared-rio-conversation.md#conversation-voice-and-activities),
+the user's paired devices retain the same text in order. Display access
+grants no new lookup, edit, model input or audio permission.
 
 ## Primary recall
 
@@ -627,7 +631,7 @@ Start without Primary.
 | Advance G after search, during inference or during playback. | Follow-up reads and delivery stay on G. Later turns keep G until sync. After successful sync, exclude stale model context. Replacing the registration immediately retires the old handle. |
 | Change the pinned object identity, request beyond the hit, or follow a link outside the root. | Identity, range and containment failures each yield no text. |
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |
-| Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |
+| Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | A and B see published answers and ordinary exchanges in order. No withdrawn lookup, expired model input, unpublished result, pending audio or provider reuse. Recovery plays no audio. |
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
 | Register a second Primary or reuse an ID. Then register a nested independent Secondary repository with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
 | Register a linked worktree or a directory inside it, then reload an existing entry. | Reject the new registration and report the existing one as inactive. Keep its files, the main checkout and an independent clone intact. |
@@ -635,7 +639,7 @@ Start without Primary.
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
 | Search two documents with the same phrase, then correct the cited passage while an unrelated document is unreadable. | Only the selected passage changes. Without enough context, ask before editing. |
 | Correct, forget and search offline in one running conversation. | Both local commits succeed. The final search omits the forgotten passage. The remote remains unchanged. |
-| Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
+| Correct or forget offline, restart and retry stale work. | Exclude old text from new model input and withhold unpublished results even after failed sync. Keep published text until conversation restart or eviction. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |
 
 ### Git policy acceptance cases
@@ -676,7 +680,7 @@ nor cross-Activity lookup expands document authorship or maintenance.
 | --- | --- |
 | [#1251](https://github.com/ryumiel/kiki/issues/1251) | Both roles register a whole checkout and a local branch. TestMemoryPinnedTurn, TestMaintenanceExternalEdit and TestExplicitMemoryFirstCreation cover revision lifetime, explicit sync and the first local save. |
 | [#1278](https://github.com/ryumiel/kiki/issues/1278) | `TestSharedMemoryRequests` exercises General and shared DCS. `TestSharedPrimaryScopes` uses a simulated Training selection. |
-| [#1279](https://github.com/ryumiel/kiki/issues/1279) | `TestTrainingMemory` checks lesson attempts and Feedback. `TestTrainingMemoryName` verifies lookup, correction and forgetting of a General preference in the same job. Driven lessons remain on the client until [integration](https://github.com/ryumiel/kiki/issues/1288). |
+| [#1279](https://github.com/ryumiel/kiki/issues/1279) | `TestTrainingMemory` checks lesson attempts and Feedback. `TestTrainingMemoryName` verifies lookup, correction and forgetting of a General preference in the same job. [Product integration](https://github.com/ryumiel/kiki/issues/1288) uses `TestTrainingProductMemory` to exercise both Rio attachment paths. |
 | [#1263](https://github.com/ryumiel/kiki/issues/1263) | [Explicit sync tests](../../kiki-rio/internal/voice/memory_sync_test.go) cover targeting, directions, worktree changes and failure isolation. TestRecordAndSyncPrimary checks the [combined request](https://github.com/ryumiel/kiki/issues/1278). |
 | [#1264](https://github.com/ryumiel/kiki/issues/1264) | [Open](../../kiki-rio/internal/memory/sources.go) recovers local pins before [parallel checks](../../kiki-rio/internal/memory/startup.go) start in the background. TestMemoryStartupDeadline, TestMemoryStartupConcurrentSync, TestMemoryStartupManagedReconnect and TestTrainingMaterials cover timing, late results, reconnects and the lesson pin. The [local report](../ipc/rio-local-lifecycle.md#memory-startup-results) feeds desktop settings. |
 

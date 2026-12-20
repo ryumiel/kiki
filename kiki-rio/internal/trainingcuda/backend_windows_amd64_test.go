@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,60 @@ func TestCloseCancelsAndWaitsForActiveSynthesis(t *testing.T) {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Close did not finish")
+	}
+}
+
+func TestFallonRoleVoices(t *testing.T) {
+	dir := os.Getenv("KIKI_TRAINING_CUDA_QUALIFY")
+	if dir == "" {
+		t.Skip("requires local CUDA qualification assets")
+	}
+	cfg := Config{RuntimeDir: filepath.Join(dir, "runtime"), EnglishDir: filepath.Join(dir, "english"), AssetDir: filepath.Join(dir, "assets")}
+	phrase := "Runway Three One Left. Fly heading zero four zero."
+	var tower []int16
+	for _, name := range []string{"am_adam", "af_heart"} {
+		cfg.Instructor = name == "af_heart"
+		voice, err := Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pcm, err := voice.Synthesize(t.Context(), phrase, false)
+		for _, short := range []string{"Certain.", "It wasn’t clear.", "Call the tower."} {
+			samples, synthErr := voice.Synthesize(t.Context(), short, false)
+			if synthErr != nil || len(samples) == 0 {
+				t.Errorf("%s %q: %d samples, %v", name, short, len(samples), synthErr)
+			}
+		}
+		voice.Close()
+		if err != nil || len(pcm) == 0 || slices.Equal(pcm, tower) {
+			t.Fatalf("%s invalid or duplicate voice output: %v", name, err)
+		}
+		if !cfg.Instructor {
+			tower = pcm
+		}
+		if err := saveWAV(filepath.Join(dir, "fallon-"+name+".wav"), pcm); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s samples=%d", name, len(pcm))
+		// Only the opposite matrix is installed. No fallback is allowed.
+		missing := t.TempDir()
+		other := "af_heart.bin"
+		if cfg.Instructor {
+			other = "am_adam.bin"
+		}
+		for _, file := range []string{"tokenizer.json", other} {
+			data, err := os.ReadFile(filepath.Join(cfg.AssetDir, file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(missing, file), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var b Backend
+		if err := b.loadAssets(missing, cfg.Instructor); err == nil {
+			t.Fatal("substituted missing voice", name)
+		}
 	}
 }
 
@@ -180,4 +235,58 @@ func saveWAV(path string, pcm []int16) error {
 		wav = binary.LittleEndian.AppendUint16(wav, uint16(sample))
 	}
 	return os.WriteFile(path, wav, 0600)
+}
+
+func TestCUDAInferenceRetirement(t *testing.T) {
+	dir := os.Getenv("KIKI_TRAINING_CUDA_QUALIFY")
+	if dir == "" {
+		t.Skip("requires local Training CUDA resources")
+	}
+	cfg := Config{RuntimeDir: filepath.Join(dir, "runtime"), EnglishDir: filepath.Join(dir, "english"), AssetDir: filepath.Join(dir, "assets")}
+	for _, mode := range []string{"cancel", "close", "recover"} {
+		cfg.Instructor = mode == "close"
+		b, err := Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		done := make(chan struct{})
+		started := false
+		if mode != "recover" {
+			infer := b.pipeline.infer
+			b.pipeline.infer = func(c context.Context, ids []int64, style []float32, length int) ([]float32, []int64, error) {
+				// Request retirement during the first dispatch. Backend.Close
+				// must wait until the active synthesis has relinquished the GPU.
+				if !started {
+					started = true
+					time.AfterFunc(time.Millisecond, func() {
+						if mode == "close" {
+							b.Close()
+						} else {
+							cancel()
+						}
+						close(done)
+					})
+				}
+				return infer(c, ids, style, length)
+			}
+		}
+		pcm, err := b.Synthesize(ctx, "Runway Three One Left.", false)
+		cancel()
+		b.Close()
+		if mode == "recover" {
+			if err != nil || len(pcm) == 0 {
+				t.Fatalf("recovery: %v", err)
+			}
+		} else {
+			if !started {
+				t.Fatalf("no inference: %v", err)
+			}
+			<-done
+			if !errors.Is(err, context.Canceled) || len(pcm) != 0 {
+				t.Fatalf("%s: %d samples, %v", mode, len(pcm), err)
+			}
+		}
+		t.Logf("%s completed", mode)
+	}
 }

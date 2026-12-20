@@ -17,7 +17,7 @@ const (
 )
 
 // Snapshot stands for the already validated, pinned lesson inputs.
-type Snapshot struct{ Revision, Clearance, Completion string }
+type Snapshot struct{ Revision string }
 
 // Scope is issued by the live job. A new conversation or Activity selection
 // gets a fresh generation, even when selecting the same lesson.
@@ -70,7 +70,7 @@ func (j *Job) Start(scope Scope, material Snapshot) (LessonID, bool) {
 	if id, ok := j.starts[scope]; ok {
 		return id, false
 	}
-	if j.active != nil || material.Revision == "" || material.Clearance == "" || material.Completion == "" {
+	if j.active != nil || material.Revision == "" {
 		return LessonID{}, false
 	}
 	if j.starts == nil {
@@ -171,7 +171,7 @@ type Decision struct {
 const maxDecisionRunes = 1600
 
 func (l *lesson) allows(d Decision) bool {
-	if strings.TrimSpace(d.Line) == "" || !utf8.ValidString(d.Line) || utf8.RuneCountInString(d.Line) > maxDecisionRunes {
+	if strings.TrimSpace(d.Line) == "" || strings.ContainsRune(d.Line, 0) || !utf8.ValidString(d.Line) || utf8.RuneCountInString(d.Line) > maxDecisionRunes {
 		return false
 	}
 	switch d.Action {
@@ -180,11 +180,18 @@ func (l *lesson) allows(d Decision) bool {
 	case Clarify:
 		return l.stage == InitialCall || l.stage == Readback
 	case Clear:
-		return l.stage == InitialCall && d.Line == l.material.Clearance
+		return l.stage == InitialCall
 	case Finish:
-		return l.stage == Readback && d.Line == l.material.Completion
+		return l.stage == Readback
 	}
 	return false
+}
+
+// Pending reports whether the current lesson still needs full playback of
+// an accepted instruction. Only Input and Repeat bind it to a new request.
+func (j *Job) Pending(id LessonID) bool {
+	l := j.active
+	return l != nil && l.id == id && l.pending.Action != 0
 }
 
 // Repeat returns the instruction that was interrupted. Replaying it never
@@ -205,10 +212,9 @@ func (j *Job) Final(r Response, d Decision) bool {
 		(l.pending.Action != 0 && l.pending != d) {
 		return false
 	}
-	l.final = d
-	if d.Action != Clarify {
-		l.pending, l.original = d, r.Attempt
-	}
+	// Transfer an interrupted decision to this response. Only an
+	// interruption can put it back. Failed synthesis has no playback.
+	l.final, l.pending, l.original = d, Decision{}, 0
 	return true
 }
 
@@ -217,6 +223,9 @@ func (j *Job) Interrupt(r Response) bool {
 	l := j.active
 	if l == nil || r.Lesson != l.id || r != l.current {
 		return false
+	}
+	if l.final.Action != 0 && l.final.Action != Clarify {
+		l.pending, l.original = l.final, r.Attempt
 	}
 	l.current, l.final = Response{}, Decision{}
 	return true

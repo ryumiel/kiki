@@ -1237,8 +1237,8 @@ func TestMaintenanceClarificationSurvivesAdmission(t *testing.T) {
 		t.Fatal("scope missing before withdrawal")
 	}
 	s.memory.Retire()
-	if g.memoryContext.valid() || strings.Contains(fmt.Sprint(event.wire("conversation_history")), "Paris") {
-		t.Fatal("unscoped clarification")
+	if g.memoryContext.valid() || !strings.Contains(fmt.Sprint(event.wire("conversation_history")), "Paris") {
+		t.Fatal("withdrawal must retire access and preserve published text")
 	}
 }
 

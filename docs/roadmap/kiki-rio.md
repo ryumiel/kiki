@@ -19,7 +19,7 @@ one adapter cannot establish continuity when a pilot switches devices.
 Desktop builds package the [Go service](../../kiki-rio/README.md). Frontend
 and Integration use the [v3 protocol](../ipc/rio-voice-v3.md). Rio runs the
 OpenAI and Grok adapters. Integration publishes verified Core capabilities,
-and the native Training owner runs the Fallon drill. The deterministic CLI
+and the Rio Training Activity runs the Fallon drill. The deterministic CLI
 default provides a keyless software check.
 
 ## Pilot-Visible Outcomes

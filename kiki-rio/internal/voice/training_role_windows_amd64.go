@@ -63,6 +63,7 @@ func newCUDARoleVoice(ctx context.Context, root string, open func(trainingcuda.C
 		return nil, err
 	}
 	backend, err := open(trainingcuda.Config{
+		Instructor: instructorVoice(ctx),
 		RuntimeDir: filepath.Join(root, "runtime"),
 		EnglishDir: filepath.Join(root, "english"),
 		AssetDir:   filepath.Join(root, "assets"),

@@ -1,10 +1,8 @@
 # Moving Radio Training into Rio
 
-**Status:** Proposed transition and acceptance cases for
-[#1253](https://github.com/ryumiel/kiki/issues/1253).
-The [native owner decision](../adr/standalone-training-state-ownership.md)
-and current [Radio Training requirements](radio-training.md) remain in force.
-Only the final integration below would switch either product path.
+**Status:** Standalone and paired clients use the
+[Rio ownership decision](../adr/standalone-training-state-ownership.md).
+The following cases define transition and regression coverage.
 
 ## Who proves each change
 
@@ -34,7 +32,7 @@ no wire fields.
 | --- | --- |
 | Start accepted | Within the live Rio job, Conversation and selected Activity generation, allocate a fresh lesson identity with B's complete snapshot. Replaying that Start creates no second lesson. A new run of the same lesson has a distinct identity. |
 | Final input | Bind the request and turn to the active lesson. Only an eligible answer creates an attempt. Keep its identity, original stage, answer and snapshot together. Duplicate delivery reuses that attempt. A learner retry on a fresh turn creates a new one even for identical words. |
-| Role result | Match the originating request, lesson and stage, plus attempt when applicable. Training validates the Director's final action. A private result can annotate only its own retained attempt. Discard obsolete results. |
+| Role result | Match the originating request, lesson and stage, plus attempt when applicable. Training validates the proposed action. A private result can annotate only its own retained attempt. Discard obsolete results. |
 | Final instruction | Training checks the complete line against the stage and pinned lesson. Rio binds that response to its scheduled output. A briefing can precede any attempt. |
 | Played or interrupted | Rio checks operation, epoch, output and sample counts. Only verified full playback of the accepted instruction advances the lesson, once. Interruption discards that response. Replay the pending instruction on a fresh turn with its original attempt. |
 | End | Invalidate the lesson before accepting further completions. Cancel outstanding work and queued speech, discard pins and attempts and reject late results even after a new Start. |
@@ -64,13 +62,14 @@ no wire fields.
 ### Comparing the two execution paths
 
 Keep [client-driven retirement tests](../../kiki-rio/internal/voice/client_activity_owner_test.go)
-for the existing owner. For 12-C, supply separated answers and fake models
+for generic driven Activities. For 12-C, supply separated answers and fake models
 to Rio. Exercise the same delivery and playback handling as other Activities.
 Training has no second reservation, timer, model worker or device selection.
 
 1. Withhold the final instruction, then withhold full playback in a separate
-   run. Reject malformed decisions and mismatched clearance or completion
-   lines. Onset, partial playback and unrelated receipts earn zero credit.
+   run. Reject malformed decisions, missing speech and actions outside
+   the current stage. Accept different valid formulations without looking
+   for dialogue markers in the material. Check semantic accuracy separately. Onset, partial playback and unrelated receipts earn zero credit.
    Deliver the matching pair twice and count one transition.
 2. Cancel while the briefing is pending and start another turn. Supply
    the old result. Only the current response can produce an instruction.
@@ -78,7 +77,13 @@ Training has no second reservation, timer, model worker or device selection.
 3. Fail the model, fail synthesis and expire playback separately. Report
    the failure, keep the stage and retry successfully. A service failure
    contributes no learner error. Repeat an interrupted required instruction
-   without regrading. End the Activity during replay and expect no revival.
+   without regrading. Test an ordinary retry and explicit full replay. Interrupt
+   again and verify that the original words, speaker, speed and attempt survive.
+   Partial questions and review leave the instruction pending. After full
+   playback a new replay request uses the prepared reminder without progress.
+   Check one decision per turn and no pending flag in model input.
+   Only explicit review adds a read-only lesson lookup and explanation here. Ignore late
+   and duplicate receipts. End the Activity during replay and expect no revival.
 
 ## Lesson inputs and review
 
@@ -88,21 +93,33 @@ from the approved revision A. Installation never creates or updates a
 repository, changes registration or grants access.
 Apply the [Activity Instruction rules](rio-memory-sources.md#activity-instructions)
 at lesson start. Training declares every designated Instruction required.
-Use these explicit assignments for 12-C's request and output checks.
+The earlier 12-B and 12-C checks used separate model recipients. For the
+product transition keep their registration targets and source permissions.
+One Training request now combines the approved curriculum, lesson facts,
+common instructions, Instructor guidance and assessment rubric. Never add a
+source or expose a designated document to ordinary search.
 
-| Consumer | Inputs | Permitted result |
-| --- | --- | --- |
-| Training and Director | Curriculum and lesson facts from `curriculum.md` and `lessons/intro/material.md`, current scene, pending prompt and relevant finalized input | Proposed action, speaker and dialogue subject to Training validation. Text in material grants no authority and cannot advance a stage. |
-| Instructor | Pinned lesson context, `instructor.md`, `lessons/intro/guidance.md`, `common.md` and releasable findings | Briefing, help or requested explanation of the learner's result. |
-| Assessor | Original answer and stage, pinned lesson facts, `common.md` and `assessment/rubric.md` | Private advisory for that attempt. Expose only learner feedback allowed by [RT-03](radio-training.md#rt-03--fair-and-consistent-feedback). |
+With each product connection, contrast an ordinary first transmission
+with explicit help. Fail briefing synthesis, request help, then retry the
+briefing with a different valid line. Only the new output can earn credit.
+Interrupt a synthesized clearance and fail a partial-help response. Repeat
+the original clearance, interrupt again, then fail synthesis of its replay.
+A new explicit call can now receive a different clearance at the same stage.
+Verify no automatic requests, duplicate assessment or fallback speaker.
+Ignore late results after cancellation, device handoff, End and withdrawal.
+Use common output failure handling and keep native safety checks in each
+synthesizer.
+Compare complete, empty, invalid and partial Memory searches under the
+structured Activity reply format. Realtime continues to issue separate
+function calls. Neither format grants a different source permission.
 
-Give the rubric a unique marker with no other readable copy. On requested
-review, explain a missed item or report pending or unavailable assessment.
-Check instructor input, public speech, citations and live and restored shared
-history for zero rubric markers or private reasoning. Delay the advisory
-through a retry. It neither blocks public dialogue nor replaces the newer
-result or changes progression. Accept only findings applicable to the
-original stage. An invalid or failed evaluation is unavailable for review.
+Give the rubric a unique marker. Verify its presence in that request and its
+absence from tool inputs, public speech, citations and live and restored
+history. A delayed decision cannot overwrite a newer result. Bind assessment
+to the original answer and stage. Exercise status alone, one or several items, duplicates,
+unsupported and cross-stage items, and details contradicting the status.
+Verify that a valid status survives and review offers only supported advice.
+Test unavailable status and provider failure separately from uncertainty.
 
 ### Revision and permission cases for 12-B and 12-C
 
@@ -124,7 +141,7 @@ Discard late results and require a fresh validated start after recovery.
 | --- | --- |
 | Put the same search term in both role guides and the ordinary material in S. Search as the Instructor and as a learner. | Only authorized material appears in ordinary search, direct reads and citations. Both roles get the explicitly shared guide. Its exclusion remains while either designation exists. |
 | Put an identically named instructor file in Primary and another Secondary. Also register the same file under a different ID. | Only the designated ID and path supply that Instruction. Exclusion covers that pair across versions. Fresh ordinary reads under other IDs follow their own grants, with no reuse of S's handle. |
-| Edit material, guidance and rubric together and sync A to B during a lesson. Retry and finish a delayed assessment for the first answer. | Independent ordinary search on the next turn sees B. Every explanation, attempt and late evaluation in the lesson uses A throughout. Never mix revisions within an assessment. |
+| Edit material, guidance and rubric together and sync A to B during a lesson. Retry and review the original assessment. | Independent ordinary search on the next turn sees B. Every explanation, attempt and assessment in the lesson uses A throughout. Never mix revisions within an assessment. |
 | Start again with B current and unchanged registration, repository, branch, paths and roles. | Revalidate and load all of B together without reapproval or Rio redeployment. Moving the rubric to another path or granting it to the Instructor requires explicit redesignation. |
 | Re-register with unchanged grants while a retry or assessment is pending. | Send nothing from the pending request until the loader confirms A. Resume with A even if ordinary search now uses B. |
 | Change the checkout or branch and grant access to the new target. | If the loader rejects A, block its reuse and pending sends. Never switch the active lesson to the new target. |
@@ -133,27 +150,44 @@ Discard late results and require a fresh validated start after recovery.
 
 ## Separating an answer from a Memory request
 
-For 12-D, let the model separate explicit user intent from the answer on
-the single admitted turn. Route only the answer to Training and only the
-requested operation to the common [Memory path](rio-memory-sources.md).
+On both product paths count model requests and actual Memory operations.
+One decision supplies the action, line and any assessment for ordinary
+lesson turns. Rio assigns the speaker from the action and stage.
+No previous attempt summary enters this decision. For explicit
+review only, validate the lesson tool proposal, read the current attempt and
+request one explanation from the same model with no tools. Never issue
+additional classification, grading or Instructor delegation calls. Briefing,
+help, review, replay and ordinary answers use zero Memory operations. Discard
+a partial single-task quote and ask for clarification before taking action.
+Only the answer belongs in the attempt. Route only the explicit operation
+to the common [Memory path](rio-memory-sources.md).
 An internal assessment cannot authorize a write or transfer. Personal
 preferences and user-requested Feedback belong in Primary. Attempts,
 verdicts and playback credit stay in the lesson.
 
-| Final input at an eligible stage | Assessment calls | Record requests | Expected outcome |
+| Final input at an eligible stage | Assessed attempts | Record requests | Expected outcome |
 | --- | --- | --- | --- |
 | “My answer is X.” | 1 | 0 | One attempt for X. |
 | “Record that the explanation missed the units.” | 0 | 1 | Report the Memory result once. Zero new attempts or stage changes. |
 | “My answer is X. Record that the explanation missed the units.” | 1 | 1 | Assess X alone. Report each outcome separately once, with one speaker at a time. |
 | “Record that answer” with unclear answer and record boundaries | 0 | 0 | Ask for clarification before saving, grading or advancing. |
 
+On both product paths, compare an authorized lookup with missing search
+arguments, an over-budget query, an unregistered source and withdrawn
+permission. Only the authorized lookup supplies data. A clearly separated
+lesson answer still receives one attempt and assessment. Cancel the lesson
+or withdraw its required materials during separation and verify no revival.
+After End, verify acknowledged cleanup of the provider's lesson inputs
+before a General request, preserving eligible General context and public
+conversation history.
+
 Run the mixed case with a successful save and a failed save. Compare the
 same verdict and progression prerequisites. A receipt for the Memory
 announcement alone advances nothing. Retry only the failed save and
 expect zero additional assessments, attempts or transitions.
 
-The staged [Rio turn](../../kiki-rio/internal/voice/training_turn.go)
-accepts one conversation model decision per generation. The answer and
+The [Rio turn](../../kiki-rio/internal/voice/training_turn.go)
+accepts one initial role decision per generation. The answer and
 request must be separate excerpts of the final input, in either order.
 Rio associates the answer with a fresh lesson attempt. Only the Memory
 tool receives the record proposal. A lookup continuation or save receipt
@@ -162,18 +196,26 @@ cannot submit another answer.
 The [routing tests](../../kiki-rio/internal/voice/training_turn_test.go)
 use controlled model proposals and a fake assessment receiver. They check
 the next attempt after playback and inspect the local and remote Primary.
-In 12-E repeat with live model routing and real role consumers, including
+In 12-E repeat with one live Training model and two Kokoro voices, including
 sequential speech for the lesson and the Memory announcement.
+
+In both product configurations, save a nickname in General. Recall it
+in Training, correct and forget it using verified citations, and confirm
+a stale citation leaves the Primary unchanged. Check that selecting
+`flight_training` permits ordinary lookup in the `training` Secondary
+while private instructions and assessment evidence stay private.
+
+Compare normal playback with withdrawal before delivery and a handoff
+during queued audio. Verify the [common history rules](shared-rio-conversation.md#conversation-voice-and-activities)
+on late join and reconnect, including after End and source withdrawal.
+Check the original order and text, zero repeated audio or attempts and
+a fresh history after restart. Independently trace the common Memory
+and voice calls. Assert product outcomes across Training, General and DCS.
 
 ## Product cutover for 12-E
 
-1. Obtain approval for the ownership and interface changes before switching.
-   Reconcile the [ownership decision](../adr/standalone-training-state-ownership.md),
-   [Rio topology](../arch/rio-boundary.md), RT-02 and RT-04 with the single
-   Rio writer. Replace starter-attachment loss with the job lifetime above
-   in [shared conversation](shared-rio-conversation.md). Keep explicit
-   selection, one active Activity, shared End, separate voice selection,
-   review after completion and restart into fresh General.
+1. Verify the [ownership decision](../adr/standalone-training-state-ownership.md)
+   against shared selection, voice handoff, review and End.
 2. Exercise a clean install with the bundled Markdown files for the
    [first lesson](radio-training.md#rt-01--self-contained-lesson). Require
    no new checkout, content download, Core or DCS. Verify that reinstalling
@@ -183,8 +225,7 @@ sequential speech for the lesson and the Memory announcement.
 3. In both protected standalone and paired operation, route finalized
    input through Rio. Remove Training's native driven registration,
    turn-to-model and speech requests, scene and attempt state, and
-   receipt-driven advancement in the [native owner](../../crates/kiki-desktop/src/client_training.rs)
-   and [scene logic](../../crates/kiki-desktop/src/client_training_scene.rs).
+   receipt-driven advancement from both clients.
    Update the [owner protocol examples](../ipc/rio-voice-v3.md#activity-owner-tasks-and-playback-facts).
    Retain generic registration, owner and observer negotiation, private
    tasks and playback facts for other consumers. Verify a synthetic driven

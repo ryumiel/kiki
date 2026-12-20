@@ -50,10 +50,11 @@ func exchangeTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, req
 		return "", errPrivateTextTask
 	}
 	conn.SetReadLimit(maxLine)
-	if conn.Write(ctx, websocket.MessageText, raw) != nil {
+	if !activitySourcesValid(ctx) || conn.Write(ctx, websocket.MessageText, raw) != nil {
 		return "", errPrivateTextTask
 	}
-	response, completedItem, previewItem := "", "", ""
+	response := ""
+	var items isolatedItems
 	var arguments strings.Builder
 	for ctx.Err() == nil {
 		kind, frame, e := conn.Read(ctx)
@@ -61,6 +62,10 @@ func exchangeTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, req
 			return "", errPrivateTextTask
 		}
 		var header struct {
+			Item json.RawMessage `json:"item"`
+			Part struct {
+				Type string `json:"type"`
+			} `json:"part"`
 			Type       string             `json:"type"`
 			ResponseID string             `json:"response_id"`
 			ItemID     string             `json:"item_id"`
@@ -86,45 +91,45 @@ func exchangeTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, req
 			if response == "" {
 				return "", errPrivateTextTask
 			}
-			if previewItem != "" {
-				if completedItem != "" && completedItem != previewItem {
-					return "", errPrivateTextTask
-				}
-				completedItem = previewItem
-			}
-			result, err := privateTextTaskTerminal(frame, request, response, completedItem, tool, argumentLimit)
+			result, err := items.terminal(frame, request, response, tool, argumentLimit)
 			if err == nil && !strings.HasPrefix(result, arguments.String()) {
 				return "", errPrivateTextTask
 			}
 			return result, err
-		case "conversation.item.done":
-			id := realtimeToolItemID(frame, tool)
-			if response == "" || id == "" || (completedItem != "" && completedItem != id) {
+		case "conversation.item.done", "response.output_item.added", "response.output_item.done":
+			if response == "" || (header.Type != "conversation.item.done" || header.ResponseID != "") && header.ResponseID != response {
 				return "", errPrivateTextTask
 			}
-			completedItem = id
-		case "response.output_item.added", "response.output_item.done", "response.function_call_arguments.delta", "response.function_call_arguments.done":
+			if !items.observe(header.Type, header.Item, tool, preview != nil) {
+				return "", errPrivateTextTask
+			}
+		case "response.content_part.added", "response.content_part.done", "response.output_text.delta", "response.output_text.done":
+			if response == "" || header.ResponseID != response || !items.messageAdded || items.messageClosed || header.ItemID != items.message {
+				return "", errPrivateTextTask
+			}
+			if header.Type == "response.content_part.added" || header.Type == "response.content_part.done" {
+				if header.Part.Type != "text" && header.Part.Type != "output_text" {
+					return "", errPrivateTextTask
+				}
+			}
+		case "response.function_call_arguments.delta", "response.function_call_arguments.done":
 			if response == "" || header.ResponseID != response {
+				return "", errPrivateTextTask
+			}
+			// With no preview the terminal owns the arguments. A sparse stream
+			// need not include argument fragments or the item-added notification.
+			if header.ItemID != "" && !items.bindFunction(header.ItemID) {
 				return "", errPrivateTextTask
 			}
 			if preview == nil {
 				continue
 			}
-			switch header.Type {
-			case "response.output_item.added":
-				id := realtimeToolItemID(frame, tool)
-				if id == "" || previewItem != "" {
+			if header.Type == "response.function_call_arguments.delta" {
+				if !items.functionAdded || header.ItemID == "" || items.functionClosed {
 					return "", errPrivateTextTask
 				}
-				previewItem = id
-			case "response.output_item.done":
-				if id := realtimeToolItemID(frame, tool); id == "" || (previewItem != "" && id != previewItem) {
-					return "", errPrivateTextTask
-				}
-			case "response.function_call_arguments.delta":
 				delta, valid := header.Delta.decodedText()
-				if !valid || previewItem == "" || previewItem != header.ItemID ||
-					(completedItem != "" && completedItem != header.ItemID) || len(delta) > maxActivityResultBytes-arguments.Len() {
+				if !valid || len(delta) > argumentLimit-arguments.Len() || len(delta) > maxActivityResultBytes-arguments.Len() {
 					return "", errPrivateTextTask
 				}
 				arguments.WriteString(delta)
@@ -137,6 +142,102 @@ func exchangeTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, req
 		}
 	}
 	return "", errPrivateTextTask
+}
+
+// An isolated response can interleave one assistant aside with the required
+// function. Bind their identities separately. Only function arguments may
+// reach the preview or the caller.
+type isolatedItems struct {
+	message, function             string
+	functionAdded, functionClosed bool
+	messageAdded, messageClosed   bool
+}
+
+type isolatedItem struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Role      string          `json:"role"`
+	Status    string          `json:"status"`
+	Arguments json.RawMessage `json:"arguments"`
+	Content   []struct {
+		Type string          `json:"type"`
+		Text json.RawMessage `json:"text"`
+	} `json:"content"`
+}
+
+func (s *isolatedItems) bindFunction(id string) bool {
+	if !validRealtimeID(id) || id == s.message || s.function != "" && s.function != id {
+		return false
+	}
+	s.function = id
+	return true
+}
+
+func (s *isolatedItems) observe(kind string, raw json.RawMessage, tool string, preview bool) bool {
+	// A conversation notification must identify its item even without preview.
+	sparse := !preview && kind != "conversation.item.done"
+	if sparse && len(raw) == 0 {
+		return true
+	}
+	var item isolatedItem
+	if !uniqueIsolatedItem(raw) || json.Unmarshal(raw, &item) != nil {
+		return false
+	}
+	added := kind == "response.output_item.added"
+	if item.Status != "" && item.Status != "completed" && !(added && item.Status == "in_progress") {
+		return false
+	}
+	if item.Type == "function_call" && sparse {
+		if item.Name != "" && item.Name != tool {
+			return false
+		}
+		if item.ID == "" {
+			return true
+		}
+		item.Name = tool
+	}
+	if !s.bind(item, tool, false) {
+		return false
+	}
+	seen, closed := &s.functionAdded, &s.functionClosed
+	if item.Type == "message" {
+		seen, closed = &s.messageAdded, &s.messageClosed
+	}
+	if added {
+		if *seen || *closed {
+			return false
+		}
+		*seen = true
+	} else {
+		*closed = true
+	}
+	return true
+}
+
+func (s *isolatedItems) bind(item isolatedItem, tool string, terminal bool) bool {
+	switch item.Type {
+	case "function_call":
+		return item.Name == tool && s.bindFunction(item.ID)
+	case "message":
+		if !validRealtimeID(item.ID) || item.Role != "assistant" || item.ID == s.function || s.message != "" && s.message != item.ID {
+			return false
+		}
+		// A completed aside may have no parts. JSON [] decodes to a
+		// non-nil slice, unlike a missing field or null.
+		if terminal && (item.Content == nil || item.Status != "completed") {
+			return false
+		}
+		for _, p := range item.Content {
+			if p.Type != "output_text" && p.Type != "text" || !validScalarJSONString(p.Text) {
+				return false
+			}
+		}
+		s.message = item.ID
+	default:
+		return false
+	}
+	return true
 }
 
 // Check escapes before encoding/json can replace malformed code units.
@@ -159,19 +260,49 @@ func uniquePrivateTextTerminalFields(raw []byte) bool {
 		return false
 	}
 	var output []json.RawMessage
-	if json.Unmarshal(response["output"], &output) != nil || len(output) != 1 {
+	if json.Unmarshal(response["output"], &output) != nil || len(output) < 1 || len(output) > 2 {
 		return false
 	}
-	if _, ok := uniqueEndFields(output[0], "type", "id", "name", "arguments"); !ok {
-		return false
+	for _, raw := range output {
+		if !uniqueIsolatedItem(raw) {
+			return false
+		}
+		// Look up the exact wire spelling before decoding into a Go struct,
+		// whose field matching also accepts case variants.
+		var item map[string]json.RawMessage
+		if json.Unmarshal(raw, &item) != nil {
+			return false
+		}
+		for key := range item {
+			if strings.EqualFold(key, "arguments") && key != "arguments" || strings.EqualFold(key, "content") && key != "content" {
+				return false
+			}
+		}
 	}
-	var item map[string]json.RawMessage
-	return json.Unmarshal(output[0], &item) == nil && validScalarJSONString(item["arguments"])
+	return true
 }
 
-func privateTextTaskTerminal(raw []byte, request, response, completedItem, tool string, argumentLimit int) (string, error) {
-	if len(raw) > maxLine || !utf8.Valid(raw) || !validRealtimeID(request) || !validRealtimeID(response) ||
-		!uniquePrivateTextTerminalFields(raw) {
+func uniqueIsolatedItem(raw []byte) bool {
+	fields, ok := uniqueEndFields(raw, "type", "id", "status", "role", "name", "arguments", "content")
+	if !ok {
+		return false
+	}
+	if content, exists := fields["content"]; exists {
+		var parts []json.RawMessage
+		if json.Unmarshal(content, &parts) != nil {
+			return false
+		}
+		for _, part := range parts {
+			if _, ok := uniqueEndFields(part, "type", "text"); !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s isolatedItems) terminal(raw []byte, request, response, tool string, argumentLimit int) (string, error) {
+	if len(raw) > maxLine || !utf8.Valid(raw) || !validRealtimeID(request) || !validRealtimeID(response) || !uniquePrivateTextTerminalFields(raw) {
 		return "", errPrivateTextTask
 	}
 	var event struct {
@@ -180,19 +311,33 @@ func privateTextTaskTerminal(raw []byte, request, response, completedItem, tool 
 			ID       string            `json:"id"`
 			Status   string            `json:"status"`
 			Metadata map[string]string `json:"metadata"`
-			Output   []struct {
-				Type      string          `json:"type"`
-				ID        string          `json:"id"`
-				Name      string          `json:"name"`
-				Arguments json.RawMessage `json:"arguments"`
-			} `json:"output"`
+			Output   []isolatedItem    `json:"output"`
 		} `json:"response"`
 	}
-	if json.Unmarshal(raw, &event) != nil || event.Type != "response.done" || event.Response.ID != response || event.Response.Status != "completed" || event.Response.Metadata["request"] != request || len(event.Response.Output) != 1 {
+	if json.Unmarshal(raw, &event) != nil || event.Type != "response.done" || event.Response.ID != response || event.Response.Status != "completed" || event.Response.Metadata["request"] != request {
 		return "", errPrivateTextTask
 	}
-	call := event.Response.Output[0]
-	if call.Type != "function_call" || !validRealtimeID(call.ID) || call.Name != tool || (completedItem != "" && call.ID != completedItem) {
+	var call *isolatedItem
+	for i := range event.Response.Output {
+		item := &event.Response.Output[i]
+		if !s.bind(*item, tool, true) {
+			return "", errPrivateTextTask
+		}
+		if item.Type == "function_call" {
+			if call != nil {
+				return "", errPrivateTextTask
+			}
+			call = item
+		}
+	}
+	if call == nil || !validScalarJSONString(call.Arguments) {
+		return "", errPrivateTextTask
+	}
+	// Legacy function-only terminals may omit the item status.
+	if s.message != "" && len(event.Response.Output) != 2 {
+		return "", errPrivateTextTask
+	}
+	if call.Status != "completed" && (call.Status != "" || s.message != "") {
 		return "", errPrivateTextTask
 	}
 	var arguments string
@@ -200,21 +345,6 @@ func privateTextTaskTerminal(raw []byte, request, response, completedItem, tool 
 		return "", errPrivateTextTask
 	}
 	return arguments, nil
-}
-
-// Item notifications bind identity only. The response terminal owns the result.
-func realtimeToolItemID(raw []byte, name string) string {
-	var event struct {
-		Item struct {
-			ID   string `json:"id"`
-			Type string `json:"type"`
-			Name string `json:"name"`
-		} `json:"item"`
-	}
-	if json.Unmarshal(raw, &event) != nil || event.Item.Type != "function_call" || event.Item.Name != name || !validRealtimeID(event.Item.ID) {
-		return ""
-	}
-	return event.Item.ID
 }
 
 func benignRealtimeEvent(kind string, raw []byte) bool {

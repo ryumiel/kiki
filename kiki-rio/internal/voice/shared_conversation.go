@@ -61,16 +61,16 @@ func (s *voiceService) subscribeShared(peer *voiceAttachment) error {
 	return peer.enqueue(deliveryItem{recovery: recovery})
 }
 
-func expiredMemoryTranscript(payload object) object {
-	p := maps.Clone(payload)
-	p["text"] = "[Memory unavailable]"
-	return p
-}
 func (s *voiceService) publishSharedRecord(payload object) { s.publishMemoryRecord(payload, nil) }
 func (s *voiceService) publishMemoryRecord(payload object, m *memoryScope) {
 	s.recordExchange(payload, m, 0)
 }
 func (s *voiceService) recordExchange(payload object, m *memoryScope, turn uint64) {
+	// Check the source before publication. A later withdrawal cannot
+	// change what this conversation has already displayed.
+	if !m.valid() {
+		return
+	}
 	if event, ok := s.shared.append(payload, m, turn); ok {
 		s.deliverSharedEvent(event)
 	}
@@ -83,10 +83,7 @@ func (s *voiceService) deliverSharedEvent(event sharedEvent) {
 			message := event.forPeer(peer.activityModelAudio()).wire("conversation_event")
 			var err error
 			if event.memory != nil {
-				if event.memory.activity != "" && !event.memory.audience[peer] {
-					message["event"] = expiredMemoryTranscript(event.payload)
-				}
-				err = peer.enqueue(deliveryItem{message: message, sharedMemory: event.memory})
+				err = peer.enqueue(deliveryItem{message: message})
 			} else {
 				err = peer.send(message)
 			}

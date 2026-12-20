@@ -14,8 +14,8 @@ These are fixed training facts, not verified current airport instructions.
 In the Kiki repository, `docs/specs/radio-training.md` owns application
 behavior, accepted speech variations, evidence handling, lifecycle, and
 acceptance tests.
-This card owns the lesson content. Scripts are Kiki-authored teaching examples;
-word-for-word memorization is unnecessary when all required content is present.
+This card owns the lesson content. Sample transmissions illustrate the
+intended meaning. Generate natural speech from the facts and conditions below.
 
 ## Fixed facts and readback checklist
 
@@ -47,9 +47,10 @@ Call Navy Fallon Tower and report that you are ready for departure.”
 
 In the initial call, include the recipient, your callsign, your holding-short
 position and runway, and readiness for departure. Say “ready for departure”
-or “ready for takeoff.” In this drill, “request departure” alone needs
-clarification because it does not explicitly state readiness; it is not graded
-as an incorrect intent. Repeat the complete initial call with the readiness
+or “ready for takeoff.” When all other required facts are present, “request departure”
+without explicit readiness needs clarification. If the call also omits
+the holding position or runway, correct those omissions and ask the
+learner to include readiness in the full retry. Repeat the complete initial call with the readiness
 wording when asked. Listen to the whole clearance
 before reading it back. In Kiki, use PTT for each transmission; Start alone
 does not turn on the microphone.
@@ -59,15 +60,17 @@ does not turn on the microphone.
 **Pilot initial call:** “Navy Fallon Tower, Gunfighter One One, holding short
 of Runway Three One Left, ready for departure.”
 
-**Tower clearance:** “Gunfighter One One, Navy Fallon Tower. Wind three zero
-zero at eight knots. Runway Three One Left, cleared for takeoff. After
-departure, fly heading zero four zero. Contact Departure on three six zero
-point two after departure.”
+After a complete initial call, address Gunfighter One One as Navy Fallon
+Tower. Give wind 300 degrees at 8 knots. Clear the pilot for takeoff on
+Runway 31 Left. Instruct the pilot to fly heading 040 after departure
+and contact Departure on 360.2 after departure. Keep all of these facts
+together in one clearance. Do not add other instructions.
 
 **Pilot readback:** “Gunfighter One One, Runway Three One Left, cleared for
 takeoff, heading zero four zero, Departure three six zero point two.”
 
-**Coach:** “Readback correct. Drill complete.”
+Once the readback contains all five correct items, confirm that it was
+correct and that the drill is complete. Do not issue a second clearance.
 
 The initial call asks for permission; it is not a takeoff clearance. The
 readback demonstrates that you heard the issued clearance and all its required
@@ -105,8 +108,10 @@ If you notice a mistake within your own transmission, explicitly correct it:
 “heading zero five zero, correction, heading zero four zero.” Two conflicting
 headings without a correction need clarification.
 
-Ask for help to hear the brief, clearance, or expected line again. Help is
-not an evaluated attempt. Before an attempt, review says “No attempt evaluated yet.” Ask for review
+Ask to hear the whole instruction again to replay an unfinished brief or
+clearance. Listen to the end before continuing. If nothing is unfinished,
+you receive a general reminder. Ask for help to hear just one value or an
+explanation without advancing. Neither request counts as a new attempt. Before an attempt, review says “No attempt evaluated yet.” Ask for review
 after an attempt to hear its matched,
 missing, or incorrect items; unclear attempts are identified as not evaluated.
 Completion leaves room for review or End. To repeat the same lesson, End and

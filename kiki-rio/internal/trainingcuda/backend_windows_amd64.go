@@ -84,9 +84,10 @@ var nativeActive atomic.Bool
 
 // Config identifies explicitly provisioned, trusted local directories.
 type Config struct {
+	Instructor bool   // Select the pinned af_heart voice instead of Tower.
 	RuntimeDir string // ORT, CUDA and cuDNN DLLs
 	EnglishDir string // eSpeak NG DLL and espeak-ng-data
-	AssetDir   string // b96 model, tokenizer.json and am_adam.bin
+	AssetDir   string // b96 model, tokenizer.json and the selected voice matrix
 	DeviceID   int
 }
 
@@ -126,7 +127,7 @@ func open(cfg Config, profile string) (_ *Backend, err error) {
 	if err := verifyModel(model); err != nil {
 		return nil, fmt.Errorf("Training model: %w", err)
 	}
-	if err := b.loadAssets(cfg.AssetDir); err != nil {
+	if err := b.loadAssets(cfg.AssetDir, cfg.Instructor); err != nil {
 		return nil, fmt.Errorf("Training voice assets: %w", err)
 	}
 	if err := b.loadRuntime(cfg.RuntimeDir); err != nil {
@@ -178,7 +179,7 @@ func checkedBytes(dir, name, checksum string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func (b *Backend) loadAssets(dir string) error {
+func (b *Backend) loadAssets(dir string, instructor bool) error {
 	data, err := checkedBytes(dir, "tokenizer.json", vocabHash, 1<<20)
 	if err != nil {
 		return err
@@ -188,13 +189,17 @@ func (b *Backend) loadAssets(dir string) error {
 		return err
 	}
 	voice := make([]float32, voiceRows*styleWidth)
-	data, err = checkedBytes(dir, "am_adam.bin", voiceHash, int64(len(voice)*4))
+	name, hash := "am_adam.bin", voiceHash
+	if instructor {
+		name, hash = "af_heart.bin", "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b"
+	}
+	data, err = checkedBytes(dir, name, hash, int64(len(voice)*4))
 	if err != nil {
 		return err
 	}
 	n, err := binary.Decode(data, binary.LittleEndian, voice)
 	if err != nil || n != len(data) {
-		return errors.New("invalid am_adam matrix")
+		return fmt.Errorf("invalid %s matrix", name)
 	}
 	b.pipeline.voice = voice
 	return nil

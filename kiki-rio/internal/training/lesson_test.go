@@ -6,10 +6,10 @@ import (
 )
 
 var (
-	material  = Snapshot{"revision A", "approved line", "final line"}
+	material  = Snapshot{Revision: "revision A"}
 	brief     = Decision{Action: Brief, Line: "lesson briefing"}
-	clearance = Decision{Action: Clear, Line: material.Clearance}
-	finish    = Decision{Action: Finish, Line: material.Completion}
+	clearance = Decision{Action: Clear, Line: "Cleared for departure."}
+	finish    = Decision{Action: Finish, Line: "Correct readback. Training complete."}
 )
 
 func start(t *testing.T) (*Job, LessonID) {
@@ -58,8 +58,8 @@ func TestLessonRetryAndReview(t *testing.T) {
 	}
 	hear(t, j, p, brief, InitialCall)
 	first := input(t, j, id, 2)
-	if j.Final(first, finish) || j.Final(first, Decision{Action: Clear, Line: "approved"}) {
-		t.Fatal("skipped stage or approved partial line")
+	if j.Final(first, finish) || j.Final(first, Decision{Action: Clear, Line: "  "}) {
+		t.Fatal("skipped stage or accepted blank speech")
 	}
 	hear(t, j, first, Decision{Action: Clarify, Line: "Please repeat."}, InitialCall)
 	retry := input(t, j, id, 3)
@@ -71,8 +71,8 @@ func TestLessonRetryAndReview(t *testing.T) {
 	}
 	hear(t, j, retry, clearance, Readback)
 	last := input(t, j, id, 4)
-	if j.Final(last, Decision{Action: Finish, Line: "final"}) {
-		t.Fatal("partial completion")
+	if j.Final(last, Decision{Action: Finish, Line: ""}) {
+		t.Fatal("empty completion")
 	}
 	hear(t, j, last, finish, Complete)
 	if _, ok := j.Input(Request{id, 5, 15}, "again"); ok || !j.Assess(last, "feedback") {
@@ -86,8 +86,9 @@ func TestLessonRetryAndReview(t *testing.T) {
 func TestRepeatAfterInterruption(t *testing.T) {
 	j, id := start(t)
 	for i, d := range []Decision{brief, clearance, finish} {
+		d.Slow = true
 		r := input(t, j, id, uint64(i*2+1))
-		if !j.Final(r, d) || !j.Interrupt(r) || j.Played(r) {
+		if j.Pending(id) || !j.Final(r, d) || !j.Interrupt(r) || j.Played(r) || !j.Pending(id) || j.Pending(LessonID{}) {
 			t.Fatal("stale credit")
 		}
 		retry := input(t, j, id, r.Turn+1)
@@ -95,6 +96,9 @@ func TestRepeatAfterInterruption(t *testing.T) {
 			t.Fatal("repeat lost original attempt")
 		}
 		hear(t, j, retry, d, Stage(i+1))
+		if j.Pending(id) {
+			t.Fatal("completed instruction still pending")
+		}
 	}
 }
 
@@ -118,8 +122,24 @@ func TestRetireOffline(t *testing.T) {
 			t.Fatal("replayed start")
 		}
 		next, ok := j.Start(Scope{"two", 1}, material)
-		if ok != (end != "close") || next == id || j.Played(r) || j.Assess(r, "late") {
+		if ok != (end != "close") || next == id || j.Pending(id) || j.Pending(next) || j.Played(r) || j.Assess(r, "late") {
 			t.Fatal("restored old lesson")
+		}
+	}
+}
+
+func TestMalformedInstructionRetry(t *testing.T) {
+	for _, bad := range []string{"Runway\x00 Left", "\x00"} {
+		j, id := start(t)
+		for i, d := range []Decision{brief, clearance, finish} {
+			r := input(t, j, id, uint64(2*i+1))
+			malformed := d
+			malformed.Line = bad
+			if j.Final(r, malformed) || j.Pending(id) || !j.Interrupt(r) {
+				t.Errorf("invalid instruction retained at stage %v, bytes %d", r.Stage, len(bad))
+				break
+			}
+			hear(t, j, input(t, j, id, r.Turn+1), d, Stage(i+1))
 		}
 	}
 }

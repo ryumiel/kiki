@@ -16,8 +16,6 @@ pub(crate) enum Endpoint {
     Managed(PathBuf),
     #[cfg(any(windows, target_os = "macos"))]
     OwnedGeneral,
-    #[cfg(any(windows, target_os = "macos"))]
-    TrainingObserver(std::net::SocketAddr, PathBuf),
     Tcp(std::net::SocketAddr),
     TcpV3(std::net::SocketAddr),
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
@@ -86,7 +84,7 @@ impl Endpoint {
         match self {
             Self::TcpV3(_) => true,
             #[cfg(any(windows, target_os = "macos"))]
-            Self::Managed(_) | Self::OwnedGeneral | Self::TrainingObserver(..) => true,
+            Self::Managed(_) | Self::OwnedGeneral => true,
             #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             Self::ProtectedV3(..) => true,
             _ => false,
@@ -104,17 +102,6 @@ impl Endpoint {
         }
     }
 
-    pub(crate) fn observes_training(&self) -> bool {
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            matches!(self, Self::TrainingObserver(..))
-        }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            false
-        }
-    }
-
     pub(crate) fn label(&self) -> String {
         match self {
             #[cfg(unix)]
@@ -123,8 +110,6 @@ impl Endpoint {
             Self::Managed(_) => MANAGED_LABEL.into(),
             #[cfg(any(windows, target_os = "macos"))]
             Self::OwnedGeneral => OWNED_GENERAL_LABEL.into(),
-            #[cfg(any(windows, target_os = "macos"))]
-            Self::TrainingObserver(address, _) => format!("tls+v3://{address}"),
             Self::Tcp(address) => format!("tcp://{address}"),
             Self::TcpV3(address) => format!("tcp+v3://{address}"),
             #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
@@ -143,12 +128,6 @@ impl Endpoint {
             #[cfg(any(windows, target_os = "macos"))]
             Self::ProtectedV3(address, folder) => {
                 return crate::desktop_rio_profile::connect_frontend(folder, *address)
-                    .map(|stream| ClientStream::Protected(Box::new(stream)))
-                    .map_err(|error| error.to_string());
-            }
-            #[cfg(any(windows, target_os = "macos"))]
-            Self::TrainingObserver(address, folder) => {
-                return crate::desktop_rio_profile::connect_training_observer(folder, *address)
                     .map(|stream| ClientStream::Protected(Box::new(stream)))
                     .map_err(|error| error.to_string());
             }

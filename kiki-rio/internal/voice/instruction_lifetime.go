@@ -246,6 +246,10 @@ func (s *voiceService) installMemoryRegistry(next *memory.Registry) {
 	}
 	if s.memoryScope != nil && s.memoryScope.guidance != nil {
 		s.expireMemoryActivity()
+	} else if op := s.operation; op != nil && len(op.memoryItems) > 0 {
+		// Retire provider input without cancelling an independent lesson
+		// when a registry reload replaces the optional lookup scope.
+		op.retireMemoryItems()
 	}
 	s.refreshInstructions()
 	s.memoryScope = nil

@@ -244,7 +244,7 @@ func (s *voiceService) retireBaseDefinition(author *baseAuthor) {
 }
 
 func (s *voiceService) baseTurnApplies(p *voiceAttachment) bool {
-	return p.shared && s.config.mode == "general" && s.activities.client == nil && !s.activities.selection.HasCore() && s.activities.unavailableClient == ""
+	return p.shared && s.config.mode == "general" && s.activities.client == nil && s.activities.selection.ID == "" && s.activities.unavailableClient == ""
 }
 
 func (s *voiceService) baseDefinitionRequired(p *voiceAttachment) bool {

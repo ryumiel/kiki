@@ -102,7 +102,7 @@
 - Where are fixed navigation source qualification and true geometry defined? → [navigation protocol](docs/ipc/core-rio.md#fixed-references-and-relative-geometry) and [Core navigation](crates/kiki-core/src/navigation.rs).
 - Where is the aircraft definition module? → [crates/kiki-core/src/aircraft/](crates/kiki-core/src/aircraft/)
 - Where are Kiki's shared interaction rules defined? → [native General definition](crates/kiki-desktop/src/client_base_definition.rs) and [Rio provider ownership](docs/arch/rio-boundary.md#conversation-and-media-providers).
-- Where does a paired client own Training state? → [Native Training owner](crates/kiki-desktop/src/client_training.rs) and [Rio topology](docs/arch/rio-boundary.md).
+- Where does Training state live? → [Rio lesson](kiki-rio/internal/training/lesson.go) and [Rio topology](docs/arch/rio-boundary.md).
 - Where is the per-aircraft PTT binding store? → [crates/kiki-runtime/src/ptt/aircraft_store.rs](crates/kiki-runtime/src/ptt/aircraft_store.rs)
 - Where are per-aircraft PTT bindings stored at runtime? → `{AppPaths.root}/aircraft/{id}/ptt-bindings.json`
 - Where is the speech pipeline documented? → [crates/kiki-speech/README.md](crates/kiki-speech/README.md)
@@ -129,7 +129,7 @@
 - Where are General preferences stored? → [Rio configuration](docs/arch/rio-boundary.md#general-configuration) and [retired preference storage](docs/tools/kiki-cli-memory.md)
 - Where is captured radio traffic specified? → [radio behavior](docs/specs/interaction-model.md#relevant-captured-traffic)
 - Where is intended Kiki desktop client-mode voice behavior documented? → [docs/specs/native-client-voice-session.md](docs/specs/native-client-voice-session.md)
-- Where is the local Fallon Training runtime? → [Training setup](kiki-rio/README.md#fallon-training), [macOS voice installation](kiki-rio/README.md#install-and-qualify-macos-training-synthesis), [native activity owner](crates/kiki-desktop/src/client_training.rs), and [Rio provider setup](kiki-rio/internal/voice/openai_setup.go)
+- Where is the local Fallon Training runtime? → [Training setup](kiki-rio/README.md#fallon-training), [macOS voice installation](kiki-rio/README.md#install-and-qualify-macos-training-synthesis), [Training exchange](kiki-rio/internal/voice/training_exchange.go), and [Rio provider setup](kiki-rio/internal/voice/openai_setup.go)
 - Where is DCS-free general voice chat specified? → [docs/specs/general-voice-chat.md](docs/specs/general-voice-chat.md)
 
 ## Codegen
