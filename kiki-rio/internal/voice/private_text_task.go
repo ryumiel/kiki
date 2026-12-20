@@ -223,7 +223,9 @@ func (s *isolatedItems) bind(item isolatedItem, tool string, terminal bool) bool
 		if !validRealtimeID(item.ID) || item.Role != "assistant" || item.ID == s.function || s.message != "" && s.message != item.ID {
 			return false
 		}
-		if terminal && (len(item.Content) == 0 || item.Status != "completed") {
+		// A completed aside may have no parts. JSON [] decodes to a
+		// non-nil slice, unlike a missing field or null.
+		if terminal && (item.Content == nil || item.Status != "completed") {
 			return false
 		}
 		for _, p := range item.Content {
@@ -272,7 +274,7 @@ func uniquePrivateTextTerminalFields(raw []byte) bool {
 			return false
 		}
 		for key := range item {
-			if strings.EqualFold(key, "arguments") && key != "arguments" {
+			if strings.EqualFold(key, "arguments") && key != "arguments" || strings.EqualFold(key, "content") && key != "content" {
 				return false
 			}
 		}

@@ -337,7 +337,9 @@ Private Tasks and Activity decisions share the
 [isolated response reader](../../kiki-rio/internal/voice/private_text_task.go).
 Accept one completed response for the current request with exactly one
 designated function. It can also contain one completed assistant text
-message with a different item ID. Track the two items independently when
+message with a different item ID. Its final `content` array may be empty.
+Reject an omitted or null array and validate every part present.
+Track the two items independently when
 their events interleave. Discard the message, including its text deltas.
 Only function argument deltas can reach an enabled preview. The terminal
 function arguments must agree with the preview and pass the caller’s

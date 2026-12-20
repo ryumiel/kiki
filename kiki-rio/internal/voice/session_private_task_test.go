@@ -494,18 +494,19 @@ func TestSessionPrivateTaskOpenAIResultThroughProductionAdapter(t *testing.T) {
 		text      string
 	}{
 		{"full_result", string(fullArguments), "completed", result},
+		{"empty_assistant", `{"text":"Only the function."}`, "completed", "Only the function."},
 		{"assistant_and_function", `{"text":"Only the function."}`, "completed", "Only the function."},
 		{"bad_nested_escape", `{"text":"\uD800"}`, "failed", ""},
 		{"bad_outer_escape", json.RawMessage(`"{\"text\":\"\uDC00\"}"`), "failed", ""},
 		{"valid_pair", `{"text":"\uD83C\uDF31\uFFFD"}`, "completed", "🌱�"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testSessionPrivateTaskOpenAIResult(t, tc.arguments, tc.status, tc.text, tc.name == "assistant_and_function")
+			testSessionPrivateTaskOpenAIResult(t, tc.arguments, tc.status, tc.text, tc.name)
 		})
 	}
 }
 
-func testSessionPrivateTaskOpenAIResult(t *testing.T, arguments any, status, text string, aside bool) {
+func testSessionPrivateTaskOpenAIResult(t *testing.T, arguments any, status, text string, mode string) {
 	events := newPrivateTaskEvents()
 	f := newSetupFixture(t, setupFixtureOptions{wrapListener: privateTaskFixtureListener, configure: events.install})
 	p := attachPrivateTaskFixture(t, f.ln, personalSourceSupported)
@@ -542,9 +543,12 @@ func testSessionPrivateTaskOpenAIResult(t *testing.T, arguments any, status, tex
 	}})
 	call := object{"type": "function_call", "id": "garden-result", "name": "private_task_result", "arguments": arguments}
 	output := []object{call}
-	if aside {
+	if mode == "assistant_and_function" || mode == "empty_assistant" {
 		call["status"] = "completed"
 		output = []object{{"type": "message", "role": "assistant", "status": "completed", "id": "garden-aside", "content": []object{{"type": "output_text", "text": "Discard me."}}}, call}
+		if mode == "empty_assistant" {
+			output[0]["content"] = []object{}
+		}
 	}
 	f.provider(object{"type": "response.done", "response": object{"id": "garden-response", "status": "completed", "metadata": object{"request": request}, "output": output}})
 	if reply := p.terminal(events, 1, status); (text == "" && reply["text"] != nil) || (text != "" && reply["text"] != text) {
