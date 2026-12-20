@@ -74,7 +74,17 @@ pub(crate) const SCOPED_INTENTS: &[&str] = &[
     "JESTER.RADAR_LOCK_AHEAD",
     "JESTER.RADAR_LOCK_AHEAD_ENEMY",
     "JESTER.RADAR_LOCK_AHEAD_FRIENDLY",
+    "JESTER.RADAR_AZIMUTH_NEGATIVE_20_PERCENT",
+    "JESTER.RADAR_AZIMUTH_CENTER",
+    "JESTER.RADAR_AZIMUTH_POSITIVE_20_PERCENT",
+    "JESTER.RADAR_ELEVATION_NEGATIVE_20_PERCENT",
+    "JESTER.RADAR_ELEVATION_CENTER",
+    "JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT",
 ];
+
+pub(crate) fn requires_rws(device: u32, command: u32) -> bool {
+    matches!((device, command), (1, 10033 | 10034))
+}
 
 pub(crate) fn rejection_reason(
     request: &kiki_core::contracts::ToolRequest,

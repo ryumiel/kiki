@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn test_all_commands_present() {
         let cmds = AircraftCommands::load_f14();
-        assert_eq!(cmds.commands.len(), 54);
+        assert_eq!(cmds.commands.len(), 60);
     }
 
     #[test]

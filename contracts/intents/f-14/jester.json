@@ -635,6 +635,84 @@
       "voice_feedback": "Requested: radar lock friendly ahead",
       "phrases": ["radar lock friendly ahead"],
       "keywords": ["radar", "lock", "friendly", "ahead"]
+    },
+    {
+      "id": "JESTER.RADAR_AZIMUTH_NEGATIVE_20_PERCENT",
+      "description": "Set the RWS azimuth knob to negative 20 percent",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 1,
+        "command": 10033,
+        "value": -0.2
+      },
+      "voice_feedback": "Requested: Radar azimuth knob negative 20 percent",
+      "phrases": ["radar azimuth knob negative 20 percent"],
+      "keywords": ["azimuth", "negative", "20", "percent"]
+    },
+    {
+      "id": "JESTER.RADAR_AZIMUTH_CENTER",
+      "description": "Set the RWS azimuth knob to center",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 1,
+        "command": 10033,
+        "value": 0
+      },
+      "voice_feedback": "Requested: Radar azimuth knob center",
+      "phrases": ["radar azimuth knob center"],
+      "keywords": ["azimuth", "center"]
+    },
+    {
+      "id": "JESTER.RADAR_AZIMUTH_POSITIVE_20_PERCENT",
+      "description": "Set the RWS azimuth knob to positive 20 percent",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 1,
+        "command": 10033,
+        "value": 0.2
+      },
+      "voice_feedback": "Requested: Radar azimuth knob positive 20 percent",
+      "phrases": ["radar azimuth knob positive 20 percent"],
+      "keywords": ["azimuth", "positive", "20", "percent"]
+    },
+    {
+      "id": "JESTER.RADAR_ELEVATION_NEGATIVE_20_PERCENT",
+      "description": "Set the RWS elevation knob to negative 20 percent",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 1,
+        "command": 10034,
+        "value": -0.2
+      },
+      "voice_feedback": "Requested: Radar elevation knob negative 20 percent",
+      "phrases": ["radar elevation knob negative 20 percent"],
+      "keywords": ["elevation", "negative", "20", "percent"]
+    },
+    {
+      "id": "JESTER.RADAR_ELEVATION_CENTER",
+      "description": "Set the RWS elevation knob to center",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 1,
+        "command": 10034,
+        "value": 0
+      },
+      "voice_feedback": "Requested: Radar elevation knob center",
+      "phrases": ["radar elevation knob center"],
+      "keywords": ["elevation", "center"]
+    },
+    {
+      "id": "JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT",
+      "description": "Set the RWS elevation knob to positive 20 percent",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 1,
+        "command": 10034,
+        "value": 0.2
+      },
+      "voice_feedback": "Requested: Radar elevation knob positive 20 percent",
+      "phrases": ["radar elevation knob positive 20 percent"],
+      "keywords": ["elevation", "positive", "20", "percent"]
     }
   ]
 }

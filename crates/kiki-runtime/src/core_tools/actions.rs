@@ -29,7 +29,7 @@ pub(super) fn comm_descriptor() -> Value {
 pub(super) fn catalog() -> [Value; 2] {
     [
         descriptor("execute_checklist", "CHK.", "Start, advance, or abort a named checklist on explicit request. Pausing speech does not change the checklist.", json!({"action":{"type":"string","enum":["start","advance","abort"]}}), &["intent","action"]),
-        descriptor("execute_jester", "JESTER.", "Perform one explicitly requested F-14 Jester simulator action. For an ARC-182 preset, supply channel (1-30). Use navigation status for a steering read. Ask if the requested radar range or steerpoint is unclear. Crew check is an intercom check. Lock ahead requires an explicit forward request. Preserve enemy or friendly qualifiers. Never substitute it for tracking a named target or bearing.", json!({
+        descriptor("execute_jester", "JESTER.", "Request one explicit F-14 Jester action. ARC-182 preset: channel 1-30. Read steering via navigation status. Clarify ambiguous ranges or steerpoints. Crew check uses intercom. Lock ahead requires an explicit forward request; preserve enemy/friendly qualifiers. Never substitute for a named target or bearing. Azimuth/elevation knobs require RWS and explicit center or signed 20 percent. Never convert degrees or clock directions, or change modes implicitly.", json!({
             "index":{"type":"integer","minimum":1,"maximum":100},"channel":{"type":"integer","minimum":1,"maximum":126},
             "band":{"type":"string","enum":["X","Y"]},"mode":{"type":"string","enum":["TR","AA"]}
         }), &["intent"])
@@ -64,6 +64,8 @@ fn jester_rejects_unqualified_scan_angles_and_raw_overrides() {
     for arguments in [
         json!({"intent":"JESTER.RADAR_AZIMUTH","clock":10}),
         json!({"intent":"JESTER.RADAR_ELEVATION","degrees":5}),
+        json!({"intent":"JESTER.RADAR_AZIMUTH_CENTER","clock":10}),
+        json!({"intent":"JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT","value":0.5}),
         json!({"intent":"JESTER.RADAR_RANGE_AUTO","azimuth":-60}),
         json!({"intent":"JESTER.RADAR_LOCK_AHEAD","index":1}),
         json!({"intent":"JESTER.RADAR_LOCK_AHEAD_ENEMY","bearing":90}),

@@ -166,6 +166,14 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
 
                 match cmd {
                     DcsCommand::DeviceAction { payload, .. } => {
+                        // The WCS can change after queue admission.
+                        if super::dcs_attachment::requires_rws(payload.device, payload.command)
+                            && world_model.read().await.f14_display_status().wcs.mode
+                                != Some(kiki_core::f14_display::WcsMode::Rws)
+                        {
+                            warn!("Radar knob request dropped: RWS indication unavailable");
+                            continue;
+                        }
                         let Some(value) = payload.value.filter(|value| value.is_finite()) else {
                             warn!("Device action blocked: missing or non-finite value");
                             continue;

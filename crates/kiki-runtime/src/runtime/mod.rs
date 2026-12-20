@@ -774,6 +774,18 @@ impl CoreRuntime {
                     })
                 });
                 let invalid_arguments = mapping.is_some_and(|entry| {
+                    if entry
+                        .device_id
+                        .zip(entry.command_id)
+                        .is_some_and(|(device, command)| {
+                            dcs_attachment::requires_rws(device, command)
+                        })
+                    {
+                        return payload.as_ref().is_some_and(|p| {
+                            p.as_object()
+                                .is_none_or(|fields| fields.keys().any(|k| k != "input"))
+                        });
+                    }
                     let raw_override = entry.device_id == Some(1)
                         && payload.as_ref().is_some_and(|p| {
                             [

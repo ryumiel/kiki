@@ -626,6 +626,12 @@ sequence fields with `INVALID_ARGUMENTS`, as well as invalid or absent tracking
 indexes. Menu overrides and the original device-62 direct mappings retain their
 existing behavior. Normal input metadata such as `input: "ics"` remains valid.
 
+For `JESTER.RADAR_AZIMUTH_` and `JESTER.RADAR_ELEVATION_`, choose one suffix:
+`NEGATIVE_20_PERCENT`, `CENTER` or `POSITIVE_20_PERCENT`. Supply only the
+intent to `execute_jester`. Core returns `blocked` with `RWS_REQUIRED` if it
+cannot confirm RWS at tool admission. A queued operation can still be dropped
+if the RWS indication is lost before dispatch.
+
 ```json
 {
   "version": "1",

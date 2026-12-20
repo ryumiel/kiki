@@ -418,6 +418,32 @@ pub(crate) fn run_mutation(
     let Some(tool) = actions::request(world, request) else {
         return Ok(Value::Null);
     };
+    if name == "execute_jester"
+        && kiki_core::aircraft::AircraftCommands::load_f14()
+            .lookup_by_intent_id(&tool.intent)
+            .and_then(|entry| entry.device_id.zip(entry.command_id))
+            .is_some_and(|(device, command)| {
+                crate::runtime::dcs_attachment::requires_rws(device, command)
+            })
+        && world.f14_display_status().wcs.mode != Some(kiki_core::f14_display::WcsMode::Rws)
+    {
+        use kiki_core::contracts::{ToolOutcome, ToolResponse};
+        runtime.publish_result(crate::live_feedback::ResultFact::Action {
+            intent: &tool.intent,
+            outcome: ToolOutcome::Blocked,
+            reason: Some("RWS_REQUIRED"),
+            trace: tool.trace_id.as_deref(),
+        });
+        return Ok(serde_json::to_value(ToolResponse {
+            outcome: Some(ToolOutcome::Blocked),
+            version: tool.version,
+            executed: false,
+            blocked_reason: Some("RWS_REQUIRED".into()),
+            suggestions: None,
+            trace_id: tool.trace_id,
+            timestamp: None,
+        })?);
+    }
     let response = runtime.process_tool_request(&world.validation_context(), tool);
     let mut result = serde_json::to_value(response)?;
     if request["capability_id"] == "execute_checklist" && result["executed"] == true {
