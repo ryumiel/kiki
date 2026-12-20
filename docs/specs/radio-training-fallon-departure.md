@@ -47,9 +47,10 @@ Call Navy Fallon Tower and report that you are ready for departure.”
 
 In the initial call, include the recipient, your callsign, your holding-short
 position and runway, and readiness for departure. Say “ready for departure”
-or “ready for takeoff.” In this drill, “request departure” alone needs
-clarification because it does not explicitly state readiness; it is not graded
-as an incorrect intent. Repeat the complete initial call with the readiness
+or “ready for takeoff.” When all other required facts are present, “request departure”
+without explicit readiness needs clarification. If the call also omits
+the holding position or runway, correct those omissions and ask the
+learner to include readiness in the full retry. Repeat the complete initial call with the readiness
 wording when asked. Listen to the whole clearance
 before reading it back. In Kiki, use PTT for each transmission; Start alone
 does not turn on the microphone.

@@ -170,9 +170,12 @@ requires a fresh selection and briefing.
    like an initial call. Help or review receives only its requested response.
 2. **Make the initial call.** Require recipient, callsign, holding-short
    position and runway, and readiness for departure. Accept “Fallon Tower,”
-   “ready for departure,” and “ready for takeoff.” An otherwise complete call
+   “ready for departure,” and “ready for takeoff.” A definite omission of recipient, callsign, holding position or runway
+   requires `correct_error` and `needs_practice`. Include the missing facts
+   and any omitted readiness statement in the correction. An otherwise complete call
    with only “request departure” needs clarification, not an error verdict:
-   ask for readiness wording in a complete call. It stays at this step and
+   ask for readiness wording in a complete call and record `unclear` for
+   that attempt. It stays at this step and
    follows the uncertainty rules below. Request wording alongside explicit
    readiness is harmless. An accepted call receives the complete lesson clearance.
 3. **Read back and retry.** After the complete clearance is heard, evaluate

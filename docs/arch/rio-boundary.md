@@ -331,6 +331,19 @@ replaces a definition nor extends a retired binding. The
 [external memory decision](../adr/external-markdown-memory-authority.md)
 continues to govern its own sources.
 
+## Isolated Realtime results
+
+Private Tasks and Activity decisions share the
+[isolated response reader](../../kiki-rio/internal/voice/private_text_task.go).
+Accept one completed response for the current request with exactly one
+designated function. It can also contain one completed assistant text
+message with a different item ID. Track the two items independently when
+their events interleave. Discard the message, including its text deltas.
+Only function argument deltas can reach an enabled preview. The terminal
+function arguments must agree with the preview and pass the caller’s
+existing limits, validation and authorization checks. Reject missing or
+duplicate functions, conflicting identities and incomplete results.
+
 ## Independent text turns
 
 The [service text interface](../../kiki-rio/README.md#independent-text-turns)
