@@ -81,6 +81,15 @@ following routing chain:
              └──────────────────────┘                                      └──────────────────────┘
 ```
 
+### Scan angles
+
+The F-14A/B set-command reference (Heatblur F-14 manual, DCS 2.9.31.29434,
+page 1207) bounds azimuth 10033 and elevation 10034 to −1 through 1.
+The proxy forwards that number unchanged. Neither source specifies a conversion
+from clock direction or degrees to signed values. Keep these commands out of
+the tool catalog until the axis conventions and conversion are verified.
+WCS mode lamps do not establish the antenna direction.
+
 ## PROXY Command Range
 
 The PROXY device listens for commands in the `10000-10099` range. These are defined in the F-14 module's `command_defs.lua` and handled in `proxy_device.lua`.

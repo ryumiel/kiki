@@ -57,6 +57,21 @@ fn valid_jester(intent: &str, args: &Map<String, Value>) -> bool {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn jester_rejects_unqualified_scan_angles_and_raw_overrides() {
+    let world = WorldModel::default();
+    for arguments in [
+        json!({"intent":"JESTER.RADAR_AZIMUTH","clock":10}),
+        json!({"intent":"JESTER.RADAR_ELEVATION","degrees":5}),
+        json!({"intent":"JESTER.RADAR_RANGE_AUTO","azimuth":-60}),
+        json!({"intent":"JESTER.RADAR_TWS","device":1,"command":10033,"value":-1}),
+    ] {
+        let call = json!({"capability_id":"execute_jester","arguments":arguments});
+        assert!(request(&world, &call).is_none(), "{call}");
+    }
+}
+
 pub(super) fn request(world: &WorldModel, call: &Value) -> Option<ToolRequest> {
     let mut args = call["arguments"].as_object()?.clone();
     let intent = args.remove("intent")?.as_str()?.to_owned();
