@@ -550,6 +550,10 @@ impl WorldModel {
             current.ias_kts = None;
             current.fuel_internal_kg = None;
             current.fuel_external_kg = None;
+            // Export reports a complete loadout. An empty or unavailable
+            // capture must never present the previous stores as current.
+            current.weapon_stations.clear();
+            current.cannon_shells = None;
         }
         // Lua may arrive between BIOS timeout ticks; expired flap evidence must
         // be withdrawn before deriving phase from the merged snapshot.
