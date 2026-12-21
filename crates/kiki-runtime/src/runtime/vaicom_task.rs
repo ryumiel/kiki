@@ -166,10 +166,26 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
 
                 match cmd {
                     DcsCommand::DeviceAction { payload, .. } => {
+                        // The WCS can change after queue admission.
+                        if super::dcs_attachment::is_radar_knob(payload.device, payload.command)
+                            && !super::dcs_attachment::radar_knobs_available(
+                                world_model.read().await.f14_display_status().wcs.mode)
+                        {
+                            warn!("Radar knob request dropped: cannot confirm RWS or TWS MAN");
+                            continue;
+                        }
                         let Some(value) = payload.value.filter(|value| value.is_finite()) else {
                             warn!("Device action blocked: missing or non-finite value");
                             continue;
                         };
+                        if (payload.device, payload.command) == (62, 3855) {
+                            if !bound {
+                                warn!("Azimuth requires a bound pilot context");
+                            } else if let Err(reason) = super::azimuth::execute(&world_model, vaicom_client, value).await {
+                                warn!("Azimuth stopped: {reason}");
+                            }
+                            continue;
+                        }
                         let command = kiki_dcs::vaicom::protocol::VaicomCommand::DeviceControl {
                             device: None,
                             command: None,

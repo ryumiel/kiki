@@ -550,6 +550,10 @@ impl WorldModel {
             current.ias_kts = None;
             current.fuel_internal_kg = None;
             current.fuel_external_kg = None;
+            // Export reports a complete loadout. An empty or unavailable
+            // capture must never present the previous stores as current.
+            current.weapon_stations.clear();
+            current.cannon_shells = None;
         }
         // Lua may arrive between BIOS timeout ticks; expired flap evidence must
         // be withdrawn before deriving phase from the merged snapshot.
@@ -1149,6 +1153,7 @@ impl WorldModel {
         let display_state = serde_json::json!({
             "wcs_availability": display.wcs.availability,
             "wcs_mode": display.wcs.mode,
+            "scan": display.wcs.mode.and_then(|mode| self.f14_scan(mode)),
             "tid_availability": tid.availability,
             "tid_context": tid.context,
             "slot": tid.slot, "category": tid.category, "function": tid.function,
@@ -1162,6 +1167,12 @@ impl WorldModel {
         tokens.insert(
             "f14_display".into(),
             self.domain_validity_token("f14_display", display_hash.finish()),
+        );
+        let mut stores_hash = std::collections::hash_map::DefaultHasher::new();
+        self.f14_stores().hash(&mut stores_hash);
+        tokens.insert(
+            "f14_stores".into(),
+            self.domain_validity_token("f14_stores", stores_hash.finish()),
         );
         let navigation = self.f14_navigation_points();
         let mut nav_state = serde_json::to_value(navigation).expect("navigation serialization");

@@ -1130,8 +1130,8 @@ mod tests {
 
         assert_eq!(
             jester_intents.len(),
-            31,
-            "jester.json should have 31 intents"
+            crate::aircraft::AircraftCommands::load_f14().commands.len(),
+            "Jester intent and aircraft command counts differ"
         );
 
         for intent in &jester_intents {

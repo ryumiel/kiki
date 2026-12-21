@@ -6,6 +6,23 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wheel {
+    Closed,
+    Contextual,
+    Azimuth,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AzimuthSample {
+    pub wheel: Wheel,
+    pub center: f64,
+    pub half_width: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TidSample {
@@ -74,6 +91,27 @@ pub enum WcsMode {
     PdSearch,
     PulseStt,
     PdStt,
+}
+
+impl WcsMode {
+    /// F-14B TID references: TWS MAN constrains the sector even when
+    /// the selectors retain a different setting. Unknown combinations fail closed.
+    pub fn scan_half_width(self, selected: u8) -> Option<u8> {
+        match (self, selected) {
+            (Self::Rws, 10 | 20 | 40 | 65) => Some(selected),
+            (Self::TwsMan, 10 | 20) => Some(20),
+            (Self::TwsMan, 40) => Some(40),
+            _ => None,
+        }
+    }
+
+    pub fn permits_azimuth(self, degrees: i64) -> bool {
+        match self {
+            Self::Rws => (-55..=55).contains(&degrees),
+            Self::TwsMan => (-45..=45).contains(&degrees),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

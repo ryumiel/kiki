@@ -13,9 +13,25 @@ The Heatblur F-14 Tomcat module uses a multi-device architecture for its AI RIO 
 | Device ID | Name | Role |
 |-----------|------|------|
 | 1 | `PROXY` | Routes direct "SET" commands (10000+) to internal RIO handlers. |
-| 62 | `JESTERAI` | Handles radial menu navigation and direct radar/crew interactions (3550-3725). |
+| 62 | `JESTERAI` | Handles radial menu navigation and direct radar/crew interactions, including scan commands 3855 and 3856. |
 
 ## Command Routing
+
+Apply the [Jester control priority](../../../../../docs/specs/comms-intents/flight-ground-jester-jtac.md#jester-control-priority)
+when choosing catalog mappings. The current dispatcher follows the configured
+mapping for each intent and has no automatic retry across control paths.
+
+For absolute azimuth the serial worker uses JESTERAI 3855 (degrees / 65).
+The optional `f14_azimuth` Export sample pairs cockpit arguments 82 and 80
+with the classified Indicator 28 wheel in the same pilot capture. Only the
+verified English contextual and scan azimuth layouts permit menu selection.
+Each step requires a fresh sample from the same registration, unchanged
+WCS mode and a bound client. A missing update stops the operation; the
+worker logs confirmed intermediate presets and subsequent interruptions.
+Indicator 28 also shows Jester subtitles. A nonempty unrecognized display
+can therefore block admission during a callout. After selecting a preset,
+allow up to six seconds for the reply to clear and the knobs to settle.
+Send no correction until a closed wheel and both target settings are observed.
 
 For normal Rio requests, Core resolves verified direct mappings from
 `contracts/aircraft/f-14/commands.json` and admits existing `DeviceAction` queue
@@ -28,15 +44,20 @@ admission reports `queued` and does not establish a DCS in-mission effect.
 The original five direct catalog mappings are device 62: TWS (3589), RWS (3590), break
 lock (3577), and silence/unsilence (3564 with values -1.0/0.0). The PROXY table
 below also includes external controls beyond Kiki's runtime catalog. Silence
-continues to use device 62.
+continues to use device 62. The F-14 pilot keyboard bindings in DCS
+2.9.31.29434 also map VSL High/Low (3574–3575), radar range (3578–3583)
+and ground/aircraft stabilization (3587–3588) to single device 62 presses.
+Recheck these counter-assigned IDs against `Cockpit/command_defs.lua` and
+`Input/F-14-Pilot/keyboard/default.lua` when the simulator changes.
 
-The runtime catalog additionally maps auto-designation, pause/resume and
-LANTIRN tracking and channel tuning to device 1. Fixed actions carry catalog
+The runtime catalog additionally maps auto-designation, pause/resume,
+LANTIRN tracking, fixed azimuth presets and channel tuning to device 1. Fixed actions carry catalog
 values; parameterized `set` entries carry `value_parameter` metadata. The
 [parameter encoder](tuning.rs) validates the catalog-selected encoding: mission
-indexes 1..100, radio presets 1..30, or TACAN channels 1..126 with band and mode.
+indexes 1..100, radio presets 1..30, TACAN channels 1..126 with band and mode,
+or absolute radar elevation and azimuth in whole degrees.
 Core retains mapping and raw-value authority; Rio preserves semantic inputs.
-Zero is reserved for the separate tracking stop action. No mission-object
+For LANTIRN tracking, zero is reserved for the separate stop action. No mission-object
 existence claim follows from dispatch.
 
 The legacy `JesterCommand` enum/controller remains a separate fixed-command
@@ -77,6 +98,75 @@ following routing chain:
              └──────────────────────┘                                      └──────────────────────┘
 ```
 
+### Scan angles
+
+The F-14A/B set-command reference (Heatblur F-14 manual, DCS 2.9.31.29434,
+page 1207) bounds azimuth 10033 and elevation 10034 to −1 through 1.
+The proxy forwards that number unchanged. Neither source specifies a conversion
+from clock direction or degrees to signed values. In F-14B RWS and TWS MAN, both
+`RIO_RADAR_AZI_CENTER` and `RIO_RADAR_ELE_CENTER` read 26213, 32767 and 39321
+for the respective absolute positions −0.2, 0 and +0.2. Repeating +0.2 on
+elevation did not accumulate. In both modes, `list_indication(4)` showed
+−16.0°, 0.0° and +12.0° for those elevation presets in the tactical symbols
+immediately before `TID_RADEXT_UPPER`. The display reports scan center in
+search and antenna elevation in STT (manual page 363). The graphical azimuth
+limits had no numeric text.
+
+In F-14B pilot-seat tests, JESTERAI 3855 alone set the center knob even
+when the requested sector extended beyond ±65°. RWS (+50°, −40°, +26°)
+retained ±40° and 8 bars; TWS MAN (+50°, −55°, +46°) retained ±20° and
+4 bars. Three observations per request through at least 3.5 seconds showed
+no width change. Sending zero restored the center in all six trials.
+These knob readings cannot establish how the antenna handles the excess.
+The installed `command_defs.lua` and RIO bindings assign scan width to
+RADAR 3441/3443; PROXY 10033 forwards to 3855. No independent JESTERAI
+width command was found. Keep the verified menu step for width changes.
+
+### RIO seat: selected knobs and displayed pattern
+
+In a human RIO F-14B mission, DCS-BIOS writes to `RIO_RADAR_AZI_SCAN`
+and `RIO_RADAR_ELE_BARS` held through capture. Compare the TID dashed rays
+against RWS references at the same viewpoint and check `TID_RADEXT_UPPER`
+at unchanged elevation and range. Observed combinations (half-width / bars):
+
+| Mode | Selector readings | Matching TID pattern | Upper readout |
+| --- | --- | --- | --- |
+| RWS | 10° / 1, 20° / 4, 40° / 2, 40° / 8 | As selected | 14, 36, 21, 64 respectively |
+| TWS MAN | 10° or 20° with 2, 4 or 8 bars | 20° / 4 | 36 |
+| TWS MAN | 40° with 2, 4 or 8 bars | 40° / 2 | 21 |
+
+On entry from RWS 40° / 8, the selectors stayed at 40° / 8 while the
+display matched 40° / 2. The two displayed TWS patterns agree with the
+manual (page 402); the observed entry selection differs from its default.
+These comparisons establish displayed coverage only. The readouts depend
+on flight geometry and are not constants for decoding bar count. In
+particular, a 10° selector does not confirm a 10° TWS sector or clearance
+for a center beyond ±45°. Core enforces that limit at admission and
+dispatch. The worker checks selector feedback and uses the effective width
+for clearance. It cannot measure antenna movement.
+
+Pilot-seat F-14B RWS checks of JESTERAI 3856 matched TID elevation at
++5°, −3°, +54°, −74° and 0°. Native 3882 changed the CLSN lamp from off to
+on and a second explicit toggle restored off. Native 3841 moved the RWR
+test switch from OFF to BIT and back. Forward lock followed by Break Lock
+produced RWS → PD STT → RWS. The mode lamps cannot identify that target.
+The current mission feed does not attest `AirTargetNN` identities or
+`WaypointZoneNN` coordinates. Neither selected-track text nor a station
+index authorizes a named lock or a waypoint overwrite.
+
+For absolute scan elevation, Core divides negative degrees by 80 and
+nonnegative degrees by 60. In 38 F-14B measurements, all 30 samples in
+the accepted whole-degree range −74 through +54 matched the TID to its
+0.1° resolution. At PROXY inputs −1 and +1, RWS (8 bars) displayed −74.2°
+and +54.2°, while TWS MAN (4 bars) displayed −76.8° and +56.8°. These
+observations vary both mode and bar count. Core rejects requests beyond the
+shared whole-degree range. A queued request does not confirm a TID reading.
+
+In TWS AUTO the WCS can take over the scan pattern when tracks are present
+(manual page 402). During a live F-14B test, the elevation knob moved to
++0.2 while the TID stayed at +0.6°. The manager confirms RWS or TWS MAN
+again before sending either command.
+
 ## PROXY Command Range
 
 The PROXY device listens for commands in the `10000-10099` range. These are defined in the F-14 module's `command_defs.lua` and handled in `proxy_device.lua`.
@@ -90,6 +180,8 @@ The PROXY device listens for commands in the `10000-10099` range. These are defi
 | `CMD_SET_TRACK_ZONE` | 10013 | Track named mission zone LantirnZone01–100 (index / 100); 0 releases tracking. |
 | `CMD_SET_TUNE_ARC182` | 10015 | Tune ARC-182 to a channel preset (0.01-0.30 maps to 01-30). |
 | `CMD_SET_TUNE_TACAN` | 10016 | Tune channel 1–126: positive T/R, negative A/A; value magnitude `(channel*10 + Y-bit)/10000`. |
+| `PROXY_Jester_radar_azimuth` | 10033 | RWS or TWS MAN azimuth knob preset. |
+| `PROXY_Jester_radar_elevation` | 10034 | Forwarder to 3856; Core uses 3856 directly. |
 
 ## Jester Menu Commands
 

@@ -336,6 +336,417 @@
       "voice_feedback": "Tune TACAN channel, band and mode",
       "phrases": ["tune tacan", "set tacan channel"],
       "keywords": ["tune", "tacan"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_AUTO",
+      "description": "Request radar range auto",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3578,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range auto",
+      "phrases": ["radar range auto"],
+      "keywords": ["radar", "range", "auto"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_25",
+      "description": "Request radar range 25",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3579,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range 25",
+      "phrases": ["radar range 25"],
+      "keywords": ["radar", "range", "25"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_50",
+      "description": "Request radar range 50",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3580,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range 50",
+      "phrases": ["radar range 50"],
+      "keywords": ["radar", "range", "50"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_100",
+      "description": "Request radar range 100",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3581,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range 100",
+      "phrases": ["radar range 100"],
+      "keywords": ["radar", "range", "100"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_200",
+      "description": "Request radar range 200",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3582,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range 200",
+      "phrases": ["radar range 200"],
+      "keywords": ["radar", "range", "200"]
+    },
+    {
+      "id": "JESTER.RADAR_RANGE_400",
+      "description": "Request radar range 400",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3583,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar range 400",
+      "phrases": ["radar range 400"],
+      "keywords": ["radar", "range", "400"]
+    },
+    {
+      "id": "JESTER.RADAR_VSL_HIGH",
+      "description": "Request radar vsl high",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3574,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar vsl high",
+      "phrases": ["radar vsl high"],
+      "keywords": ["radar", "vsl", "high"]
+    },
+    {
+      "id": "JESTER.RADAR_VSL_LOW",
+      "description": "Request radar vsl low",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3575,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar vsl low",
+      "phrases": ["radar vsl low"],
+      "keywords": ["radar", "vsl", "low"]
+    },
+    {
+      "id": "JESTER.RADAR_STABILIZE_GROUND",
+      "description": "Request radar ground stabilize",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3587,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar ground stabilize",
+      "phrases": ["radar ground stabilize"],
+      "keywords": ["radar", "ground", "stabilize"]
+    },
+    {
+      "id": "JESTER.RADAR_STABILIZE_AIRCRAFT",
+      "description": "Request radar aircraft stabilize",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3588,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar aircraft stabilize",
+      "phrases": ["radar aircraft stabilize"],
+      "keywords": ["radar", "aircraft", "stabilize"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_SP1",
+      "description": "Request select steerpoint one",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3566,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint one",
+      "phrases": ["select steerpoint one"],
+      "keywords": ["select", "steerpoint", "one"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_SP2",
+      "description": "Request select steerpoint two",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3567,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint two",
+      "phrases": ["select steerpoint two"],
+      "keywords": ["select", "steerpoint", "two"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_SP3",
+      "description": "Request select steerpoint three",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3568,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint three",
+      "phrases": ["select steerpoint three"],
+      "keywords": ["select", "steerpoint", "three"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_FP",
+      "description": "Request select steerpoint fixed point",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3569,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint fixed point",
+      "phrases": ["select steerpoint fixed point"],
+      "keywords": ["select", "steerpoint", "fixed", "point"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_IP",
+      "description": "Request select steerpoint initial point",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3570,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint initial point",
+      "phrases": ["select steerpoint initial point"],
+      "keywords": ["select", "steerpoint", "initial", "point"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_ST",
+      "description": "Request select steerpoint surface target",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3571,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint surface target",
+      "phrases": ["select steerpoint surface target"],
+      "keywords": ["select", "steerpoint", "surface", "target"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_HB",
+      "description": "Request select steerpoint home base",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3572,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint home base",
+      "phrases": ["select steerpoint home base"],
+      "keywords": ["select", "steerpoint", "home", "base"]
+    },
+    {
+      "id": "JESTER.NAV_STEERPOINT_MAN",
+      "description": "Request select steerpoint manual",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3573,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: select steerpoint manual",
+      "phrases": ["select steerpoint manual"],
+      "keywords": ["select", "steerpoint", "manual"]
+    },
+    {
+      "id": "JESTER.CREW_CHECK",
+      "description": "Request jester radio check",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3669,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: jester radio check",
+      "phrases": ["jester radio check"],
+      "keywords": ["jester", "radio", "check"]
+    },
+    {
+      "id": "JESTER.CREW_LOUD_AND_CLEAR",
+      "description": "Request jester loud and clear",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3670,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: jester loud and clear",
+      "phrases": ["jester loud and clear"],
+      "keywords": ["jester", "loud", "and", "clear"]
+    },
+    {
+      "id": "JESTER.RADAR_LOCK_AHEAD",
+      "description": "Request radar lock ahead",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3584,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar lock ahead",
+      "phrases": ["radar lock ahead"],
+      "keywords": ["radar", "lock", "ahead"]
+    },
+    {
+      "id": "JESTER.RADAR_LOCK_AHEAD_ENEMY",
+      "description": "Request radar lock enemy ahead",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3585,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar lock enemy ahead",
+      "phrases": ["radar lock enemy ahead"],
+      "keywords": ["radar", "lock", "enemy", "ahead"]
+    },
+    {
+      "id": "JESTER.RADAR_LOCK_AHEAD_FRIENDLY",
+      "description": "Request radar lock friendly ahead",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3586,
+        "value": 1.0
+      },
+      "voice_feedback": "Requested: radar lock friendly ahead",
+      "phrases": ["radar lock friendly ahead"],
+      "keywords": ["radar", "lock", "friendly", "ahead"]
+    },
+    {
+      "id": "JESTER.RADAR_AZIMUTH_NEGATIVE_20_PERCENT",
+      "description": "Set the azimuth knob to negative 20 percent in RWS or TWS MAN",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 1,
+        "command": 10033,
+        "value": -0.2
+      },
+      "voice_feedback": "Requested: Radar azimuth knob negative 20 percent",
+      "phrases": ["radar azimuth knob negative 20 percent"],
+      "keywords": ["azimuth", "negative", "20", "percent"]
+    },
+    {
+      "id": "JESTER.RADAR_AZIMUTH_CENTER",
+      "description": "Center the azimuth knob in RWS or TWS MAN",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 1,
+        "command": 10033,
+        "value": 0
+      },
+      "voice_feedback": "Requested: Radar azimuth knob center",
+      "phrases": ["radar azimuth knob center"],
+      "keywords": ["azimuth", "center"]
+    },
+    {
+      "id": "JESTER.RADAR_AZIMUTH_POSITIVE_20_PERCENT",
+      "description": "Set the azimuth knob to positive 20 percent in RWS or TWS MAN",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 1,
+        "command": 10033,
+        "value": 0.2
+      },
+      "voice_feedback": "Requested: Radar azimuth knob positive 20 percent",
+      "phrases": ["radar azimuth knob positive 20 percent"],
+      "keywords": ["azimuth", "positive", "20", "percent"]
+    },
+    {
+      "id": "JESTER.RADAR_ELEVATION_NEGATIVE_20_PERCENT",
+      "description": "Set the elevation knob to negative 20 percent in RWS or TWS MAN",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3856,
+        "value": -0.2
+      },
+      "voice_feedback": "Requested: Radar elevation knob negative 20 percent",
+      "phrases": ["radar elevation knob negative 20 percent"],
+      "keywords": ["elevation", "negative", "20", "percent"]
+    },
+    {
+      "id": "JESTER.RADAR_ELEVATION_CENTER",
+      "description": "Center the elevation knob in RWS or TWS MAN",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3856,
+        "value": 0
+      },
+      "voice_feedback": "Requested: Radar elevation knob center",
+      "phrases": ["radar elevation knob center"],
+      "keywords": ["elevation", "center"]
+    },
+    {
+      "id": "JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT",
+      "description": "Set the elevation knob to positive 20 percent in RWS or TWS MAN",
+      "command_type": "direct",
+      "direct_command": {
+        "device": 62,
+        "command": 3856,
+        "value": 0.2
+      },
+      "voice_feedback": "Requested: Radar elevation knob positive 20 percent",
+      "phrases": ["radar elevation knob positive 20 percent"],
+      "keywords": ["elevation", "positive", "20", "percent"]
+    },
+    {
+      "id": "JESTER.RADAR_ELEVATION_DEGREES",
+      "description": "Set absolute radar scan elevation in RWS or TWS MAN, integer degrees -74 to +54",
+      "command_type": "set",
+      "voice_feedback": "Requested: set radar elevation",
+      "phrases": ["set radar elevation to"],
+      "keywords": ["radar", "elevation", "degrees"]
+    },
+    {
+      "id": "JESTER.RADAR_AZIMUTH_DEGREES",
+      "description": "Set absolute scan center in RWS or TWS MAN, integer degrees -55 to +55, right positive",
+      "command_type": "set",
+      "voice_feedback": "Requested: set radar azimuth",
+      "phrases": ["set radar azimuth to"],
+      "keywords": ["radar", "azimuth", "degrees"]
+    },
+    {
+      "id": "JESTER.RADAR_CLSN_TOGGLE",
+      "description": "Toggle collision steering only on an explicit toggle request",
+      "command_type": "direct",
+      "direct_command": { "device": 62, "command": 3882, "value": 1.0 },
+      "voice_feedback": "Requested: toggle collision steering",
+      "phrases": ["toggle collision steering", "toggle clsn"],
+      "keywords": ["toggle", "collision", "steering", "CLSN"]
+    },
+    {
+      "id": "JESTER.RWR_BIT",
+      "description": "Request the radar warning receiver built-in test",
+      "command_type": "direct",
+      "direct_command": { "device": 62, "command": 3841, "value": 1.0 },
+      "voice_feedback": "Requested: RWR built-in test",
+      "phrases": ["run rwr bit", "run radar warning receiver test"],
+      "keywords": ["RWR", "BIT", "test"]
     }
   ]
 }

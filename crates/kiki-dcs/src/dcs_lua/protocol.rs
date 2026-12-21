@@ -168,6 +168,7 @@ fn read_tid_block<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TelemetryPayload {
+    pub f14_azimuth: Option<kiki_core::f14_display::AzimuthSample>,
     #[serde(default, deserialize_with = "read_nav_displays")]
     pub f14_nav_displays: Option<kiki_core::f14_nav_display::F14NavDisplays>,
     #[serde(default, deserialize_with = "read_tid_block")]

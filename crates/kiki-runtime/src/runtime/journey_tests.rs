@@ -541,6 +541,31 @@ async fn jester_direct_commands_reach_vaicom_without_menu_actions() {
         ("JESTER.RADAR_RWS", 3590, 1.0),
         ("JESTER.RADAR_BREAK_LOCK", 3577, 1.0),
         ("JESTER.SILENCE", 3564, -1.0),
+        ("JESTER.RADAR_RANGE_AUTO", 3578, 1.0),
+        ("JESTER.RADAR_RANGE_25", 3579, 1.0),
+        ("JESTER.RADAR_RANGE_50", 3580, 1.0),
+        ("JESTER.RADAR_RANGE_100", 3581, 1.0),
+        ("JESTER.RADAR_RANGE_200", 3582, 1.0),
+        ("JESTER.RADAR_RANGE_400", 3583, 1.0),
+        ("JESTER.RADAR_VSL_HIGH", 3574, 1.0),
+        ("JESTER.RADAR_VSL_LOW", 3575, 1.0),
+        ("JESTER.RADAR_STABILIZE_GROUND", 3587, 1.0),
+        ("JESTER.RADAR_STABILIZE_AIRCRAFT", 3588, 1.0),
+        ("JESTER.NAV_STEERPOINT_SP1", 3566, 1.0),
+        ("JESTER.NAV_STEERPOINT_SP2", 3567, 1.0),
+        ("JESTER.NAV_STEERPOINT_SP3", 3568, 1.0),
+        ("JESTER.NAV_STEERPOINT_FP", 3569, 1.0),
+        ("JESTER.NAV_STEERPOINT_IP", 3570, 1.0),
+        ("JESTER.NAV_STEERPOINT_ST", 3571, 1.0),
+        ("JESTER.NAV_STEERPOINT_HB", 3572, 1.0),
+        ("JESTER.NAV_STEERPOINT_MAN", 3573, 1.0),
+        ("JESTER.CREW_CHECK", 3669, 1.0),
+        ("JESTER.CREW_LOUD_AND_CLEAR", 3670, 1.0),
+        ("JESTER.RADAR_LOCK_AHEAD", 3584, 1.0),
+        ("JESTER.RADAR_LOCK_AHEAD_ENEMY", 3585, 1.0),
+        ("JESTER.RADAR_LOCK_AHEAD_FRIENDLY", 3586, 1.0),
+        ("JESTER.RADAR_CLSN_TOGGLE", 3882, 1.0),
+        ("JESTER.RWR_BIT", 3841, 1.0),
         ("JESTER.UNSILENCE", 3564, 0.0),
     ] {
         let mut harness = CommandHarness::start(fixture()).await;
@@ -968,6 +993,164 @@ async fn concurrent_command_harnesses_keep_recipient_packets_separate() {
             run_case(serde_json::Value::Null, false, None, ("", 0)),
         );
     }
+}
+
+#[tokio::test]
+async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
+    use kiki_api::world_model::{observations::ObservationTime, SOURCE_DCS_BIOS};
+    use kiki_core::context_v2::ControlValue;
+    use serde_json::json;
+
+    let mut harness = CommandHarness::start(fixture()).await;
+    let mut world = harness.world.write().await;
+    world.context.active("mission", Some("pilot"));
+    harness.runtime.context_fence = Some(world.context.dispatch_fence.clone());
+    let request = json!({"read_only":false, "capability_id":"execute_jester",
+        "arguments":{"intent":"JESTER.RADAR_AZIMUTH_CENTER"}, "trace_id":"missing-mode"});
+    let result = crate::core_tools::run_mutation(&world, &mut harness.runtime, &request).unwrap();
+    assert_eq!(result["blocked_reason"], "RWS_OR_TWS_MAN_REQUIRED");
+    assert_eq!(result["trace_id"], "missing-mode");
+    drop(world);
+    for payload in [
+        json!({"degrees":5}),
+        json!({"clock":10}),
+        json!({"value":0.2}),
+    ] {
+        let result = dispatch_jester(&mut harness, "JESTER.RADAR_ELEVATION_CENTER", payload).await;
+        assert_eq!(result.blocked_reason.as_deref(), Some("INVALID_ARGUMENTS"));
+    }
+    // A queued operation must still be discarded if the indication is lost.
+    let queued = dispatch_jester(&mut harness, "JESTER.RADAR_AZIMUTH_CENTER", json!({})).await;
+    assert!(queued.executed);
+    assert!(harness.actions_until_completion().await.is_empty());
+
+    let elevation = "JESTER.RADAR_ELEVATION_DEGREES";
+    let azimuth = "JESTER.RADAR_AZIMUTH_DEGREES";
+    for payload in [
+        json!({}),
+        json!({"degrees":-56}),
+        json!({"degrees":56}),
+        json!({"degrees":1.5}),
+        json!({"degrees":0,"sequence":[4,1]}),
+        json!({"degrees":20,"relative":true}),
+        json!({"degrees":0,"value":0}),
+    ] {
+        let result = dispatch_jester(&mut harness, azimuth, payload).await;
+        assert_eq!(result.blocked_reason.as_deref(), Some("INVALID_ARGUMENTS"));
+    }
+    for payload in [
+        json!({}),
+        json!({"degrees":-75}),
+        json!({"degrees":55}),
+        json!({"degrees":1.5}),
+        json!({"degrees":"1"}),
+        json!({"degrees":5,"relative":true}),
+        json!({"degrees":5,"value":0.3}),
+        json!({"degrees":5,"sequence":[1]}),
+    ] {
+        let result = dispatch_jester(&mut harness, elevation, payload).await;
+        assert_eq!(result.blocked_reason.as_deref(), Some("INVALID_ARGUMENTS"));
+    }
+    let modes = [
+        "RWS", "TWS_MAN", "TWS_AUTO", "PSEARCH", "PDSEARCH", "PSTT", "PDSTT",
+    ];
+    let names = modes.map(|name| format!("RIO_DDD_LIGHT_{name}_2"));
+    for mode in modes {
+        let allowed = matches!(mode, "RWS" | "TWS_MAN");
+        {
+            let mut world = harness.world.write().await;
+            let now = ObservationTime::now();
+            world.bios_receiver_ready("receiver", now);
+            let source = world.sources.get_mut(SOURCE_DCS_BIOS).unwrap();
+            source.connected = true;
+            source.stale = false;
+            source.last_seen_at = Some(now.instant);
+            let lamps = names
+                .iter()
+                .zip(modes)
+                .map(|(name, lamp)| (name.clone(), ControlValue::Bool(lamp == mode)))
+                .collect();
+            world.observe_f14_bios(&lamps, &names, now);
+            assert!(world.f14_display_status().wcs.mode.is_some(), "{mode}");
+            let mut call = request.clone();
+            call["arguments"] = json!({"intent":azimuth,"degrees":55});
+            let az = crate::core_tools::run_mutation(&world, &mut harness.runtime, &call).unwrap();
+            assert_eq!(
+                az["blocked_reason"],
+                if mode == "TWS_MAN" {
+                    "AZIMUTH_OUTSIDE_MODE_LIMIT"
+                } else if allowed {
+                    "AZIMUTH_PILOT_SAMPLE_OR_CLOSED_WHEEL_REQUIRED"
+                } else {
+                    "RWS_OR_TWS_MAN_REQUIRED"
+                }
+            );
+            call["arguments"] = json!({"intent":elevation,"degrees":-3});
+            let tool =
+                crate::core_tools::run_mutation(&world, &mut harness.runtime, &call).unwrap();
+            if allowed {
+                assert_eq!(tool["outcome"], "queued", "{mode}: {tool}");
+            } else {
+                assert_eq!(tool["blocked_reason"], "RWS_OR_TWS_MAN_REQUIRED");
+            }
+            if !allowed {
+                let result =
+                    crate::core_tools::run_mutation(&world, &mut harness.runtime, &request)
+                        .unwrap();
+                assert_eq!(
+                    result["blocked_reason"], "RWS_OR_TWS_MAN_REQUIRED",
+                    "{mode}"
+                );
+            }
+        }
+        let admitted = harness.actions_until_completion().await;
+        assert_eq!(admitted.len(), usize::from(allowed), "{mode}");
+        if allowed {
+            assert_eq!(
+                json!(admitted[0])["extsequence"],
+                json!([{"device":62,"command":3856,"value":-0.0375}])
+            );
+        }
+        for (degrees, value) in [(-74, -0.925), (0, 0.0), (5, 5.0 / 60.0), (54, 0.9)] {
+            let response = dispatch_jester(
+                &mut harness,
+                elevation,
+                json!({"degrees":degrees,"input":"ics"}),
+            )
+            .await;
+            assert!(response.executed, "{response:?}");
+            let actions = harness.actions_until_completion().await;
+            assert_eq!(actions.len(), usize::from(allowed), "{mode}");
+            if allowed {
+                assert_eq!(
+                    json!(actions[0])["extsequence"],
+                    json!([{"device":62,"command":3856,"value":value}])
+                );
+            }
+        }
+        for (axis, device, command) in [("AZIMUTH", 1, 10033), ("ELEVATION", 62, 3856)] {
+            for (preset, value) in [
+                ("NEGATIVE_20_PERCENT", -0.2),
+                ("CENTER", 0.0),
+                ("POSITIVE_20_PERCENT", 0.2),
+            ] {
+                let intent = format!("JESTER.RADAR_{axis}_{preset}");
+                let result = dispatch_jester(&mut harness, &intent, json!({})).await;
+                assert!(result.executed, "{intent}: {result:?}");
+                let actions = harness.actions_until_completion().await;
+                if !allowed {
+                    assert!(actions.is_empty(), "{mode}: {intent}");
+                    continue;
+                }
+                assert_eq!(actions.len(), 1, "{intent}");
+                assert_eq!(
+                    json!(actions[0])["extsequence"],
+                    json!([{"device":device,"command":command,"value":value}])
+                );
+            }
+        }
+    }
+    harness.stop().await;
 }
 
 #[tokio::test]

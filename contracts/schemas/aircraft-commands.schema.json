@@ -149,8 +149,17 @@
         "value_parameter": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Core-owned value encoding. Mission index 1..100 /100; ARC-182 preset channel 1..30 /100; TACAN channel 1..126 plus X/Y band and TR/AA mode, encoded as signed (channel*10 + Y-bit)/10000.",
+          "description": "Core-owned value encoding. Mission index 1..100 /100; ARC-182 preset channel 1..30 /100; TACAN channel 1..126 plus X/Y band and TR/AA mode, encoded as signed (channel*10 + Y-bit)/10000. Absolute radar elevation: integer degrees -74..54 divided by 80 below zero and 60 otherwise.",
           "oneOf": [
+            {
+              "properties": {
+                "name": { "const": "degrees" },
+                "encoding": {
+                  "enum": ["radar_elevation_degrees", "radar_azimuth_degrees"]
+                }
+              },
+              "required": ["name", "encoding"]
+            },
             {
               "properties": {
                 "name": {
@@ -176,13 +185,15 @@
           ],
           "properties": {
             "name": {
-              "enum": ["index", "channel"]
+              "enum": ["index", "channel", "degrees"]
             },
             "encoding": {
               "enum": [
                 "lantirn_mission_index",
                 "arc182_preset",
-                "tacan_channel"
+                "tacan_channel",
+                "radar_elevation_degrees",
+                "radar_azimuth_degrees"
               ]
             }
           }

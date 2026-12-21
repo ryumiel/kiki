@@ -47,7 +47,9 @@ pub(crate) fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
             .any(|profile| profile.id == "F-14" && profile.matches_variant(aircraft))
         {
             capabilities.push(json!({"id":"query_f14_display_status","readOnly":true,"tool":{"type":"function","name":"query_f14_display_status",
-                "description":"Read the indicated F-14 WCS mode and current TID readout context.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
+                "description":"Read F-14 WCS mode, TID context, stable scan selectors and estimated pattern. Knobs do not confirm antenna direction.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
+            capabilities.push(json!({"id":"query_f14_stores","readOnly":true,"tool":{"type":"function","name":"query_f14_stores",
+                "description":"Read current F-14 occupied stations and cannon shells. Include tanks as stores; never infer missing quantities.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
             capabilities.push(json!({"id":"list_f14_navigation_points","readOnly":true,"tool":{"type":"function","name":"list_f14_navigation_points",
                 "description":"List F-14 navigation slots with mission initial values and last confirmed cockpit readings.",
                 "parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
@@ -225,10 +227,18 @@ pub(crate) fn run_read(
         Some("query_flight_state") => Ok(flight_status(world)),
         Some("query_f14_display_status") => {
             let (display, qualification) = world.f14_display_qualified();
-            Ok(projection::display_qualified(
-                serde_json::to_value(display)?,
-                qualification,
-            ))
+            let scan = display.wcs.mode.and_then(|mode| world.f14_scan(mode));
+            let mut result =
+                projection::display_qualified(serde_json::to_value(display)?, qualification);
+            if let Some(scan) = scan.filter(|_| result["data"]["wcs"]["mode"].is_string()) {
+                result["data"]["scan"] = scan;
+            }
+            Ok(result)
+        }
+        Some("query_f14_stores") => {
+            let (data, complete) = world.f14_stores().unwrap_or((json!({}), false));
+            let expired = data.is_null();
+            Ok(projection::result(data, complete, expired))
         }
         Some("list_f14_navigation_points") => Ok(projection::points(serde_json::to_value(
             world.f14_navigation_points(),
@@ -278,6 +288,7 @@ fn run_observed_read_impl(
         "query_mission" => vec!["vaicom_state", "references"],
         "query_navigation" => Vec::new(),
         "query_f14_display_status" => vec!["dcs_bios", "dcs_lua", "f14_display"],
+        "query_f14_stores" => vec!["dcs_lua", "f14_stores"],
         "query_flight_state" => vec!["dcs_bios", "dcs_lua", "vaicom_state", "flight_fields"],
         "list_f14_navigation_points" => vec!["dcs_bios", "dcs_lua", "vaicom_state", "f14_points"],
         "query_f14_navigation_status" => {
@@ -418,6 +429,52 @@ pub(crate) fn run_mutation(
     let Some(tool) = actions::request(world, request) else {
         return Ok(Value::Null);
     };
+    let radar_block = if name == "execute_jester"
+        && kiki_core::aircraft::AircraftCommands::load_f14()
+            .lookup_by_intent_id(&tool.intent)
+            .and_then(|entry| entry.device_id.zip(entry.command_id))
+            .is_some_and(|(device, command)| {
+                crate::runtime::dcs_attachment::is_radar_knob(device, command)
+            })
+        && !crate::runtime::dcs_attachment::radar_knobs_available(
+            world.f14_display_status().wcs.mode,
+        ) {
+        Some("RWS_OR_TWS_MAN_REQUIRED")
+    } else if tool.intent == "JESTER.RADAR_AZIMUTH_DEGREES" {
+        let mode = world.f14_display_status().wcs.mode;
+        let degrees = tool.payload.as_ref().and_then(|p| p["degrees"].as_i64());
+        match (mode, degrees, world.f14_azimuth()) {
+            (Some(m), Some(d), _) if !m.permits_azimuth(d) => Some("AZIMUTH_OUTSIDE_MODE_LIMIT"),
+            (Some(m), Some(_), Some((s, _, _)))
+                if s.wheel == kiki_core::f14_display::Wheel::Closed =>
+            {
+                m.scan_half_width(s.half_width)
+                    .is_none()
+                    .then_some("UNVERIFIED_SCAN_WIDTH")
+            }
+            _ => Some("AZIMUTH_PILOT_SAMPLE_OR_CLOSED_WHEEL_REQUIRED"),
+        }
+    } else {
+        None
+    };
+    if let Some(reason) = radar_block {
+        use kiki_core::contracts::{ToolOutcome, ToolResponse};
+        runtime.publish_result(crate::live_feedback::ResultFact::Action {
+            intent: &tool.intent,
+            outcome: ToolOutcome::Blocked,
+            reason: Some(reason),
+            trace: tool.trace_id.as_deref(),
+        });
+        return Ok(serde_json::to_value(ToolResponse {
+            outcome: Some(ToolOutcome::Blocked),
+            version: tool.version,
+            executed: false,
+            blocked_reason: Some(reason.into()),
+            suggestions: None,
+            trace_id: tool.trace_id,
+            timestamp: None,
+        })?);
+    }
     let response = runtime.process_tool_request(&world.validation_context(), tool);
     let mut result = serde_json::to_value(response)?;
     if request["capability_id"] == "execute_checklist" && result["executed"] == true {
@@ -1380,7 +1437,7 @@ mod tests {
             crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
         runtime.context_fence = Some(world.context.dispatch_fence.clone());
         let catalog = local_catalog(&runtime, &world);
-        assert_eq!(catalog["tools"].as_array().unwrap().len(), 15);
+        assert_eq!(catalog["tools"].as_array().unwrap().len(), 16);
         let binding = &catalog["binding"];
         let reads: Vec<_> = catalog["tools"]
             .as_array()
@@ -1388,7 +1445,7 @@ mod tests {
             .iter()
             .filter(|t| t["readOnly"] == true)
             .collect();
-        assert_eq!(reads.len(), 10);
+        assert_eq!(reads.len(), 11);
         let fixture: Value =
             serde_json::from_str(include_str!("../../../test-data/core-clock-replay.json"))
                 .unwrap();
@@ -1410,6 +1467,7 @@ mod tests {
                 | "query_flight_state"
                 | "query_checklist_status"
                 | "query_f14_display_status"
+                | "query_f14_stores"
                 | "list_f14_navigation_points"
                 | "query_f14_navigation_status" => json!({}),
                 _ => panic!("unmapped read {name}"),
@@ -1439,6 +1497,7 @@ mod tests {
         }
         for name in [
             "query_f14_display_status",
+            "query_f14_stores",
             "list_f14_navigation_points",
             "query_f14_navigation_status",
         ] {

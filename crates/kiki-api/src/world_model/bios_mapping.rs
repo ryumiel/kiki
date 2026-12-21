@@ -515,6 +515,35 @@ mod tests {
     }
 
     #[test]
+    fn associated_armament_replaces_previous_capture_including_empty_stations() {
+        let mut model = WorldModel::default();
+        let loaded = LuaSnapshot {
+            weapon_stations: vec![WeaponStation {
+                index: 1,
+                count: 1,
+                weapon_name: Some("AIM-9M".into()),
+            }],
+            cannon_shells: Some(676),
+            ..Default::default()
+        };
+        model.update_from_associated_lua(&loaded);
+        assert_eq!(model.snapshot_v2.lua.weapon_stations.len(), 1);
+        assert_eq!(model.snapshot_v2.lua.cannon_shells, Some(676));
+
+        model.update_from_associated_lua(&LuaSnapshot {
+            cannon_shells: Some(0),
+            ..Default::default()
+        });
+        assert!(model.snapshot_v2.lua.weapon_stations.is_empty());
+        assert_eq!(model.snapshot_v2.lua.cannon_shells, Some(0));
+
+        model.update_from_associated_lua(&loaded);
+        model.update_from_associated_lua(&LuaSnapshot::default());
+        assert!(model.snapshot_v2.lua.weapon_stations.is_empty());
+        assert_eq!(model.snapshot_v2.lua.cannon_shells, None);
+    }
+
+    #[test]
     fn test_lua_cannon_shells_in_v2() {
         let mut model = WorldModel::default();
         let snap = LuaSnapshot {

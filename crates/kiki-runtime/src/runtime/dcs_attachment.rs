@@ -51,7 +51,49 @@ pub(crate) const SCOPED_INTENTS: &[&str] = &[
     "JESTER.LANTIRN_STOP_TRACKING",
     "JESTER.TUNE_ARC182_PRESET",
     "JESTER.TUNE_TACAN",
+    "JESTER.RADAR_RANGE_AUTO",
+    "JESTER.RADAR_RANGE_25",
+    "JESTER.RADAR_RANGE_50",
+    "JESTER.RADAR_RANGE_100",
+    "JESTER.RADAR_RANGE_200",
+    "JESTER.RADAR_RANGE_400",
+    "JESTER.RADAR_VSL_HIGH",
+    "JESTER.RADAR_VSL_LOW",
+    "JESTER.RADAR_STABILIZE_GROUND",
+    "JESTER.RADAR_STABILIZE_AIRCRAFT",
+    "JESTER.NAV_STEERPOINT_SP1",
+    "JESTER.NAV_STEERPOINT_SP2",
+    "JESTER.NAV_STEERPOINT_SP3",
+    "JESTER.NAV_STEERPOINT_FP",
+    "JESTER.NAV_STEERPOINT_IP",
+    "JESTER.NAV_STEERPOINT_ST",
+    "JESTER.NAV_STEERPOINT_HB",
+    "JESTER.NAV_STEERPOINT_MAN",
+    "JESTER.CREW_CHECK",
+    "JESTER.CREW_LOUD_AND_CLEAR",
+    "JESTER.RADAR_LOCK_AHEAD",
+    "JESTER.RADAR_LOCK_AHEAD_ENEMY",
+    "JESTER.RADAR_LOCK_AHEAD_FRIENDLY",
+    "JESTER.RADAR_AZIMUTH_NEGATIVE_20_PERCENT",
+    "JESTER.RADAR_AZIMUTH_CENTER",
+    "JESTER.RADAR_AZIMUTH_POSITIVE_20_PERCENT",
+    "JESTER.RADAR_ELEVATION_NEGATIVE_20_PERCENT",
+    "JESTER.RADAR_ELEVATION_CENTER",
+    "JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT",
+    "JESTER.RADAR_ELEVATION_DEGREES",
+    "JESTER.RADAR_AZIMUTH_DEGREES",
+    "JESTER.RADAR_CLSN_TOGGLE",
+    "JESTER.RWR_BIT",
 ];
+
+pub(crate) fn is_radar_knob(device: u32, command: u32) -> bool {
+    matches!((device, command), (1, 10033 | 10034) | (62, 3855 | 3856))
+}
+
+pub(crate) fn radar_knobs_available(mode: Option<kiki_core::f14_display::WcsMode>) -> bool {
+    use kiki_core::f14_display::WcsMode;
+    matches!(mode, Some(WcsMode::Rws | WcsMode::TwsMan))
+}
 
 pub(crate) fn rejection_reason(
     request: &kiki_core::contracts::ToolRequest,
@@ -71,6 +113,44 @@ pub(crate) fn rejection_reason(
         return Some("context_changed");
     }
     None
+}
+
+#[cfg(test)]
+#[test]
+fn jester_tool_scope_matches_both_f14_catalogs() {
+    use std::collections::BTreeSet;
+
+    let ids: Vec<_> = SCOPED_INTENTS
+        .iter()
+        .copied()
+        .filter(|id| id.starts_with("JESTER."))
+        .collect();
+    let scoped: BTreeSet<_> = ids.iter().copied().collect();
+    assert_eq!(ids.len(), scoped.len(), "duplicate tool intent");
+
+    let commands = kiki_core::aircraft::AircraftCommands::load_f14();
+    let catalog = kiki_core::intents::catalog::IntentCatalog::load_default().unwrap();
+    let intents = catalog.intents_for_class(kiki_core::routing::RecipientClass::Jester);
+    assert_eq!(intents.len(), scoped.len());
+    assert_eq!(commands.commands.len(), scoped.len());
+    let mut remaining = scoped;
+    for intent in intents {
+        let id = intent.id.as_str();
+        assert!(remaining.remove(id), "unexpected or duplicate {id}");
+        let entry = commands.lookup_by_intent_id(id).unwrap();
+        assert!(entry.verified, "{id}");
+        assert_eq!(
+            intent.command_type.as_deref(),
+            Some(entry.command_type.as_str()),
+            "{id}"
+        );
+        if entry.command_type == "direct" {
+            let direct = intent.direct_command.as_ref().unwrap();
+            assert_eq!(Some(direct.device), entry.device_id, "{id}");
+            assert_eq!(Some(direct.command), entry.command_id, "{id}");
+            assert_eq!(Some(direct.value), entry.value, "{id}");
+        }
+    }
 }
 
 #[cfg(test)]

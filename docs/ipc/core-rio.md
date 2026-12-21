@@ -72,6 +72,7 @@ supply a current catalog, the turn has no DCS tools.
 | `query_flight_state` | Known player aircraft | Qualified ownship instruments, fuel, heading and radio tuning |
 | `query_mission_time` | Active mission | Simulator clock even if the aircraft is unknown |
 | `query_f14_display_status`, `list_f14_navigation_points`, `query_f14_navigation_status` | Supported F-14 | Display context, slot initial values and last cockpit observations, and active steering |
+| `query_f14_stores` | Supported F-14 | Occupied stations and cannon shells from the current Export capture |
 | `query_mission`, `query_navigation`, `query_cockpit`, `query_radio_history` | Known player aircraft | Structured reads with selection, observation identity, partial results, limits and continuation cursors where applicable |
 | `execute_checklist`, `execute_jester` | Supported F-14, action authority | Dispatch a validated simulator operation and return its Core result |
 | `execute_comm` | Known player aircraft, action authority | Dispatch an explicitly requested simulator communication |
@@ -159,6 +160,7 @@ Reject an expired cursor as a call error.
 | `query_flight_state` | `current` with altitude 0, radio list, airborne false and unknown phase | `partial` with `readings.altitude_ft: 0`, `readings.radios[]` and `summary.airborne: false`. Keep phase and phase_confidence together when known. Altitude alone cannot replace this call. |
 | `query_checklist_status` | Domain `status` inactive with null session fields | `current` with `{"status":"inactive"}` inside data. For active sessions keep session_id, checklist_id, the original current_step value and step_index including 0. |
 | `query_f14_display_status` | Composite read object | Preserve the qualified public subobjects under data. One verified subset gives `partial`. |
+| `query_f14_stores` | Composite read object | `stations` and `cannon_shells` qualify independently. An unnamed occupied station makes the result partial. |
 | `list_f14_navigation_points` | Availability qualifiers and ordered slots | Preserve availability, cockpit_readout_availability and slots with their nested values. Initial values alone with missing requested readings give `partial`. |
 | `query_f14_navigation_status` | Three nested groups | Keep ins, jester_entry and steering under data. All applicable groups verified give `current`. |
 | `query_cockpit` | Selected page with only some requested items observed | `partial` with qualified `readings` and separate `candidates` lists, without a cursor. Preserve observed false and zero. |
@@ -303,6 +305,11 @@ legacy F-14A/B profile. It accepts an empty object and is read-only. Core return
 the indicated WCS mode and TID readout context as independent observations,
 including their source, availability and observation time. A WCS indication
 describes the RIO mode lamps.
+In RWS and TWS MAN the optional `scan` group reports stable DCS-BIOS
+selectors (`selected_half_width_deg`, `selected_bars`, `azimuth_knob_deg`,
+`elevation_knob_deg`) and the estimated pattern (`estimated_half_width_deg`,
+`estimated_bars` when supported). The [RIO observations](../../crates/kiki-dcs/src/vaicom/jester/architecture.md#rio-seat-selected-knobs-and-displayed-pattern)
+explain the distinction. No field confirms antenna position.
 The TID context identifies own aircraft, a CAP navigation slot, selected track,
 or an unknown layout. Field interpretation requires the matching CAP category
 and function, not a label alone.
@@ -625,6 +632,32 @@ commands reject `index`. PROXY requests reject raw device, command, value and
 sequence fields with `INVALID_ARGUMENTS`, as well as invalid or absent tracking
 indexes. Menu overrides and the original device-62 direct mappings retain their
 existing behavior. Normal input metadata such as `input: "ics"` remains valid.
+
+For fixed `JESTER.RADAR_AZIMUTH_` and `JESTER.RADAR_ELEVATION_` presets, choose
+`NEGATIVE_20_PERCENT`, `CENTER` or `POSITIVE_20_PERCENT` and supply only the
+intent to `execute_jester`. For an absolute scan elevation, pass
+`{"intent":"JESTER.RADAR_ELEVATION_DEGREES","degrees":-3}`. The required
+`degrees` argument is an integer from −74 through +54. Core rejects out-of-range
+values and extra parameters such as `relative` or `value`.
+For an absolute azimuth, pass `{"intent":"JESTER.RADAR_AZIMUTH_DEGREES","degrees":50}`.
+Use integer degrees from −55 through +55 in RWS or −45 through +45 in
+TWS MAN, positive right. Alternatively supply `clock_hour` alone alongside
+the intent: 11, 12 and 1 map to −30°, 0° and +30°. Core blocks angles outside
+the current mode with `AZIMUTH_OUTSIDE_MODE_LIMIT` and unverified TWS widths
+with `UNVERIFIED_SCAN_WIDTH`. Core requires a fresh
+pilot Export sample and a closed Jester wheel; otherwise it blocks with
+`AZIMUTH_PILOT_SAMPLE_OR_CLOSED_WHEEL_REQUIRED`. A `queued` response confirms
+admission only. See [Jester controls](../specs/comms-intents/flight-ground-jester-jtac.md#jester-direct-controls).
+For all radar knob requests Core returns `blocked` with `RWS_OR_TWS_MAN_REQUIRED`
+if it cannot confirm RWS or TWS MAN at tool admission. The worker drops a
+queued operation if neither mode is confirmed at dispatch.
+
+`query_f14_stores` takes `{}`. Core uses the latest registered player Export
+capture for up to two seconds while the stream is live. `stations` lists
+occupied station `index`, `count` and optional `weapon_name`, including tanks.
+An empty array confirms no occupied stations. A missing array provides no
+station evidence. `cannon_shells: 0` is an observed zero. Never carry a
+previous quantity into a capture that omits it.
 
 ```json
 {

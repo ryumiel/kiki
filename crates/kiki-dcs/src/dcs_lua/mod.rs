@@ -70,7 +70,10 @@ pub fn lua_payload_to_snapshot(payload: &TelemetryPayload) -> kiki_core::context
         mission_start_s: payload.mission_start_s,
 
         weapon_stations,
-        cannon_shells: payload.cannon_shells.map(|v| v as u16),
+        cannon_shells: payload
+            .cannon_shells
+            .filter(|v| (0.0..=f64::from(u16::MAX)).contains(v) && v.fract() == 0.0)
+            .map(|v| v as u16),
 
         // Fields intentionally left at default:
         // - updated_at: WorldModel sets on receipt
@@ -95,6 +98,24 @@ fn cap_aircraft_type_len(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cannon_shells_require_a_representable_count() {
+        for (raw, expected) in [
+            (-1.0, None),
+            (0.0, Some(0)),
+            (0.5, None),
+            (676.0, Some(676)),
+            (65536.0, None),
+            (f64::NAN, None),
+        ] {
+            let snapshot = lua_payload_to_snapshot(&TelemetryPayload {
+                cannon_shells: Some(raw),
+                ..Default::default()
+            });
+            assert_eq!(snapshot.cannon_shells, expected);
+        }
+    }
 
     #[test]
     fn ownship_keeps_geographic_precision_and_does_not_relabel_legacy_heading() {

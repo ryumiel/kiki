@@ -830,6 +830,14 @@ The Kiki telemetry bridge only needs a narrow export subset. This is the most us
 | `LoGetMissionStartTime()` | seconds | `mission_start_s` |
 | `LoGetAltitude()` | meters in current Kiki usage | `altitude_ft_fallback` after multiplying by `3.28084` |
 
+Each associated Export capture replaces the previous armament readings.
+`cannon_shells` distinguishes an observed zero from an unavailable or invalid
+count (`null`). The current snapshot represents both missing station data and
+an observed empty list as `[]`. Consumers cannot infer an unarmed aircraft
+from that list alone. The [Core stores query](../ipc/core-rio.md) preserves
+station presence separately from that snapshot. Legacy partial Lua updates
+retain their merge behavior.
+
 ## Additional APIs observed in stock DCS and VAICOM cockpit/UI scripts
 
 The older DCS hook and export docs do not cover the cockpit/UI APIs exposed to patched scripts such as the stock `RadioCommandDialogsPanel.lua` and `uiUtils.lua`, plus VAICOM-derived patches. These APIs matter because Kiki and VAICOM both have to reason about radio recipients, communicator selection, and cockpit device tuning.

@@ -48,6 +48,10 @@ impl IngestCoordinator {
             "RIO_TACAN_DIAL_ONES",
             "RIO_TACAN_CHANNEL",
             "RIO_TACAN_GO",
+            "RIO_RADAR_AZI_SCAN",
+            "RIO_RADAR_ELE_BARS",
+            "RIO_RADAR_AZI_CENTER",
+            "RIO_RADAR_ELE_CENTER",
             "RIO_DDD_LIGHT_RWS_2",
             "RIO_DDD_LIGHT_TWS_AUTO_2",
             "RIO_DDD_LIGHT_TWS_MAN_2",
@@ -378,6 +382,34 @@ mod tests {
 
     fn test_controls() -> HashMap<String, ControlDef> {
         json_loader::load_aircraft_controls("F-14B", &dcs_bios_json_dir()).unwrap()
+    }
+
+    #[test]
+    fn scan_controls_require_complete_records() {
+        let controls = test_controls();
+        for name in [
+            "RIO_RADAR_AZI_SCAN",
+            "RIO_RADAR_ELE_BARS",
+            "RIO_RADAR_AZI_CENTER",
+            "RIO_RADAR_ELE_CENTER",
+        ] {
+            let OutputDef::Integer {
+                address, shift_by, ..
+            } = controls[name].outputs[0]
+            else {
+                panic!("{name}")
+            };
+            let mut ingest = IngestCoordinator::new(controls.clone());
+            let frame = packet(address, &(2u16 << shift_by).to_le_bytes());
+            ingest.process_dcs_bios_packet(&frame[..frame.len() - 1]);
+            assert!(!ingest.last_updated_f14_values().contains_key(name));
+            ingest.process_dcs_bios_packet(&frame[frame.len() - 1..]);
+            assert_eq!(
+                ingest.last_updated_f14_values().get(name),
+                Some(&ControlValue::Integer(2)),
+                "{name}"
+            );
+        }
     }
 
     #[test]
