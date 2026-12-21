@@ -211,9 +211,10 @@ dependency is identified.
   [Radio Training](../specs/radio-training.md#release-qualification),
   [remote voice](../specs/remote-client-voice-session.md), and the
   [remote client qualification](../ipc/remote-client.md#verification-and-qualification).
-- **Closeout:** The accepted delivery outcomes are qualified within the recorded
-  device, route and network limits. Wider headset coverage, sustained-use and
-  public-network hardening are not part of this baseline.
+- **Closeout:** Qualification covers the recorded builds, devices, routes and
+  networks. The [physical Mac Training result](https://github.com/ryumiel/kiki/issues/351#issuecomment-6331023186)
+  applies to the original hosted composition. Wider headset coverage, sustained
+  use and public-network hardening are outside this baseline.
 - **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
 
 ### Kiki Rio voice migration and shared service
@@ -251,17 +252,26 @@ release distribution retain their own roadmap scope.
 
 ### Implementation sequence
 
-The [Kiki Rio delivery roadmap](kiki-rio.md) tracks the remaining
-provider and device qualification for both apps and the shared service.
+**Voice and Training.** The [activity baseline](#activity-and-capability-platform)
+completed the same-Mac General → first naval Training drill → foreground iOS
+sequence. The [remote client guide](../ipc/remote-client.md#verification-and-qualification)
+records TCP conformance, physical voice and recovery on the tested routes.
+[Native UI improvements](https://github.com/ryumiel/kiki/issues/353) are separate.
 
-Mac-local General, the first local naval Radio Training drill, and foreground
-iOS access over a trusted LAN are qualified. The shared TCP path includes Mac
-protocol conformance, physical voice journeys, and explicit recovery; the
-[remote client guide](../ipc/remote-client.md#verification-and-qualification)
-owns the configuration and limits. This completes the General → Training → remote
-iOS sequence. Native conversation UI improvements are recorded
-in [#353](https://github.com/ryumiel/kiki/issues/353). Existing DCS, safety,
-foundation and release work remain separate outcomes.
+[Rio owns Training progress](../adr/standalone-training-state-ownership.md) for
+standalone and paired clients. The historical hosted Mac result does not qualify
+protected Rio. Releasing Training requires a new
+[physical Mac journey](../specs/radio-training.md#release-qualification)
+with the authenticated model and both MLX voices.
+The [Rio roadmap](kiki-rio.md) covers provider and device qualification.
+
+**Cross-platform DCS voice.** [DCS delivery](provider-backed-realtime-voice-path.md)
+still requires protected Mac Rio and desktop access to Windows Core/DCS,
+explicit external Rio ownership, sustained use, device recovery and platform
+parity. General can ship independently. The first Mac OpenAI journey used
+simulated Core and establishes no Windows parity. Existing Windows local and
+Grok operation and the Windows default remain unchanged. Delivery does not
+depend on Airbridge.
 
 **Safety and cleanup.** The delivered baseline includes speech confidence gating,
 Rio connection recovery, and defensive runtime input checks. Desktop and Rio dependency
@@ -269,62 +279,39 @@ audits pass at the existing moderate threshold. Foundations can proceed from thi
 flight-phase filtering and provider qualification remain follow-through in their owning
 roadmap items above.
 
-**Foundations (linearized: tech debt → gauge DX → event model).** Three sequential
-phases, each clearing the path for the next. First, resolve data pipeline tech debt
-([dual snapshot eliminated — ADR-018](../adr/bios-telemetry-state-ownership.md) and subscription
-catalog reconnection covered by the data-plane docs) so the event model builds on a single
-authoritative write path. Then, deliver gauge denormalization tuning infrastructure
-([ADR-015](../adr/gauge-denormalization-tuning.md) — runtime-loadable LUTs and standalone
-CLI tooling), which is self-contained in `kiki-dcs` and does not depend on the event model.
-Finally, finish desktop follow-through on top of the domain-scoped event model: mode-based layout,
-dev-mode gating, and legacy compatibility cleanup.
-Domain event payloads follow the current [UI signal model](../arch/ui-observability.md).
-No speculative plugin namespace migration is a prerequisite.
+**Foundations.** The sequence runs from [single-writer telemetry](../adr/bios-telemetry-state-ownership.md)
+and subscription catalog reconnection through [gauge tuning](../adr/gauge-denormalization-tuning.md)
+to the [domain event model](../arch/ui-observability.md). Gauge tooling in
+`kiki-dcs` is independent of domain events. No plugin namespace migration is required.
 
-**Provider-backed cross-platform voice.** The Rio-owned OpenAI WebSocket adapter and
-independent Rust/Tauri client journey on one Mac with simulated Core are shipped,
-including scoped physical qualification. DCS-free General also has its separate
-scoped same-Mac qualification, and the first local Training drill is qualified.
-The Mac remote TCP and scoped iOS LAN baselines are qualified as described above.
-Protected Mac Rio/Kiki desktop with Windows
-Core/DCS, explicit external Rio ownership, sustained use, device recovery, and
-platform parity remain DCS follow-through rather than prerequisites for General. Airbridge changes are not a delivery dependency. See the
-[provider roadmap](provider-backed-realtime-voice-path.md) for delivery gates. Existing
-Windows/local/Grok operation remains available; the Mac client does not imply Windows
-OpenAI parity or change its default.
+**Desktop transition.** The shared macOS shell (A) and Windows Integration (B)
+are complete. Windows supports separate launch targets, existing-install migration,
+runtime and temporary settings bindings, and tray-independent controls.
+[Windows lifecycle evidence](https://github.com/ryumiel/kiki/issues/528)
+distinguishes real tray and device observations from software and fixture tests.
+[Windows cockpit parity](https://github.com/ryumiel/kiki/issues/529) applies to the tested build.
 
-**Frontend and DCS Integration transition.** The shared macOS baseline completes milestone A.
-Windows integration (B) is complete: separate application launch targets, existing-install
-migration, real runtime and temporary-settings bindings, and tray-independent lifecycle controls.
-[Windows lifecycle verification](https://github.com/ryumiel/kiki/issues/528) records real tray
-and device observations separately from software and fixture results. SteamVR virtual-HMD
-software qualification is recorded in [the software follow-up](https://github.com/ryumiel/kiki/issues/614).
-The [accepted B follow-up](https://github.com/ryumiel/kiki/issues/620) combines physical-runtime
-VR View composition, intentional changes and headset-demo continuity with ordinary-content
-preservation tests and the software follow-up's ordinary-overlay continuity evidence, each with
-its original attribution. Native retirement and state restoration were confirmed separately.
-This accepted evidence does not establish a separate ordinary-overlay physical observation,
-through-lens optical quality or subjective tracking quality.
-The [Windows cockpit closeout](https://github.com/ryumiel/kiki/issues/529)
-records the accepted DCS parity baseline.
+[B acceptance](https://github.com/ryumiel/kiki/issues/620) credits the SteamVR
+VR View mirror on a physical headset runtime for demo composition, intentional
+changes and continuity. Ordinary overlays have portable preservation tests and
+[virtual-HMD continuity evidence](https://github.com/ryumiel/kiki/issues/614).
+Native resource retirement and state restoration were verified separately.
+Separate physical observation of ordinary overlays, through-lens optical quality
+and subjective tracking remain unverified.
 
-[Kiki desktop — Integration settings ownership](https://github.com/ryumiel/kiki/milestone/9)
-establishes Integration as the only desktop app that edits cockpit settings.
-Frontend retains its preferences, Rio conversation controls and passive
-observation. The settings boundary covers both current commands and legacy
-Frontend requests over local administration. The desktop apps retain the
-existing Rio service. [Desktop settings ownership](https://github.com/ryumiel/kiki/issues/531)
+[Integration alone edits cockpit settings](https://github.com/ryumiel/kiki/milestone/9)
+across [current and legacy requests](https://github.com/ryumiel/kiki/issues/531).
+Frontend retains preferences, Rio conversation controls and passive observation.
+Both apps keep the existing Rio service.
+[Desktop closeout](https://github.com/ryumiel/kiki/issues/519) still depends on
+[macOS window focus](https://github.com/ryumiel/kiki/issues/530) and reconciliation
+of Apple evidence by build and route. [macOS lifecycle checks](../getting-started.md#macos-frontend-and-integration-lifecycle)
+leave focus open. Voice and lifecycle changes own affected physical iPhone
+regressions under the [platform qualification scope](../getting-started.md#platform-qualification-scope).
 
-A separate [macOS window-focus observation](https://github.com/ryumiel/kiki/issues/530)
-needs an unlocked desktop. Record which existing window gets focus on activation,
-Show and duplicate launch. Voice and lifecycle changes own the physical iPhone
-regressions they affect. See the [macOS lifecycle evidence](../getting-started.md#macos-frontend-and-integration-lifecycle)
-and [platform qualification scope](../getting-started.md#platform-qualification-scope).
-
-**Desktop UI redesign and remaining follow-through.** Desktop mode layout (Flying, Setup, Review
-composite views), flight-phase intent filtering, and legacy event deprecation. This depends
-on the foundations event model (composite views consume domain events), not on cross-platform
-deployment — these can overlap if bandwidth permits.
+**Desktop redesign.** Flying, Setup and Review views depend on domain events
+and can proceed alongside cross-platform deployment. Remaining work includes
+developer controls, flight-phase intent filtering and legacy event retirement.
 
 **Backlog.** Desktop Review mode, Telemetry Group B expansion, release pipeline
 maturation, xAI tool catalog expansion.
