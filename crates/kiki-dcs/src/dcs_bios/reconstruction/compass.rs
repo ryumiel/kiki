@@ -1,17 +1,10 @@
 //! Baseline-relative fixed-index heading under a declared orthographic view.
 //! Renderer witnesses establish rotation order for the fingerprinted model.
+use super::rotation::{quaternion, rotate, Key, Quaternion, Vector};
 use serde::Deserialize;
 use std::sync::OnceLock;
 const DATA: &str = include_str!("compass_geometry.json");
 
-type Vector = [f64; 3];
-type Quaternion = [f64; 4];
-#[derive(Deserialize)]
-struct Key<const N: usize> {
-    argument_value: f64,
-    #[serde(bound(deserialize = "[f64; N]: Deserialize<'de>"))]
-    value: [f64; N],
-}
 #[derive(Deserialize)]
 struct Geometry {
     vertices_xyz_uv: Vec<[f64; 5]>,
@@ -29,57 +22,6 @@ struct Geometry {
 fn geometry() -> &'static Geometry {
     static GEOMETRY: OnceLock<Geometry> = OnceLock::new();
     GEOMETRY.get_or_init(|| serde_json::from_str(DATA).expect("embedded compass geometry"))
-}
-
-fn interval<const N: usize>(keys: &[Key<N>], value: f64) -> Option<(&Key<N>, &Key<N>, f64)> {
-    keys.windows(2)
-        .find(|pair| pair[0].argument_value <= value && value <= pair[1].argument_value)
-        .map(|pair| {
-            (
-                &pair[0],
-                &pair[1],
-                (value - pair[0].argument_value)
-                    / (pair[1].argument_value - pair[0].argument_value),
-            )
-        })
-}
-
-fn quaternion(keys: &[Key<4>], value: f64) -> Option<Quaternion> {
-    let (a, b, t) = interval(keys, value)?;
-    let mut end = b.value;
-    let mut dot: f64 = a.value.iter().zip(end).map(|(x, y)| x * y).sum();
-    if dot < 0.0 {
-        end = end.map(|v| -v);
-        dot = -dot;
-    }
-    let mut q = if dot > 0.9995 {
-        std::array::from_fn(|i| (1.0 - t) * a.value[i] + t * end[i])
-    } else {
-        let theta = dot.clamp(-1.0, 1.0).acos();
-        std::array::from_fn(|i| {
-            (((1.0 - t) * theta).sin() * a.value[i] + (t * theta).sin() * end[i]) / theta.sin()
-        })
-    };
-    let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
-    if !norm.is_finite() || norm <= f64::EPSILON {
-        return None;
-    }
-    q.iter_mut().for_each(|v| *v /= norm);
-    Some(q)
-}
-
-fn rotate([x, y, z, w]: Quaternion, v: Vector) -> Vector {
-    [
-        (1.0 - 2.0 * y * y - 2.0 * z * z) * v[0]
-            + (2.0 * x * y - 2.0 * w * z) * v[1]
-            + (2.0 * x * z + 2.0 * w * y) * v[2],
-        (2.0 * x * y + 2.0 * w * z) * v[0]
-            + (1.0 - 2.0 * x * x - 2.0 * z * z) * v[1]
-            + (2.0 * y * z - 2.0 * w * x) * v[2],
-        (2.0 * x * z - 2.0 * w * y) * v[0]
-            + (2.0 * y * z + 2.0 * w * x) * v[1]
-            + (1.0 - 2.0 * x * x - 2.0 * y * y) * v[2],
-    ]
 }
 
 // Barycentrics for a point in an arbitrary two-coordinate triangle.
