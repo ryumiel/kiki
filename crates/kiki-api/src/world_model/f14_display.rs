@@ -36,6 +36,15 @@ struct BiosField {
 }
 
 #[derive(Debug, Clone)]
+struct Stores {
+    registration: String,
+    binding: Binding,
+    at: Instant,
+    stations: Option<Vec<kiki_core::context_v2::WeaponStation>>,
+    shells: Option<u16>,
+}
+
+#[derive(Debug, Clone)]
 struct TidObservation {
     classification: TidClassification,
     at: ObservationTime,
@@ -49,6 +58,7 @@ struct TidObservation {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct F14DisplayState {
+    stores: Option<Stores>,
     pub(super) cap_revision: u64,
     pub(super) selected: super::Observed<()>,
     distance_target: Option<super::f14_steering::DistanceTarget>,
@@ -491,6 +501,103 @@ impl WorldModel {
         samples
     }
 
+    pub fn observe_f14_stores(
+        &mut self,
+        lua: &kiki_core::context_v2::LuaSnapshot,
+        stations_present: bool,
+        registration: Option<&str>,
+        at: Instant,
+    ) {
+        self.f14_display.stores = registration
+            .filter(|id| {
+                self.observations.registration(SOURCE_DCS_LUA) == Some(*id)
+                    && self.context.player_available()
+            })
+            .map(|id| {
+                let mut stations = lua.weapon_stations.clone();
+                stations.sort_by_key(|s| s.index);
+                let valid = stations_present
+                    && stations.len() <= 32
+                    && stations.windows(2).all(|p| p[0].index != p[1].index)
+                    && stations.iter().all(|s| {
+                        s.count > 0
+                            && s.weapon_name.as_ref().is_none_or(|name| {
+                                name.len() <= 128 && !name.contains(char::is_control)
+                            })
+                    });
+                Stores {
+                    registration: id.into(),
+                    binding: self.context.lifecycle.binding(),
+                    at,
+                    stations: valid.then_some(stations),
+                    shells: lua.cannon_shells,
+                }
+            });
+    }
+
+    pub fn f14_stores(&self) -> Option<(serde_json::Value, bool)> {
+        let s = self.f14_display.stores.as_ref()?;
+        if !self.context.player_available()
+            || s.binding != self.context.lifecycle.binding()
+            || self.observations.registration(SOURCE_DCS_LUA) != Some(s.registration.as_str())
+            || !self
+                .sources
+                .get(SOURCE_DCS_LUA)
+                .is_some_and(|src| src.connected && !src.stale && !src.realtime_stale())
+        {
+            return None;
+        }
+        if s.at.elapsed() > MAX_STREAM_GAP {
+            return Some((serde_json::Value::Null, false));
+        }
+        let complete = s.shells.is_some()
+            && s.stations.as_ref().is_some_and(|rows| {
+                rows.iter().all(|s| {
+                    s.weapon_name
+                        .as_deref()
+                        .is_some_and(|n| !n.trim().is_empty())
+                })
+            });
+        Some((
+            serde_json::json!({"stations":s.stations,"cannon_shells":s.shells}),
+            complete,
+        ))
+    }
+
+    pub fn f14_scan(&self, mode: kiki_core::f14_display::WcsMode) -> Option<serde_json::Value> {
+        use kiki_core::f14_display::WcsMode;
+        let now = ObservationTime::now();
+        let read = |name| {
+            let (raw, _, changed) = self.f14_bios_control_at(name, now)?;
+            if now.instant.saturating_duration_since(changed) < STABLE_FOR {
+                return None;
+            }
+            if let ControlValue::Integer(n) = raw {
+                Some(n)
+            } else {
+                None
+            }
+        };
+        let width = *[10u8, 20, 40, 65].get(usize::from(read("RIO_RADAR_AZI_SCAN")?))?;
+        let bars = *[1u8, 2, 4, 8].get(usize::from(read("RIO_RADAR_ELE_BARS")?))?;
+        let normalized = |v: u16| f64::from(v) / 32767.5 - 1.0;
+        let az = normalized(read("RIO_RADAR_AZI_CENTER")?);
+        let el = normalized(read("RIO_RADAR_ELE_CENTER")?);
+        let effective = mode.scan_half_width(width)?;
+        let effective_bars = match (mode, effective, bars) {
+            (WcsMode::Rws, _, b) => Some(b),
+            (WcsMode::TwsMan, 20, 2 | 4 | 8) => Some(4),
+            (WcsMode::TwsMan, 40, 2 | 4 | 8) => Some(2),
+            _ => None,
+        };
+        Some(
+            serde_json::json!({"source":"dcs_bios","selected_half_width_deg":width,
+            "selected_bars":bars,"azimuth_knob_deg":(az*650.0).round()/10.0,
+            "elevation_knob_deg":(el*if el<0.0 {800.0}else{600.0}).round()/10.0,
+            "estimated_half_width_deg":effective,"estimated_bars":effective_bars}),
+        )
+    }
+
     pub fn observe_f14_azimuth(
         &mut self,
         sample: Option<kiki_core::f14_display::AzimuthSample>,
@@ -807,6 +914,80 @@ impl WorldModel {
 mod tests {
     use super::*;
     use kiki_core::f14_display::{TidSample, WcsMode};
+
+    #[test]
+    fn stores_require_current_binding_and_distinguish_absent_from_empty() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        world
+            .observations
+            .ready(SOURCE_DCS_LUA, "export", Some("mission"), now);
+        let source = world.sources.get_mut(SOURCE_DCS_LUA).unwrap();
+        source.connected = true;
+        source.stale = false;
+        source.last_seen_at = Some(now.instant);
+        let mut lua = kiki_core::context_v2::LuaSnapshot {
+            cannon_shells: Some(0),
+            ..Default::default()
+        };
+        world.observe_f14_stores(&lua, true, Some("export"), now.instant);
+        assert_eq!(
+            world.f14_stores(),
+            Some((serde_json::json!({"stations":[],"cannon_shells":0}), true))
+        );
+        let initial = world.context_snapshot().observation_validity["f14_stores"].clone();
+        lua.cannon_shells = None;
+        world.observe_f14_stores(&lua, false, Some("export"), now.instant);
+        assert_ne!(
+            initial,
+            world.context_snapshot().observation_validity["f14_stores"]
+        );
+        assert!(world.f14_stores().unwrap().0["stations"].is_null());
+        world.observe_f14_stores(
+            &lua,
+            true,
+            Some("export"),
+            now.instant - Duration::from_secs(3),
+        );
+        assert!(world.f14_stores().unwrap().0.is_null());
+        world.context.active("mission", Some("rio"));
+        assert!(world.f14_stores().is_none());
+    }
+
+    #[test]
+    fn scan_readback_separates_tws_pattern_from_knobs() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        let then = ObservationTime {
+            instant: now.instant - Duration::from_secs(1),
+            wall: now.wall - Duration::from_secs(1),
+        };
+        world.bios_receiver_ready("receiver", then);
+        let source = world.sources.get_mut(SOURCE_DCS_BIOS).unwrap();
+        source.connected = true;
+        source.stale = false;
+        source.last_seen_at = Some(now.instant);
+        let values: HashMap<_, _> = [
+            ("RIO_RADAR_AZI_SCAN", 0),
+            ("RIO_RADAR_ELE_BARS", 3),
+            ("RIO_RADAR_AZI_CENTER", 32767),
+            ("RIO_RADAR_ELE_CENTER", 32767),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), ControlValue::Integer(v)))
+        .collect();
+        world.observe_f14_bios(&values, &values.keys().cloned().collect::<Vec<_>>(), then);
+        let scan = world.f14_scan(WcsMode::TwsMan).unwrap();
+        assert_eq!(scan["selected_half_width_deg"], 10);
+        assert_eq!(scan["estimated_half_width_deg"], 20);
+        assert_eq!(scan["estimated_bars"], 4);
+        assert_eq!(world.f14_scan(WcsMode::Rws).unwrap()["estimated_bars"], 8);
+        assert!(world.f14_scan(WcsMode::TwsAuto).is_none());
+        world.withdraw_f14_bios();
+        assert!(world.f14_scan(WcsMode::Rws).is_none());
+    }
 
     #[test]
     fn bios_withdrawal_keeps_latest_lua_capture_without_settling_it() {

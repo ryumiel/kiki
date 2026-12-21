@@ -110,6 +110,7 @@ func TestNativeQueryPathParity(t *testing.T) {
 		"query_mission":       `{"section":"summary","cursor":null}`,
 		"query_radio_history": "{}", "query_flight_state": "{}", "query_checklist_status": "{}", "query_mission_time": "{}",
 		"query_f14_navigation_status": "{}", "list_f14_navigation_points": "{}", "query_f14_display_status": "{}",
+		"query_f14_stores": "{}",
 	}
 	for _, raw := range catalog["tools"].([]any) {
 		desc := raw.(object)

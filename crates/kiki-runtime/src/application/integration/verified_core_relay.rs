@@ -1051,6 +1051,7 @@ fn retryable_read(message: &Value) -> bool {
                 "query_mission_time"
                     | "query_flight_state"
                     | "query_f14_display_status"
+                    | "query_f14_stores"
                     | "list_f14_navigation_points"
                     | "query_checklist_status"
                     | "query_f14_navigation_status"

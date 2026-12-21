@@ -680,8 +680,8 @@
       "description": "Set the elevation knob to negative 20 percent in RWS or TWS MAN",
       "command_type": "direct",
       "direct_command": {
-        "device": 1,
-        "command": 10034,
+        "device": 62,
+        "command": 3856,
         "value": -0.2
       },
       "voice_feedback": "Requested: Radar elevation knob negative 20 percent",
@@ -693,8 +693,8 @@
       "description": "Center the elevation knob in RWS or TWS MAN",
       "command_type": "direct",
       "direct_command": {
-        "device": 1,
-        "command": 10034,
+        "device": 62,
+        "command": 3856,
         "value": 0
       },
       "voice_feedback": "Requested: Radar elevation knob center",
@@ -706,8 +706,8 @@
       "description": "Set the elevation knob to positive 20 percent in RWS or TWS MAN",
       "command_type": "direct",
       "direct_command": {
-        "device": 1,
-        "command": 10034,
+        "device": 62,
+        "command": 3856,
         "value": 0.2
       },
       "voice_feedback": "Requested: Radar elevation knob positive 20 percent",
@@ -729,6 +729,24 @@
       "voice_feedback": "Requested: set radar azimuth",
       "phrases": ["set radar azimuth to"],
       "keywords": ["radar", "azimuth", "degrees"]
+    },
+    {
+      "id": "JESTER.RADAR_CLSN_TOGGLE",
+      "description": "Toggle collision steering only on an explicit toggle request",
+      "command_type": "direct",
+      "direct_command": { "device": 62, "command": 3882, "value": 1.0 },
+      "voice_feedback": "Requested: toggle collision steering",
+      "phrases": ["toggle collision steering", "toggle clsn"],
+      "keywords": ["toggle", "collision", "steering", "CLSN"]
+    },
+    {
+      "id": "JESTER.RWR_BIT",
+      "description": "Request the radar warning receiver built-in test",
+      "command_type": "direct",
+      "direct_command": { "device": 62, "command": 3841, "value": 1.0 },
+      "voice_feedback": "Requested: RWR built-in test",
+      "phrases": ["run rwr bit", "run radar warning receiver test"],
+      "keywords": ["RWR", "BIT", "test"]
     }
   ]
 }

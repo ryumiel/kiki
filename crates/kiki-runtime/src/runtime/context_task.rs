@@ -288,6 +288,12 @@ fn reduce_at(
                                     at,
                                 );
                             }
+                            model.observe_f14_stores(
+                                &lua,
+                                telemetry.weapon_stations.is_some(),
+                                envelope.registration_id.as_deref(),
+                                at.instant,
+                            );
                             model.observe_f14_azimuth(
                                 telemetry
                                     .f14_azimuth
@@ -1054,7 +1060,7 @@ mod tests {
         let first = relay.refresh("replay", || Some(1)).unwrap().unwrap();
         assert_eq!(first["context"], json!({"aircraft":"F-14B"}));
         let capabilities = first["capabilities"].as_array().unwrap();
-        assert_eq!(capabilities.len(), 13);
+        assert_eq!(capabilities.len(), 14);
         assert!(capabilities
             .iter()
             .any(|tool| tool["id"] == "query_checklist_status" && tool["readOnly"] == true));

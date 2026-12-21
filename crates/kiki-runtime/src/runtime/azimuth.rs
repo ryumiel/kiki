@@ -25,7 +25,7 @@ fn preset(target: i32, width: u8, mode: WcsMode) -> Option<Preset> {
             width: default,
         });
     }
-    if target.abs() + i32::from(width) <= 65 {
+    if target.abs() + i32::from(mode.scan_half_width(width)?) <= 65 {
         return None;
     }
     let (option, center, width) = match target.abs() {
@@ -158,6 +158,10 @@ pub(super) async fn execute(
             .filter(|m| matches!(m, WcsMode::Rws | WcsMode::TwsMan))
             .ok_or("unsupported mode")?;
         let (sample, _, id) = model.f14_azimuth().ok_or("no pilot observation")?;
+        if !mode.permits_azimuth(target.into()) || mode.scan_half_width(sample.half_width).is_none()
+        {
+            return Err("unverified sector for current mode");
+        }
         if sample.wheel != Wheel::Closed {
             return Err("wheel already in use");
         }
@@ -197,7 +201,11 @@ pub(super) async fn execute(
             return Ok(());
         }
     }
-    if target.abs() + i32::from(current.half_width) > 65 {
+    let effective = op
+        .mode
+        .scan_half_width(current.half_width)
+        .ok_or("unknown scan width")?;
+    if target.abs() + i32::from(effective) > 65 {
         return Err("insufficient scan clearance");
     }
     op.step(
@@ -221,6 +229,10 @@ mod tests {
         for mode in [WcsMode::Rws, WcsMode::TwsMan] {
             for width in [10, 20, 40, 65] {
                 for target in -55..=55 {
+                    if !mode.permits_azimuth(target.into()) || mode.scan_half_width(width).is_none()
+                    {
+                        continue;
+                    }
                     if let Some(p) = preset(target, width, mode) {
                         assert!(target == 0 || target.abs() + i32::from(width) > 65);
                         assert!(p.center.abs().max(target.abs()) + i32::from(p.width) <= 65);
@@ -244,5 +256,11 @@ mod tests {
             })
         );
         assert_eq!(preset(0, 10, WcsMode::TwsMan).unwrap().width, 20);
+        assert_eq!(WcsMode::TwsMan.scan_half_width(10), Some(20));
+        assert_eq!(WcsMode::TwsMan.scan_half_width(65), None);
+        for sign in [-1, 1] {
+            assert!(WcsMode::TwsMan.permits_azimuth(sign * 45));
+            assert!(!WcsMode::TwsMan.permits_azimuth(sign * 46));
+        }
     }
 }

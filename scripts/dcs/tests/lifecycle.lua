@@ -592,6 +592,14 @@ test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', 
     displays = nil
     h.env.GetDevice = nil
     eq(capture().f14_azimuth, nil)
+    h.env.LoGetPayloadInfo = function() return {Cannon={shells=0}} end
+    eq(capture().weapon_stations, nil)
+    h.env.LoGetPayloadInfo = function() return {Stations={},Cannon={shells=0}} end
+    local empty = capture()
+    eq(#empty.weapon_stations,0); eq(empty.cannon_shells,0)
+    h.env.LoGetPayloadInfo = function() return {Stations={{count=1}}} end
+    eq(capture().weapon_stations[1].count,1)
+    h.env.LoGetPayloadInfo = nil
     local tid = capture().f14_tid
     assert(tid and tid.available); eq(tid.input, ''); eq(tid.left, "LN 31@35.9'")
     eq(tid.right, "LE 34@30.4'"); eq(tid.track_br, false)

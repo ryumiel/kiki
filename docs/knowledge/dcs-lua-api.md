@@ -834,7 +834,9 @@ Each associated Export capture replaces the previous armament readings.
 `cannon_shells` distinguishes an observed zero from an unavailable or invalid
 count (`null`). The current snapshot represents both missing station data and
 an observed empty list as `[]`. Consumers cannot infer an unarmed aircraft
-from that list alone. Legacy partial Lua updates retain their merge behavior.
+from that list alone. The [Core stores query](../ipc/core-rio.md) preserves
+station presence separately from that snapshot. Legacy partial Lua updates
+retain their merge behavior.
 
 ## Additional APIs observed in stock DCS and VAICOM cockpit/UI scripts
 

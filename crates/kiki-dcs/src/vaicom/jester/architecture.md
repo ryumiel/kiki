@@ -13,7 +13,7 @@ The Heatblur F-14 Tomcat module uses a multi-device architecture for its AI RIO 
 | Device ID | Name | Role |
 |-----------|------|------|
 | 1 | `PROXY` | Routes direct "SET" commands (10000+) to internal RIO handlers. |
-| 62 | `JESTERAI` | Handles radial menu navigation and direct radar/crew interactions (3550-3725). |
+| 62 | `JESTERAI` | Handles radial menu navigation and direct radar/crew interactions, including scan commands 3855 and 3856. |
 
 ## Command Routing
 
@@ -51,11 +51,11 @@ Recheck these counter-assigned IDs against `Cockpit/command_defs.lua` and
 `Input/F-14-Pilot/keyboard/default.lua` when the simulator changes.
 
 The runtime catalog additionally maps auto-designation, pause/resume,
-LANTIRN tracking, radar knobs and channel tuning to device 1. Fixed actions carry catalog
+LANTIRN tracking, fixed azimuth presets and channel tuning to device 1. Fixed actions carry catalog
 values; parameterized `set` entries carry `value_parameter` metadata. The
 [parameter encoder](tuning.rs) validates the catalog-selected encoding: mission
 indexes 1..100, radio presets 1..30, TACAN channels 1..126 with band and mode,
-or absolute radar elevation in whole degrees.
+or absolute radar elevation and azimuth in whole degrees.
 Core retains mapping and raw-value authority; Rio preserves semantic inputs.
 For LANTIRN tracking, zero is reserved for the separate stop action. No mission-object
 existence claim follows from dispatch.
@@ -141,7 +141,18 @@ manual (page 402); the observed entry selection differs from its default.
 These comparisons establish displayed coverage only. The readouts depend
 on flight geometry and are not constants for decoding bar count. In
 particular, a 10° selector does not confirm a 10° TWS sector or clearance
-for a center beyond ±45°. The current worker verifies selectors only.
+for a center beyond ±45°. Core enforces that limit at admission and
+dispatch. The worker checks selector feedback and uses the effective width
+for clearance. It cannot measure antenna movement.
+
+Pilot-seat F-14B RWS checks of JESTERAI 3856 matched TID elevation at
++5°, −3°, +54°, −74° and 0°. Native 3882 changed the CLSN lamp from off to
+on and a second explicit toggle restored off. Native 3841 moved the RWR
+test switch from OFF to BIT and back. Forward lock followed by Break Lock
+produced RWS → PD STT → RWS. The mode lamps cannot identify that target.
+The current mission feed does not attest `AirTargetNN` identities or
+`WaypointZoneNN` coordinates. Neither selected-track text nor a station
+index authorizes a named lock or a waypoint overwrite.
 
 For absolute scan elevation, Core divides negative degrees by 80 and
 nonnegative degrees by 60. In 38 F-14B measurements, all 30 samples in
@@ -170,7 +181,7 @@ The PROXY device listens for commands in the `10000-10099` range. These are defi
 | `CMD_SET_TUNE_ARC182` | 10015 | Tune ARC-182 to a channel preset (0.01-0.30 maps to 01-30). |
 | `CMD_SET_TUNE_TACAN` | 10016 | Tune channel 1–126: positive T/R, negative A/A; value magnitude `(channel*10 + Y-bit)/10000`. |
 | `PROXY_Jester_radar_azimuth` | 10033 | RWS or TWS MAN azimuth knob preset. |
-| `PROXY_Jester_radar_elevation` | 10034 | RWS or TWS MAN elevation preset or absolute scan elevation. |
+| `PROXY_Jester_radar_elevation` | 10034 | Forwarder to 3856; Core uses 3856 directly. |
 
 ## Jester Menu Commands
 

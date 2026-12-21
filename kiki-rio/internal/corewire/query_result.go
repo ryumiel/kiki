@@ -72,7 +72,8 @@ var queryKeys = map[string]string{
 	"query_navigation":            pageKeys + "ownship references geometry",
 	"query_mission":               pageKeys + "mission_id reference_revision section title theatre multiplayer briefing_available details_available meaning excerpt byte_offset excerpt_complete",
 	"query_radio_history":         pageKeys + "records core_instance_id high_watermark oldest_retained_sequence evaluated_mono_ms coverage",
-	"query_f14_display_status":    "wcs tid",
+	"query_f14_display_status":    "wcs tid scan",
+	"query_f14_stores":            "stations cannon_shells",
 	"list_f14_navigation_points":  "availability cockpit_readout_availability slots",
 	"query_f14_navigation_status": "ins jester_entry steering",
 }

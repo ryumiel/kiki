@@ -564,6 +564,8 @@ async fn jester_direct_commands_reach_vaicom_without_menu_actions() {
         ("JESTER.RADAR_LOCK_AHEAD", 3584, 1.0),
         ("JESTER.RADAR_LOCK_AHEAD_ENEMY", 3585, 1.0),
         ("JESTER.RADAR_LOCK_AHEAD_FRIENDLY", 3586, 1.0),
+        ("JESTER.RADAR_CLSN_TOGGLE", 3882, 1.0),
+        ("JESTER.RWR_BIT", 3841, 1.0),
         ("JESTER.UNSILENCE", 3564, 0.0),
     ] {
         let mut harness = CommandHarness::start(fixture()).await;
@@ -1075,7 +1077,9 @@ async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
             let az = crate::core_tools::run_mutation(&world, &mut harness.runtime, &call).unwrap();
             assert_eq!(
                 az["blocked_reason"],
-                if allowed {
+                if mode == "TWS_MAN" {
+                    "AZIMUTH_OUTSIDE_MODE_LIMIT"
+                } else if allowed {
                     "AZIMUTH_PILOT_SAMPLE_OR_CLOSED_WHEEL_REQUIRED"
                 } else {
                     "RWS_OR_TWS_MAN_REQUIRED"
@@ -1104,7 +1108,7 @@ async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
         if allowed {
             assert_eq!(
                 json!(admitted[0])["extsequence"],
-                json!([{"device":1,"command":10034,"value":-0.0375}])
+                json!([{"device":62,"command":3856,"value":-0.0375}])
             );
         }
         for (degrees, value) in [(-74, -0.925), (0, 0.0), (5, 5.0 / 60.0), (54, 0.9)] {
@@ -1120,11 +1124,11 @@ async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
             if allowed {
                 assert_eq!(
                     json!(actions[0])["extsequence"],
-                    json!([{"device":1,"command":10034,"value":value}])
+                    json!([{"device":62,"command":3856,"value":value}])
                 );
             }
         }
-        for (axis, command) in [("AZIMUTH", 10033), ("ELEVATION", 10034)] {
+        for (axis, device, command) in [("AZIMUTH", 1, 10033), ("ELEVATION", 62, 3856)] {
             for (preset, value) in [
                 ("NEGATIVE_20_PERCENT", -0.2),
                 ("CENTER", 0.0),
@@ -1141,7 +1145,7 @@ async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
                 assert_eq!(actions.len(), 1, "{intent}");
                 assert_eq!(
                     json!(actions[0])["extsequence"],
-                    json!([{"device":1,"command":command,"value":value}])
+                    json!([{"device":device,"command":command,"value":value}])
                 );
             }
         }

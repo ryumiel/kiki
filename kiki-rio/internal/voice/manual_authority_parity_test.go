@@ -62,6 +62,9 @@ func TestAuthenticatedManualNativeOtherActionsMatchCLI(t *testing.T) {
 	}{
 		{"checklist", "execute_checklist", `{"intent":"CHK.STARTUP","action":"start"}`},
 		{"jester_navigation", "execute_jester", `{"intent":"JESTER.NAV_WPT_NEXT"}`},
+		{"jester_clock", "execute_jester", `{"intent":"JESTER.RADAR_AZIMUTH_DEGREES","clock_hour":11}`},
+		{"jester_clsn", "execute_jester", `{"intent":"JESTER.RADAR_CLSN_TOGGLE"}`},
+		{"jester_bit", "execute_jester", `{"intent":"JESTER.RWR_BIT"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			route := nativeDCSFixture(t, coreBinary, "ready")
@@ -97,7 +100,11 @@ func TestAuthenticatedManualNativeOtherActionsMatchCLI(t *testing.T) {
 			if !reflect.DeepEqual(result, expected) {
 				t.Fatalf("manual=%v CLI=%v", result, expected)
 			}
-			if result["outcome"] != "blocked" || result["blocked_reason"] != "NOT_IMPLEMENTED" || outcome["result"] != "rejected" {
+			reason := "NOT_IMPLEMENTED"
+			if tc.name == "jester_clock" {
+				reason = "RWS_OR_TWS_MAN_REQUIRED"
+			}
+			if result["outcome"] != "blocked" || result["blocked_reason"] != reason || outcome["result"] != "rejected" {
 				t.Fatalf("simulated boundary unexpectedly reported execution: %v / %v", result, outcome)
 			}
 		})

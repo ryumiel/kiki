@@ -77,15 +77,24 @@ azimuth angle. The knob position alone cannot establish the actual antenna
 direction.
 
 For an explicit absolute scan center use `JESTER.RADAR_AZIMUTH_DEGREES`.
-Accept whole degrees from −55 (left) through +55 (right) in RWS or TWS MAN.
-Ask for an absolute angle for clock or relative requests. Preserve the
-current half-width when the absolute center plus half-width fits within 65°.
+Accept whole degrees from −55 (left) through +55 (right) in RWS and
+−45 through +45 in TWS MAN. For explicit nose-relative clock requests,
+accept 11, 12 or 1 o'clock. Ask for a supported angle for other directions.
+Preserve the current half-width when the absolute center plus effective
+half-width fits within 65°. In TWS MAN the minimum effective half-width
+is 20° even with a 10° selector. Block the unverified 65° TWS setting.
 At zero, restore the mode's default half-width (RWS 40°, TWS MAN 20°).
 When the current width prevents the move, select a same-side Jester preset
 that accommodates the target. Verify both the resulting center and width
 before applying any remaining correction with the native Jester command.
 Only navigate a recognized pilot wheel. If verification fails, leave the
 observed state in place and stop.
+
+Use `JESTER.RADAR_CLSN_TOGGLE` only for an explicit toggle of collision
+steering. It cannot guarantee a requested on/off state. `JESTER.RWR_BIT`
+requests a radar warning receiver self-test. A return of the test switch to
+OFF does not establish a passing result. Never repeat either action to
+verify the outcome.
 
 ## Jester PROXY behavior
 

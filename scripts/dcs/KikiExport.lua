@@ -1002,25 +1002,36 @@ function kiki.sendTelemetry()
         end
 
         -- Armament group (ownship-gated)
-        local ok_payload, pinfo = pcall(LoGetPayloadInfo)
-        if ok_payload and pinfo then
+        local permitted, allowed = pcall(LoIsOwnshipExportAllowed)
+        local ok_payload, pinfo = false, nil
+        if permitted and allowed == true then ok_payload, pinfo = pcall(LoGetPayloadInfo) end
+        if ok_payload and type(pinfo) == 'table' then
             local stations = {}
-            if pinfo.Stations then
+            if type(pinfo.Stations) == 'table' then
                 for idx, station in pairs(pinfo.Stations) do
-                    if station.count and station.count > 0 then
-                        local ok_name, wname = pcall(LoGetNameByType,
-                            station.weapon.level1, station.weapon.level2,
-                            station.weapon.level3, station.weapon.level4)
+                    if type(station) ~= 'table' or type(station.count) ~= 'number'
+                            or station.count < 0 or station.count > 65535 or station.count % 1 ~= 0
+                            or type(idx) ~= 'number' or idx < 0 or idx > 65535 or idx % 1 ~= 0 then
+                        stations = nil
+                        break
+                    end
+                    if station.count > 0 then
+                        local weapon = station.weapon
+                        local ok_name, wname = false, nil
+                        if type(weapon) == 'table' then
+                            ok_name, wname = pcall(LoGetNameByType,
+                                weapon.level1, weapon.level2, weapon.level3, weapon.level4)
+                        end
                         stations[#stations + 1] = {
                             index = idx,
                             count = station.count,
-                            weapon_name = ok_name and wname or nil
+                            weapon_name = ok_name and type(wname) == 'string' and wname or nil
                         }
                     end
                 end
+                payload.weapon_stations = stations
             end
-            payload.weapon_stations = stations
-            if pinfo.Cannon then
+            if type(pinfo.Cannon) == 'table' then
                 payload.cannon_shells = pinfo.Cannon.shells
             end
         end
