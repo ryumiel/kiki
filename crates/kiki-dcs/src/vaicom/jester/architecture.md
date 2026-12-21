@@ -17,6 +17,10 @@ The Heatblur F-14 Tomcat module uses a multi-device architecture for its AI RIO 
 
 ## Command Routing
 
+Apply the [Jester control priority](../../../../../docs/specs/comms-intents/flight-ground-jester-jtac.md#jester-control-priority)
+when choosing catalog mappings. The current dispatcher follows the configured
+mapping for each intent and has no automatic retry across control paths.
+
 For normal Rio requests, Core resolves verified direct mappings from
 `contracts/aircraft/f-14/commands.json` and admits existing `DeviceAction` queue
 messages. The serial VAICOM manager sends each as one `DeviceControl.extsequence`

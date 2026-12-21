@@ -16,6 +16,34 @@
 - Recipient class map: [../../../contracts/intents/_recipient_map.json](../../../contracts/intents/_recipient_map.json)
 
 
+## Jester control priority
+
+The conversation provider passes the pilot's intent and semantic parameters
+through `execute_jester`. Core owns the control path. Keep one tool operation
+for the same pilot request, regardless of how Core carries it out.
+
+When mapping an operation, choose the first verified path that preserves the
+request in the current aircraft, seat and mode:
+
+1. Use a native Jester command.
+2. Use the Jester menu so Jester can coordinate related controls.
+3. Use PROXY for a capability or precision that Jester commands and menu
+   options cannot express.
+4. Use DCS-BIOS writes only for remaining gaps after verifying that the
+   setting persists without fighting Jester or the aircraft systems.
+
+This order guides selection before dispatch. A blocked, failed or unconfirmed
+action does not authorize retrying through another path. Never pause Jester
+implicitly or repeatedly write a setting that the simulator restores.
+DCS-BIOS and Export reads can verify effects at any priority.
+
+For a combined operation, confirm each prerequisite with fresh observations
+before continuing. Stop if the context changes, evidence is missing or stale,
+or the observed state disagrees with the intended intermediate result.
+For example, if a Jester preset must narrow the radar scan before a PROXY
+adjustment, verify the scan width before moving the center. Report any
+confirmed partial change separately from the requested final effect.
+
 ## Jester direct controls
 
 For a supported F-14, `execute_jester` accepts an explicit radar range
