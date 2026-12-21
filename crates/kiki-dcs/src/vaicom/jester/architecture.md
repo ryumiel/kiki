@@ -112,6 +112,16 @@ immediately before `TID_RADEXT_UPPER`. The display reports scan center in
 search and antenna elevation in STT (manual page 363). The graphical azimuth
 limits had no numeric text.
 
+In F-14B pilot-seat tests, JESTERAI 3855 alone set the center knob even
+when the requested sector extended beyond ±65°. RWS (+50°, −40°, +26°)
+retained ±40° and 8 bars; TWS MAN (+50°, −55°, +46°) retained ±20° and
+4 bars. Three observations per request through at least 3.5 seconds showed
+no width change. Sending zero restored the center in all six trials.
+These knob readings cannot establish how the antenna handles the excess.
+The installed `command_defs.lua` and RIO bindings assign scan width to
+RADAR 3441/3443; PROXY 10033 forwards to 3855. No independent JESTERAI
+width command was found. Keep the verified menu step for width changes.
+
 For absolute scan elevation, Core divides negative degrees by 80 and
 nonnegative degrees by 60. In 38 F-14B measurements, all 30 samples in
 the accepted whole-degree range −74 through +54 matched the TID to its
