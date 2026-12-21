@@ -906,6 +906,22 @@ test("browser harness qualification is manual while real scenarios stay routine"
   assert.match(qualification, / {8}if: always\(\)/);
 });
 
+test("macOS preparation checks desktop types once through the production build", () => {
+  const { scripts } = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  assert.match(scripts["typecheck:desktop"], /\btsc --noEmit\b/);
+  const preparation = scripts["validate:macos-preparation"];
+  assert.deepEqual(
+    preparation
+      .split(" && ")
+      .filter((step) =>
+        /--prefix desktop|typecheck:desktop|\btsc\b/.test(step),
+      ),
+    ["npm --prefix desktop test", "npm --prefix desktop run build"],
+  );
+});
+
 test("desktop build owns type checking and failures block Code Gate", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
