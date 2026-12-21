@@ -952,6 +952,26 @@
         "name": "degrees",
         "encoding": "radar_elevation_degrees"
       }
+    },
+    {
+      "id": "JESTER.RADAR_AZIMUTH_DEGREES",
+      "name": "radar_azimuth_degrees",
+      "category": "radar",
+      "command_type": "set",
+      "device_id": 62,
+      "command_id": 3855,
+      "value": null,
+      "sequence": null,
+      "label": "Set radar azimuth in degrees",
+      "description": "Set absolute scan center in RWS or TWS MAN, integer degrees -55 to +55, right positive",
+      "voice_feedback": "Requested: set radar azimuth",
+      "triggers": ["set radar azimuth to"],
+      "verified": true,
+      "slots": ["degrees"],
+      "value_parameter": {
+        "name": "degrees",
+        "encoding": "radar_azimuth_degrees"
+      }
     }
   ]
 }

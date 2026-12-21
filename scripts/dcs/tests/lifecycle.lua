@@ -581,6 +581,17 @@ test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', 
         end
         return assert(latest)
     end
+    h.env.GetDevice = function(id)
+        eq(id, 0)
+        return {get_argument_value = function(_, n) return ({[80]=2/3, [82]=-0.25})[n] end}
+    end
+    local az = assert(capture().f14_azimuth)
+    eq(az.wheel, 'closed'); eq(az.center, -0.25); eq(az.half_width, 40)
+    displays = {[28]='unrecognized menu'}
+    eq(capture().f14_azimuth.wheel, 'other')
+    displays = nil
+    h.env.GetDevice = nil
+    eq(capture().f14_azimuth, nil)
     local tid = capture().f14_tid
     assert(tid and tid.available); eq(tid.input, ''); eq(tid.left, "LN 31@35.9'")
     eq(tid.right, "LE 34@30.4'"); eq(tid.track_br, false)

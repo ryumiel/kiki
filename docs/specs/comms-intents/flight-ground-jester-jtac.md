@@ -76,6 +76,17 @@ degrees”, ask for the absolute setting. Do not round, clamp or infer an
 azimuth angle. The knob position alone cannot establish the actual antenna
 direction.
 
+For an explicit absolute scan center use `JESTER.RADAR_AZIMUTH_DEGREES`.
+Accept whole degrees from −55 (left) through +55 (right) in RWS or TWS MAN.
+Ask for an absolute angle for clock or relative requests. Preserve the
+current half-width when the absolute center plus half-width fits within 65°.
+At zero, restore the mode's default half-width (RWS 40°, TWS MAN 20°).
+When the current width prevents the move, select a same-side Jester preset
+that accommodates the target. Verify both the resulting center and width
+before applying any remaining correction with the native Jester command.
+Only navigate a recognized pilot wheel. If verification fails, leave the
+observed state in place and stop.
+
 ## Jester PROXY behavior
 
 Jester commands use ICS and retain the existing routing, eligibility and queue

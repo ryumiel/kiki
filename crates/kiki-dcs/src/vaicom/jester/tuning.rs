@@ -48,6 +48,19 @@ pub fn parameter_value(
         .and_then(Value::as_object)
         .ok_or_else(|| invalid("Missing command parameters"))?;
     let allowed: &[&str] = match (name, encoding) {
+        ("degrees", "radar_azimuth_degrees") => {
+            let degrees = payload
+                .get(name)
+                .and_then(Value::as_i64)
+                .filter(|d| (-55..=55).contains(d))
+                .ok_or_else(|| {
+                    invalid("Expected absolute radar azimuth in whole degrees -55..55")
+                })?;
+            if payload.keys().any(|k| k != name && k != "input") {
+                return Err(invalid("Unexpected radar azimuth parameter"));
+            }
+            return Ok(degrees as f64 / 65.0);
+        }
         ("degrees", "radar_elevation_degrees") => {
             let degrees = payload
                 .get(name)

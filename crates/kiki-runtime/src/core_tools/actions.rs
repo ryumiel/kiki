@@ -29,8 +29,8 @@ pub(super) fn comm_descriptor() -> Value {
 pub(super) fn catalog() -> [Value; 2] {
     [
         descriptor("execute_checklist", "CHK.", "Start, advance, or abort a named checklist on explicit request. Pausing speech does not change the checklist.", json!({"action":{"type":"string","enum":["start","advance","abort"]}}), &["intent","action"]),
-        descriptor("execute_jester", "JESTER.", "Request one explicit F-14 Jester action. ARC-182: channel 1-30. Read steering via navigation status. Clarify unclear ranges or steerpoints. Crew check uses intercom. Lock ahead requires explicit forward intent; preserve enemy/friendly, never substitute for a named target or bearing. RWS or TWS MAN only: center or signed 20% knobs; RADAR_ELEVATION_DEGREES requires absolute degrees (-74..54). Reject relative moves, azimuth angles and clock directions. Never switch modes implicitly.", json!({
-            "degrees":{"type":"integer","minimum":-74,"maximum":54},
+        descriptor("execute_jester", "JESTER.", "Request one explicit F-14 Jester action. ARC-182: channel 1-30. Read steering via navigation status. Clarify unclear ranges or steerpoints. Crew check uses intercom. Lock ahead requires explicit forward intent; preserve enemy/friendly, never substitute for a named target or bearing. RWS or TWS MAN only: center or signed 20% knobs; RADAR_ELEVATION_DEGREES requires absolute degrees (-74..54), RADAR_AZIMUTH_DEGREES (-55..55, right positive). Reject relative moves and clock directions. Never switch modes implicitly.", json!({
+            "degrees":{"type":"integer","minimum":-74,"maximum":55},
             "index":{"type":"integer","minimum":1,"maximum":100},"channel":{"type":"integer","minimum":1,"maximum":126},
             "band":{"type":"string","enum":["X","Y"]},"mode":{"type":"string","enum":["TR","AA"]}
         }), &["intent"])
@@ -44,6 +44,13 @@ fn valid_jester(intent: &str, args: &Map<String, Value>) -> bool {
             .is_some_and(|n| (1..=max).contains(&n))
     };
     match intent {
+        "JESTER.RADAR_AZIMUTH_DEGREES" => {
+            args.len() == 1
+                && args
+                    .get("degrees")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|d| (-55..=55).contains(&d))
+        }
         "JESTER.RADAR_ELEVATION_DEGREES" => {
             args.len() == 1
                 && args

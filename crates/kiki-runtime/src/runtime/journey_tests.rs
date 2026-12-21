@@ -1023,6 +1023,19 @@ async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
     assert!(harness.actions_until_completion().await.is_empty());
 
     let elevation = "JESTER.RADAR_ELEVATION_DEGREES";
+    let azimuth = "JESTER.RADAR_AZIMUTH_DEGREES";
+    for payload in [
+        json!({}),
+        json!({"degrees":-56}),
+        json!({"degrees":56}),
+        json!({"degrees":1.5}),
+        json!({"degrees":0,"sequence":[4,1]}),
+        json!({"degrees":20,"relative":true}),
+        json!({"degrees":0,"value":0}),
+    ] {
+        let result = dispatch_jester(&mut harness, azimuth, payload).await;
+        assert_eq!(result.blocked_reason.as_deref(), Some("INVALID_ARGUMENTS"));
+    }
     for payload in [
         json!({}),
         json!({"degrees":-75}),
@@ -1058,6 +1071,16 @@ async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
             world.observe_f14_bios(&lamps, &names, now);
             assert!(world.f14_display_status().wcs.mode.is_some(), "{mode}");
             let mut call = request.clone();
+            call["arguments"] = json!({"intent":azimuth,"degrees":55});
+            let az = crate::core_tools::run_mutation(&world, &mut harness.runtime, &call).unwrap();
+            assert_eq!(
+                az["blocked_reason"],
+                if allowed {
+                    "AZIMUTH_PILOT_SAMPLE_OR_CLOSED_WHEEL_REQUIRED"
+                } else {
+                    "RWS_OR_TWS_MAN_REQUIRED"
+                }
+            );
             call["arguments"] = json!({"intent":elevation,"degrees":-3});
             let tool =
                 crate::core_tools::run_mutation(&world, &mut harness.runtime, &call).unwrap();

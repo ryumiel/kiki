@@ -81,10 +81,11 @@ pub(crate) const SCOPED_INTENTS: &[&str] = &[
     "JESTER.RADAR_ELEVATION_CENTER",
     "JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT",
     "JESTER.RADAR_ELEVATION_DEGREES",
+    "JESTER.RADAR_AZIMUTH_DEGREES",
 ];
 
 pub(crate) fn is_radar_knob(device: u32, command: u32) -> bool {
-    matches!((device, command), (1, 10033 | 10034))
+    matches!((device, command), (1, 10033 | 10034) | (62, 3855))
 }
 
 pub(crate) fn radar_knobs_available(mode: Option<kiki_core::f14_display::WcsMode>) -> bool {

@@ -761,6 +761,49 @@ local function sampleIndicator(index)
     return tree, readSeconds(LoGetModelTime)
 end
 
+-- Only recognize the verified English pilot wheel layouts. Indicator 28
+-- contains multiline labels, so split on element boundaries rather than lines.
+local function azimuthWheel(raw)
+    if type(raw) ~= 'string' or #raw > 32768 then return nil end
+    if raw == '' then return 'closed' end
+    local labels = {}
+    local divider = string.rep('-', 41) .. '\n'
+    raw = raw:gsub('\r', '')
+    if raw:sub(1, #divider) ~= divider then return 'other' end
+    local start = #divider + 1
+    while start <= #raw do
+        local nextBlock = raw:find(divider, start, true) or (#raw + 1)
+        local block = raw:sub(start, nextBlock - 1)
+        start = nextBlock + #divider
+        local value = block:match('^[^\n]+\n(.*)$')
+        if value then
+            value = value:gsub('children are {.*', ''):gsub('}', ''):gsub('%s+', ' '):match('^%s*(.-)%s*$')
+            if value ~= '' then labels[#labels + 1] = value end
+        end
+    end
+    local text = table.concat(labels, '|')
+    local keys = '|1|PRESS|2|PRESS|3|PRESS|4|PRESS|5|PRESS|6|PRESS|7|PRESS|8|PRESS'
+    if text == 'JESTER|CONTEXTUAL MENU|SPOT|STT LOCK|RADAR|SCAN ELEVATION|RADAR|SCAN AZIMUTH|RADAR|TID RANGE|RADAR|RADAR SETTINGS|RADAR|WITHIN VISUAL RANGE|RADAR|GO SILENT|RADAR' .. keys then
+        return 'contextual'
+    end
+    if text == 'JESTER|SCAN AZIMUTH|CENTER|RADAR|RIGHT 20°|RADAR|RIGHT 40°|RADAR|RIGHT 55°|RADAR|AUTO EL AND AZ|RADAR|LEFT 55°|RADAR|LEFT 40°|RADAR|LEFT 20°|RADAR' .. keys then
+        return 'azimuth'
+    end
+    return 'other'
+end
+
+local function captureAzimuth()
+    if not LoIsOwnshipExportAllowed() then return nil end
+    local wheel = azimuthWheel(list_indication(28))
+    if not wheel then return nil end
+    local dev = GetDevice(0)
+    local center, width = dev:get_argument_value(82), dev:get_argument_value(80) * 3
+    local index = math.floor(width + 0.5)
+    if not (center >= -1 and center <= 1 and index >= 0 and index <= 3
+            and math.abs(width - index) < 0.01) then return nil end
+    return {wheel = wheel, center = center, half_width = ({10, 20, 40, 65})[index + 1]}
+end
+
 local function captureF14NavigationDisplays(tidOk, tidRaw, tidTime)
     local result = {}
     local tree = tidOk and indicatorTree(tidRaw) or nil
@@ -1011,6 +1054,10 @@ function kiki.sendTelemetry()
         end
         local aircraft = type(payload.aircraft_type) == 'string' and payload.aircraft_type:lower()
         if aircraft == 'f-14b' or aircraft == 'f-14a-135-gr' or aircraft == 'f-14a-135-gr-early' then
+            if payload.seat_index == 0 then
+                local okAz, az = pcall(captureAzimuth)
+                if okAz then payload.f14_azimuth = az end
+            end
             local okTid, tidRaw = pcall(list_indication, 4)
             local tidTime = readSeconds(LoGetModelTime)
             payload.f14_tid = captureF14Tid(okTid, tidRaw)

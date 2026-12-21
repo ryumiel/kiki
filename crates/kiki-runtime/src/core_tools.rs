@@ -418,7 +418,7 @@ pub(crate) fn run_mutation(
     let Some(tool) = actions::request(world, request) else {
         return Ok(Value::Null);
     };
-    if name == "execute_jester"
+    let radar_block = if name == "execute_jester"
         && kiki_core::aircraft::AircraftCommands::load_f14()
             .lookup_by_intent_id(&tool.intent)
             .and_then(|entry| entry.device_id.zip(entry.command_id))
@@ -427,21 +427,30 @@ pub(crate) fn run_mutation(
             })
         && !crate::runtime::dcs_attachment::radar_knobs_available(
             world.f14_display_status().wcs.mode,
-        )
+        ) {
+        Some("RWS_OR_TWS_MAN_REQUIRED")
+    } else if tool.intent == "JESTER.RADAR_AZIMUTH_DEGREES"
+        && world
+            .f14_azimuth()
+            .is_none_or(|(s, _, _)| s.wheel != kiki_core::f14_display::Wheel::Closed)
     {
+        Some("AZIMUTH_PILOT_SAMPLE_OR_CLOSED_WHEEL_REQUIRED")
+    } else {
+        None
+    };
+    if let Some(reason) = radar_block {
         use kiki_core::contracts::{ToolOutcome, ToolResponse};
-        const REASON: &str = "RWS_OR_TWS_MAN_REQUIRED";
         runtime.publish_result(crate::live_feedback::ResultFact::Action {
             intent: &tool.intent,
             outcome: ToolOutcome::Blocked,
-            reason: Some(REASON),
+            reason: Some(reason),
             trace: tool.trace_id.as_deref(),
         });
         return Ok(serde_json::to_value(ToolResponse {
             outcome: Some(ToolOutcome::Blocked),
             version: tool.version,
             executed: false,
-            blocked_reason: Some(REASON.into()),
+            blocked_reason: Some(reason.into()),
             suggestions: None,
             trace_id: tool.trace_id,
             timestamp: None,

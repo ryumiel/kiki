@@ -1,3 +1,4 @@
+mod azimuth;
 mod context_task;
 pub(crate) mod dcs_attachment;
 #[cfg(test)]

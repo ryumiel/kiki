@@ -178,6 +178,14 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                             warn!("Device action blocked: missing or non-finite value");
                             continue;
                         };
+                        if (payload.device, payload.command) == (62, 3855) {
+                            if !bound {
+                                warn!("Azimuth requires a bound pilot context");
+                            } else if let Err(reason) = super::azimuth::execute(&world_model, vaicom_client, value).await {
+                                warn!("Azimuth stopped: {reason}");
+                            }
+                            continue;
+                        }
                         let command = kiki_dcs::vaicom::protocol::VaicomCommand::DeviceControl {
                             device: None,
                             command: None,

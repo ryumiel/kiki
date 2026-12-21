@@ -58,6 +58,7 @@ pub(super) struct F14DisplayState {
     last_bios_receipt: Option<Instant>,
     bios: HashMap<String, BiosField>,
     tid: Option<TidObservation>,
+    azimuth: Option<(kiki_core::f14_display::AzimuthSample, Instant, String)>,
     pending: VecDeque<TidObservation>,
     settled: VecDeque<TidObservation>,
 }
@@ -488,6 +489,30 @@ impl WorldModel {
             });
         }
         samples
+    }
+
+    pub fn observe_f14_azimuth(
+        &mut self,
+        sample: Option<kiki_core::f14_display::AzimuthSample>,
+        registration: Option<&str>,
+        at: Instant,
+    ) {
+        self.f14_display.azimuth = sample.zip(registration).and_then(|(sample, id)| {
+            (self.f14_display.binding.as_ref() == Some(&self.context.lifecycle.binding())
+                && self.observations.registration(SOURCE_DCS_LUA) == Some(id)
+                && (-1.0..=1.0).contains(&sample.center)
+                && matches!(sample.half_width, 10 | 20 | 40 | 65))
+            .then(|| (sample, at, id.to_owned()))
+        });
+    }
+
+    pub fn f14_azimuth(&self) -> Option<(kiki_core::f14_display::AzimuthSample, Instant, &str)> {
+        let (sample, at, id) = self.f14_display.azimuth.as_ref()?;
+        (self.context.player_available()
+            && self.f14_display.binding.as_ref() == Some(&self.context.lifecycle.binding())
+            && self.observations.registration(SOURCE_DCS_LUA) == Some(id.as_str())
+            && at.elapsed() < Duration::from_millis(500))
+        .then_some((*sample, *at, id))
     }
 
     pub fn observe_f14_tid(

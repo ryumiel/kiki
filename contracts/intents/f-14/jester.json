@@ -721,6 +721,14 @@
       "voice_feedback": "Requested: set radar elevation",
       "phrases": ["set radar elevation to"],
       "keywords": ["radar", "elevation", "degrees"]
+    },
+    {
+      "id": "JESTER.RADAR_AZIMUTH_DEGREES",
+      "description": "Set absolute scan center in RWS or TWS MAN, integer degrees -55 to +55, right positive",
+      "command_type": "set",
+      "voice_feedback": "Requested: set radar azimuth",
+      "phrases": ["set radar azimuth to"],
+      "keywords": ["radar", "azimuth", "degrees"]
     }
   ]
 }

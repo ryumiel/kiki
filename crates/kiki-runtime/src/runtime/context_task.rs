@@ -288,6 +288,13 @@ fn reduce_at(
                                     at,
                                 );
                             }
+                            model.observe_f14_azimuth(
+                                telemetry
+                                    .f14_azimuth
+                                    .filter(|_| telemetry.seat_index == Some(0)),
+                                envelope.registration_id.as_deref(),
+                                at.instant,
+                            );
                         }
                     }
                     published = true;
@@ -812,6 +819,12 @@ mod tests {
             .unwrap();
             let telemetry = kiki_dcs::dcs_lua::TelemetryPayload {
                 aircraft_type: Some("F-14B".into()),
+                seat_index: Some(if available { 0 } else { 1 }),
+                f14_azimuth: Some(kiki_core::f14_display::AzimuthSample {
+                    center: 0.0,
+                    half_width: 40,
+                    wheel: kiki_core::f14_display::Wheel::Closed,
+                }),
                 f14_nav_displays: Some(kiki_core::f14_nav_display::F14NavDisplays {
                     tid: kiki_core::f14_nav_display::F14TidNav {
                         available,
@@ -851,6 +864,9 @@ mod tests {
         let nav = model.f14_navigation_status();
         assert_eq!(nav["ins"]["tid_mode"], "IN");
         assert_eq!(nav["ins"]["tid_mode_observed_at"]["model_time_s"], 42.0);
+        assert_eq!(model.f14_azimuth().unwrap().0.half_width, 40);
+        apply_producer_event(&mut model, capture(5, "pilot", false));
+        assert!(model.f14_azimuth().is_none());
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]

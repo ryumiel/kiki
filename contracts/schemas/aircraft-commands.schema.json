@@ -154,7 +154,9 @@
             {
               "properties": {
                 "name": { "const": "degrees" },
-                "encoding": { "const": "radar_elevation_degrees" }
+                "encoding": {
+                  "enum": ["radar_elevation_degrees", "radar_azimuth_degrees"]
+                }
               },
               "required": ["name", "encoding"]
             },
@@ -190,7 +192,8 @@
                 "lantirn_mission_index",
                 "arc182_preset",
                 "tacan_channel",
-                "radar_elevation_degrees"
+                "radar_elevation_degrees",
+                "radar_azimuth_degrees"
               ]
             }
           }

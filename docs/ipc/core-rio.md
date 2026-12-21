@@ -632,7 +632,12 @@ intent to `execute_jester`. For an absolute scan elevation, pass
 `{"intent":"JESTER.RADAR_ELEVATION_DEGREES","degrees":-3}`. The required
 `degrees` argument is an integer from −74 through +54. Core rejects out-of-range
 values and extra parameters such as `relative` or `value`.
-For both kinds of request Core returns `blocked` with `RWS_OR_TWS_MAN_REQUIRED`
+For an absolute azimuth, pass `{"intent":"JESTER.RADAR_AZIMUTH_DEGREES","degrees":50}`.
+Use integer degrees from −55 through +55, positive right. Core requires a fresh
+pilot Export sample and a closed Jester wheel; otherwise it blocks with
+`AZIMUTH_PILOT_SAMPLE_OR_CLOSED_WHEEL_REQUIRED`. A `queued` response confirms
+admission only. See [Jester controls](../specs/comms-intents/flight-ground-jester-jtac.md#jester-direct-controls).
+For all radar knob requests Core returns `blocked` with `RWS_OR_TWS_MAN_REQUIRED`
 if it cannot confirm RWS or TWS MAN at tool admission. The worker drops a
 queued operation if neither mode is confirmed at dispatch.
 

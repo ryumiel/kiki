@@ -21,6 +21,18 @@ Apply the [Jester control priority](../../../../../docs/specs/comms-intents/flig
 when choosing catalog mappings. The current dispatcher follows the configured
 mapping for each intent and has no automatic retry across control paths.
 
+For absolute azimuth the serial worker uses JESTERAI 3855 (degrees / 65).
+The optional `f14_azimuth` Export sample pairs cockpit arguments 82 and 80
+with the classified Indicator 28 wheel in the same pilot capture. Only the
+verified English contextual and scan azimuth layouts permit menu selection.
+Each step requires a fresh sample from the same registration, unchanged
+WCS mode and a bound client. A missing update stops the operation; the
+worker logs confirmed intermediate presets and subsequent interruptions.
+Indicator 28 also shows Jester subtitles. A nonempty unrecognized display
+can therefore block admission during a callout. After selecting a preset,
+allow up to six seconds for the reply to clear and the knobs to settle.
+Send no correction until a closed wheel and both target settings are observed.
+
 For normal Rio requests, Core resolves verified direct mappings from
 `contracts/aircraft/f-14/commands.json` and admits existing `DeviceAction` queue
 messages. The serial VAICOM manager sends each as one `DeviceControl.extsequence`

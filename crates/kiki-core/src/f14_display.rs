@@ -6,6 +6,23 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wheel {
+    Closed,
+    Contextual,
+    Azimuth,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AzimuthSample {
+    pub wheel: Wheel,
+    pub center: f64,
+    pub half_width: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TidSample {
