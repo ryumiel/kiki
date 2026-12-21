@@ -144,6 +144,55 @@ describe("CallabilityView", () => {
     expect(screen.queryByText("ATC.CMD2")).toBeNull();
   });
 
+  it.each([
+    "",
+    "request",
+  ])("clears only a vanished projected class with search %j", (search) => {
+    const atc = makeEntry({ id: "ATC.REQUEST_TAKEOFF" });
+    const awacs = makeEntry({
+      id: "AWACS.REQUEST_PICTURE",
+      recipient_class: "AWACS",
+    });
+    const { rerender } = render(<CallabilityView projection={[atc, awacs]} />);
+    const selector = screen.getByRole("combobox") as HTMLSelectElement;
+    const input = screen.getByRole("searchbox") as HTMLInputElement;
+    fireEvent.change(selector, { target: { value: "ATC" } });
+    fireEvent.change(input, { target: { value: search } });
+
+    rerender(
+      <CallabilityView projection={[{ ...atc, callable: false }, awacs]} />,
+    );
+    expect(selector.value).toBe("ATC");
+    expect(screen.getByText(atc.id)).toBeTruthy();
+    expect(screen.queryByText(awacs.id)).toBeNull();
+
+    rerender(<CallabilityView projection={[awacs]} />);
+    expect(selector.selectedOptions[0].textContent).toBe("All Classes");
+    expect(input.value).toBe(search);
+    expect(screen.queryByText("No commands match your search.")).toBeNull();
+    expect(screen.getByText(awacs.id)).toBeTruthy();
+    expect(screen.queryByText(atc.id)).toBeNull();
+
+    rerender(<CallabilityView projection={[atc, awacs]} />);
+    expect(selector.value).toBe("");
+    expect(screen.getByText(atc.id)).toBeTruthy();
+    expect(screen.getByText(awacs.id)).toBeTruthy();
+  });
+
+  it("keeps a fixed class and displays externally filtered results", async () => {
+    mockListCapabilities.mockResolvedValue([makeEntry()]);
+    await act(async () => {
+      render(<CallabilityView />);
+    });
+    const selector = screen.getByRole("combobox") as HTMLSelectElement;
+    await act(async () => {
+      fireEvent.change(selector, { target: { value: "AWACS" } });
+    });
+    expect(mockListCapabilities).toHaveBeenLastCalledWith("AWACS");
+    expect(selector.value).toBe("AWACS");
+    expect(screen.getByText("TEST.COMMAND")).toBeTruthy();
+  });
+
   it("polls for updates every 2 seconds", async () => {
     mockListCapabilities.mockResolvedValue([]);
     await act(async () => {

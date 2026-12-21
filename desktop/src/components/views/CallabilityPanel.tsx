@@ -92,6 +92,10 @@ export function CallabilityPanel({
   const classes =
     recipientClasses ??
     [...new Set(entries.flatMap((e) => e.recipient_class ?? []))].sort();
+  if (filterByClass && selectedClass && !classes.includes(selectedClass)) {
+    setSelectedClass("");
+  }
+
   function changeClass(value: RecipientClass | "") {
     setSelectedClass(value);
     onClassChange?.(value);
