@@ -80,6 +80,7 @@ pub(crate) const SCOPED_INTENTS: &[&str] = &[
     "JESTER.RADAR_ELEVATION_NEGATIVE_20_PERCENT",
     "JESTER.RADAR_ELEVATION_CENTER",
     "JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT",
+    "JESTER.RADAR_ELEVATION_DEGREES",
 ];
 
 pub(crate) fn is_radar_knob(device: u32, command: u32) -> bool {

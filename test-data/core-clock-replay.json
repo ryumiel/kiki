@@ -489,7 +489,7 @@
         "id": "execute_jester",
         "readOnly": false,
         "tool": {
-          "description": "Request one explicit F-14 Jester action. ARC-182 preset: channel 1-30. Read steering via navigation status. Clarify ambiguous ranges or steerpoints. Crew check uses intercom. Lock ahead requires an explicit forward request; preserve enemy/friendly qualifiers. Never substitute for a named target or bearing. Azimuth/elevation knobs: RWS or TWS MAN only, explicit center or signed 20 percent. Never convert degrees or clock directions, or change modes implicitly.",
+          "description": "Request one explicit F-14 Jester action. ARC-182: channel 1-30. Read steering via navigation status. Clarify unclear ranges or steerpoints. Crew check uses intercom. Lock ahead requires explicit forward intent; preserve enemy/friendly, never substitute for a named target or bearing. RWS or TWS MAN only: center or signed 20% knobs; RADAR_ELEVATION_DEGREES requires absolute degrees (-74..54). Reject relative moves, azimuth angles and clock directions. Never switch modes implicitly.",
           "name": "execute_jester",
           "parameters": {
             "additionalProperties": false,
@@ -504,6 +504,11 @@
               "channel": {
                 "maximum": 126,
                 "minimum": 1,
+                "type": "integer"
+              },
+              "degrees": {
+                "maximum": 54,
+                "minimum": -74,
                 "type": "integer"
               },
               "index": {
@@ -572,7 +577,8 @@
                   "JESTER.RADAR_AZIMUTH_POSITIVE_20_PERCENT",
                   "JESTER.RADAR_ELEVATION_NEGATIVE_20_PERCENT",
                   "JESTER.RADAR_ELEVATION_CENTER",
-                  "JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT"
+                  "JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT",
+                  "JESTER.RADAR_ELEVATION_DEGREES"
                 ],
                 "type": "string"
               },

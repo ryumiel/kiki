@@ -29,7 +29,8 @@ pub(super) fn comm_descriptor() -> Value {
 pub(super) fn catalog() -> [Value; 2] {
     [
         descriptor("execute_checklist", "CHK.", "Start, advance, or abort a named checklist on explicit request. Pausing speech does not change the checklist.", json!({"action":{"type":"string","enum":["start","advance","abort"]}}), &["intent","action"]),
-        descriptor("execute_jester", "JESTER.", "Request one explicit F-14 Jester action. ARC-182 preset: channel 1-30. Read steering via navigation status. Clarify ambiguous ranges or steerpoints. Crew check uses intercom. Lock ahead requires an explicit forward request; preserve enemy/friendly qualifiers. Never substitute for a named target or bearing. Azimuth/elevation knobs: RWS or TWS MAN only, explicit center or signed 20 percent. Never convert degrees or clock directions, or change modes implicitly.", json!({
+        descriptor("execute_jester", "JESTER.", "Request one explicit F-14 Jester action. ARC-182: channel 1-30. Read steering via navigation status. Clarify unclear ranges or steerpoints. Crew check uses intercom. Lock ahead requires explicit forward intent; preserve enemy/friendly, never substitute for a named target or bearing. RWS or TWS MAN only: center or signed 20% knobs; RADAR_ELEVATION_DEGREES requires absolute degrees (-74..54). Reject relative moves, azimuth angles and clock directions. Never switch modes implicitly.", json!({
+            "degrees":{"type":"integer","minimum":-74,"maximum":54},
             "index":{"type":"integer","minimum":1,"maximum":100},"channel":{"type":"integer","minimum":1,"maximum":126},
             "band":{"type":"string","enum":["X","Y"]},"mode":{"type":"string","enum":["TR","AA"]}
         }), &["intent"])
@@ -43,6 +44,15 @@ fn valid_jester(intent: &str, args: &Map<String, Value>) -> bool {
             .is_some_and(|n| (1..=max).contains(&n))
     };
     match intent {
+        "JESTER.RADAR_ELEVATION_DEGREES" => {
+            args.len() == 1
+                && args
+                    .get("degrees")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|d| {
+                        kiki_dcs::vaicom::jester::tuning::ELEVATION_DEGREES.contains(&d)
+                    })
+        }
         "JESTER.LANTIRN_TRACK_UNIT" | "JESTER.LANTIRN_TRACK_ZONE" => {
             args.len() == 1 && in_range("index", 100)
         }
@@ -64,6 +74,12 @@ fn jester_rejects_unqualified_scan_angles_and_raw_overrides() {
     for arguments in [
         json!({"intent":"JESTER.RADAR_AZIMUTH","clock":10}),
         json!({"intent":"JESTER.RADAR_ELEVATION","degrees":5}),
+        json!({"intent":"JESTER.RADAR_ELEVATION_DEGREES"}),
+        json!({"intent":"JESTER.RADAR_ELEVATION_DEGREES","degrees":-75}),
+        json!({"intent":"JESTER.RADAR_ELEVATION_DEGREES","degrees":55}),
+        json!({"intent":"JESTER.RADAR_ELEVATION_DEGREES","degrees":1.5}),
+        json!({"intent":"JESTER.RADAR_ELEVATION_DEGREES","degrees":"5"}),
+        json!({"intent":"JESTER.RADAR_ELEVATION_DEGREES","degrees":5,"relative":true}),
         json!({"intent":"JESTER.RADAR_AZIMUTH_CENTER","clock":10}),
         json!({"intent":"JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT","value":0.5}),
         json!({"intent":"JESTER.RADAR_RANGE_AUTO","azimuth":-60}),

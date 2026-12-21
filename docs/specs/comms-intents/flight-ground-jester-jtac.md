@@ -41,7 +41,12 @@ In confirmed RWS or TWS MAN, a pilot can select center or an absolute signed 20 
 position on either the azimuth or elevation knob. Each preset changes one
 axis. Do not infer a preset from a clock direction, degrees, an unsigned
 percentage or a relative movement. Never switch radar modes implicitly.
-The knob position alone cannot establish the actual antenna direction.
+For an explicit absolute elevation such as “set radar elevation to minus three
+degrees”, use `JESTER.RADAR_ELEVATION_DEGREES` with `degrees: -3`. Accept
+whole degrees from −74 to +54 in the same two modes. For “raise by three
+degrees”, ask for the absolute setting. Do not round, clamp or infer an
+azimuth angle. The knob position alone cannot establish the actual antenna
+direction.
 
 ## Jester PROXY behavior
 

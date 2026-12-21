@@ -34,13 +34,14 @@ and ground/aircraft stabilization (3587–3588) to single device 62 presses.
 Recheck these counter-assigned IDs against `Cockpit/command_defs.lua` and
 `Input/F-14-Pilot/keyboard/default.lua` when the simulator changes.
 
-The runtime catalog additionally maps auto-designation, pause/resume and
-LANTIRN tracking and channel tuning to device 1. Fixed actions carry catalog
+The runtime catalog additionally maps auto-designation, pause/resume,
+LANTIRN tracking, radar knobs and channel tuning to device 1. Fixed actions carry catalog
 values; parameterized `set` entries carry `value_parameter` metadata. The
 [parameter encoder](tuning.rs) validates the catalog-selected encoding: mission
-indexes 1..100, radio presets 1..30, or TACAN channels 1..126 with band and mode.
+indexes 1..100, radio presets 1..30, TACAN channels 1..126 with band and mode,
+or absolute radar elevation in whole degrees.
 Core retains mapping and raw-value authority; Rio preserves semantic inputs.
-Zero is reserved for the separate tracking stop action. No mission-object
+For LANTIRN tracking, zero is reserved for the separate stop action. No mission-object
 existence claim follows from dispatch.
 
 The legacy `JesterCommand` enum/controller remains a separate fixed-command
@@ -93,7 +94,15 @@ elevation did not accumulate. In both modes, `list_indication(4)` showed
 −16.0°, 0.0° and +12.0° for those elevation presets in the tactical symbols
 immediately before `TID_RADEXT_UPPER`. The display reports scan center in
 search and antenna elevation in STT (manual page 363). The graphical azimuth
-limits had no numeric text. These samples do not establish a general conversion.
+limits had no numeric text.
+
+For absolute scan elevation, Core divides negative degrees by 80 and
+nonnegative degrees by 60. In 38 F-14B measurements, all 30 samples in
+the accepted whole-degree range −74 through +54 matched the TID to its
+0.1° resolution. At PROXY inputs −1 and +1, RWS (8 bars) displayed −74.2°
+and +54.2°, while TWS MAN (4 bars) displayed −76.8° and +56.8°. These
+observations vary both mode and bar count. Core rejects requests beyond the
+shared whole-degree range. A queued request does not confirm a TID reading.
 
 In TWS AUTO the WCS can take over the scan pattern when tracks are present
 (manual page 402). During a live F-14B test, the elevation knob moved to
@@ -114,7 +123,7 @@ The PROXY device listens for commands in the `10000-10099` range. These are defi
 | `CMD_SET_TUNE_ARC182` | 10015 | Tune ARC-182 to a channel preset (0.01-0.30 maps to 01-30). |
 | `CMD_SET_TUNE_TACAN` | 10016 | Tune channel 1–126: positive T/R, negative A/A; value magnitude `(channel*10 + Y-bit)/10000`. |
 | `PROXY_Jester_radar_azimuth` | 10033 | RWS or TWS MAN azimuth knob preset. |
-| `PROXY_Jester_radar_elevation` | 10034 | RWS or TWS MAN elevation knob preset. |
+| `PROXY_Jester_radar_elevation` | 10034 | RWS or TWS MAN elevation preset or absolute scan elevation. |
 
 ## Jester Menu Commands
 

@@ -35,6 +35,9 @@ pub fn tacan_value(channel: f64, band: &str, mode: &str) -> Result<f64, JesterEr
     Ok(sign * (channel * 10.0 + band_digit) / 10000.0)
 }
 
+/// Whole degrees within the shared F-14B RWS and TWS MAN TID limits.
+pub const ELEVATION_DEGREES: std::ops::RangeInclusive<i64> = -74..=54;
+
 /// Resolve only the catalog-named encoding, never caller raw device fields.
 pub fn parameter_value(
     name: &str,
@@ -45,12 +48,25 @@ pub fn parameter_value(
         .and_then(Value::as_object)
         .ok_or_else(|| invalid("Missing command parameters"))?;
     let allowed: &[&str] = match (name, encoding) {
+        ("degrees", "radar_elevation_degrees") => {
+            let degrees = payload
+                .get(name)
+                .and_then(Value::as_i64)
+                .filter(|d| ELEVATION_DEGREES.contains(d))
+                .ok_or_else(|| {
+                    invalid("Expected absolute radar elevation in whole degrees -74..54")
+                })?;
+            if payload.keys().any(|k| k != name && k != "input") {
+                return Err(invalid("Unexpected radar elevation parameter"));
+            }
+            return Ok(degrees as f64 / if degrees < 0 { 80.0 } else { 60.0 });
+        }
         ("index", "lantirn_mission_index") => &["index"],
         ("channel", "arc182_preset") => &["channel"],
         ("channel", "tacan_channel") => &["channel", "band", "mode"],
         _ => return Err(invalid("Unsupported catalog parameter encoding")),
     };
-    if ["index", "channel", "band", "mode"]
+    if ["index", "channel", "band", "mode", "degrees"]
         .iter()
         .any(|key| payload.contains_key(*key) && !allowed.contains(key))
     {

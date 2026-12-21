@@ -713,6 +713,14 @@
       "voice_feedback": "Requested: Radar elevation knob positive 20 percent",
       "phrases": ["radar elevation knob positive 20 percent"],
       "keywords": ["elevation", "positive", "20", "percent"]
+    },
+    {
+      "id": "JESTER.RADAR_ELEVATION_DEGREES",
+      "description": "Set absolute radar scan elevation in RWS or TWS MAN, integer degrees -74 to +54",
+      "command_type": "set",
+      "voice_feedback": "Requested: set radar elevation",
+      "phrases": ["set radar elevation to"],
+      "keywords": ["radar", "elevation", "degrees"]
     }
   ]
 }

@@ -626,9 +626,13 @@ sequence fields with `INVALID_ARGUMENTS`, as well as invalid or absent tracking
 indexes. Menu overrides and the original device-62 direct mappings retain their
 existing behavior. Normal input metadata such as `input: "ics"` remains valid.
 
-For `JESTER.RADAR_AZIMUTH_` and `JESTER.RADAR_ELEVATION_`, choose one suffix:
-`NEGATIVE_20_PERCENT`, `CENTER` or `POSITIVE_20_PERCENT`. Supply only the
-intent to `execute_jester`. Core returns `blocked` with `RWS_OR_TWS_MAN_REQUIRED`
+For fixed `JESTER.RADAR_AZIMUTH_` and `JESTER.RADAR_ELEVATION_` presets, choose
+`NEGATIVE_20_PERCENT`, `CENTER` or `POSITIVE_20_PERCENT` and supply only the
+intent to `execute_jester`. For an absolute scan elevation, pass
+`{"intent":"JESTER.RADAR_ELEVATION_DEGREES","degrees":-3}`. The required
+`degrees` argument is an integer from −74 through +54. Core rejects out-of-range
+values and extra parameters such as `relative` or `value`.
+For both kinds of request Core returns `blocked` with `RWS_OR_TWS_MAN_REQUIRED`
 if it cannot confirm RWS or TWS MAN at tool admission. The worker drops a
 queued operation if neither mode is confirmed at dispatch.
 

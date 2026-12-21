@@ -53,6 +53,7 @@ var dcsJester = []string{
 	"JESTER.RADAR_ELEVATION_NEGATIVE_20_PERCENT",
 	"JESTER.RADAR_ELEVATION_CENTER",
 	"JESTER.RADAR_ELEVATION_POSITIVE_20_PERCENT",
+	"JESTER.RADAR_ELEVATION_DEGREES",
 }
 
 var CorePublicationFlightTool = voiceruntime.FunctionDescriptor("query_flight_state", "Read current qualified Core flight instruments and tuned radios.", object{})
@@ -66,8 +67,9 @@ var ActionToolDescriptors = []object{
 	voiceruntime.FunctionDescriptor("execute_checklist", "Request one explicit checklist action.", object{
 		"intent": enum(dcsChecklists...), "action": enum("start", "advance", "abort"),
 	}, "intent", "action"),
-	voiceruntime.FunctionDescriptor("execute_jester", "Request an explicit Jester action. LANTIRN tracking requires index 1-100, ARC-182 tuning requires preset channel 1-30, and TACAN requires channel 1-126, band X/Y and mode TR/AA. Ask for missing parameters. Azimuth/elevation knobs: RWS or TWS MAN only, explicit center or signed 20 percent. Never convert degrees or clock directions, or change modes implicitly.", object{
-		"intent": enum(dcsJester...), "index": object{"type": "integer", "minimum": 1, "maximum": 100},
+	voiceruntime.FunctionDescriptor("execute_jester", "Request an explicit Jester action. LANTIRN tracking requires index 1-100, ARC-182 tuning requires preset channel 1-30, and TACAN requires channel 1-126, band X/Y and mode TR/AA. Ask for missing parameters. RWS or TWS MAN only: center or signed 20% knobs; RADAR_ELEVATION_DEGREES requires absolute degrees (-74..54). Reject relative moves, azimuth angles and clock directions. Never switch modes implicitly.", object{
+		"degrees": object{"type": "integer", "minimum": -74, "maximum": 54},
+		"intent":  enum(dcsJester...), "index": object{"type": "integer", "minimum": 1, "maximum": 100},
 		"channel": object{"type": "integer", "minimum": 1, "maximum": 126}, "band": enum("X", "Y"), "mode": enum("TR", "AA"),
 	}, "intent"),
 	voiceruntime.FunctionDescriptor("start_mission_timer", "Start a timer measured by mission time.", object{

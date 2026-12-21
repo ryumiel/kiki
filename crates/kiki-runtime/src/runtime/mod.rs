@@ -773,42 +773,42 @@ impl CoreRuntime {
                         )
                     })
                 });
-                let invalid_arguments = mapping.is_some_and(|entry| {
-                    if entry
-                        .device_id
-                        .zip(entry.command_id)
-                        .is_some_and(|(device, command)| {
-                            dcs_attachment::is_radar_knob(device, command)
-                        })
-                    {
-                        return payload.as_ref().is_some_and(|p| {
-                            p.as_object()
-                                .is_none_or(|fields| fields.keys().any(|k| k != "input"))
-                        });
-                    }
-                    let raw_override = entry.device_id == Some(1)
-                        && payload.as_ref().is_some_and(|p| {
-                            [
-                                "device",
-                                "device_id",
-                                "command",
-                                "command_id",
-                                "value",
-                                "sequence",
-                            ]
-                            .iter()
-                            .any(|key| p.get(key).is_some())
-                        });
-                    let unexpected_parameter = entry.value_parameter.is_none()
-                        && payload.as_ref().is_some_and(|p| {
-                            ["index", "channel", "band", "mode"]
+                let invalid_arguments =
+                    mapping.is_some_and(|entry| {
+                        if parameter_value.as_ref().is_some_and(Result::is_err) {
+                            return true;
+                        }
+                        if entry.value_parameter.is_none()
+                            && entry.device_id.zip(entry.command_id).is_some_and(
+                                |(device, command)| dcs_attachment::is_radar_knob(device, command),
+                            )
+                        {
+                            return payload.as_ref().is_some_and(|p| {
+                                p.as_object()
+                                    .is_none_or(|fields| fields.keys().any(|k| k != "input"))
+                            });
+                        }
+                        let raw_override = entry.device_id == Some(1)
+                            && payload.as_ref().is_some_and(|p| {
+                                [
+                                    "device",
+                                    "device_id",
+                                    "command",
+                                    "command_id",
+                                    "value",
+                                    "sequence",
+                                ]
                                 .iter()
                                 .any(|key| p.get(key).is_some())
-                        });
-                    raw_override
-                        || unexpected_parameter
-                        || parameter_value.as_ref().is_some_and(Result::is_err)
-                });
+                            });
+                        let unexpected_parameter = entry.value_parameter.is_none()
+                            && payload.as_ref().is_some_and(|p| {
+                                ["index", "channel", "band", "mode", "degrees"]
+                                    .iter()
+                                    .any(|key| p.get(key).is_some())
+                            });
+                        raw_override || unexpected_parameter
+                    });
                 let direct_action = mapping
                     .filter(|entry| matches!(entry.command_type.as_str(), "direct" | "set"))
                     .filter(|_| !invalid_arguments)

@@ -25,6 +25,10 @@ interface IntentTestCase {
 
 const INTENT_TEST_CASES: IntentTestCase[] = [
   {
+    intent: "JESTER.RADAR_ELEVATION_DEGREES",
+    payload: { input: "ics", degrees: -3 },
+  },
+  {
     intent: "JESTER.TUNE_ARC182_PRESET",
     payload: { input: "ics", channel: 30 },
   },

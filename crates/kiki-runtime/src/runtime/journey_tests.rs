@@ -1002,6 +1002,7 @@ async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
     let mut harness = CommandHarness::start(fixture()).await;
     let mut world = harness.world.write().await;
     world.context.active("mission", Some("pilot"));
+    harness.runtime.context_fence = Some(world.context.dispatch_fence.clone());
     let request = json!({"read_only":false, "capability_id":"execute_jester",
         "arguments":{"intent":"JESTER.RADAR_AZIMUTH_CENTER"}, "trace_id":"missing-mode"});
     let result = crate::core_tools::run_mutation(&world, &mut harness.runtime, &request).unwrap();
@@ -1021,6 +1022,20 @@ async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
     assert!(queued.executed);
     assert!(harness.actions_until_completion().await.is_empty());
 
+    let elevation = "JESTER.RADAR_ELEVATION_DEGREES";
+    for payload in [
+        json!({}),
+        json!({"degrees":-75}),
+        json!({"degrees":55}),
+        json!({"degrees":1.5}),
+        json!({"degrees":"1"}),
+        json!({"degrees":5,"relative":true}),
+        json!({"degrees":5,"value":0.3}),
+        json!({"degrees":5,"sequence":[1]}),
+    ] {
+        let result = dispatch_jester(&mut harness, elevation, payload).await;
+        assert_eq!(result.blocked_reason.as_deref(), Some("INVALID_ARGUMENTS"));
+    }
     let modes = [
         "RWS", "TWS_MAN", "TWS_AUTO", "PSEARCH", "PDSEARCH", "PSTT", "PDSTT",
     ];
@@ -1042,6 +1057,15 @@ async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
                 .collect();
             world.observe_f14_bios(&lamps, &names, now);
             assert!(world.f14_display_status().wcs.mode.is_some(), "{mode}");
+            let mut call = request.clone();
+            call["arguments"] = json!({"intent":elevation,"degrees":-3});
+            let tool =
+                crate::core_tools::run_mutation(&world, &mut harness.runtime, &call).unwrap();
+            if allowed {
+                assert_eq!(tool["outcome"], "queued", "{mode}: {tool}");
+            } else {
+                assert_eq!(tool["blocked_reason"], "RWS_OR_TWS_MAN_REQUIRED");
+            }
             if !allowed {
                 let result =
                     crate::core_tools::run_mutation(&world, &mut harness.runtime, &request)
@@ -1049,6 +1073,31 @@ async fn jester_radar_knobs_require_rws_or_tws_man_at_admission_and_dispatch() {
                 assert_eq!(
                     result["blocked_reason"], "RWS_OR_TWS_MAN_REQUIRED",
                     "{mode}"
+                );
+            }
+        }
+        let admitted = harness.actions_until_completion().await;
+        assert_eq!(admitted.len(), usize::from(allowed), "{mode}");
+        if allowed {
+            assert_eq!(
+                json!(admitted[0])["extsequence"],
+                json!([{"device":1,"command":10034,"value":-0.0375}])
+            );
+        }
+        for (degrees, value) in [(-74, -0.925), (0, 0.0), (5, 5.0 / 60.0), (54, 0.9)] {
+            let response = dispatch_jester(
+                &mut harness,
+                elevation,
+                json!({"degrees":degrees,"input":"ics"}),
+            )
+            .await;
+            assert!(response.executed, "{response:?}");
+            let actions = harness.actions_until_completion().await;
+            assert_eq!(actions.len(), usize::from(allowed), "{mode}");
+            if allowed {
+                assert_eq!(
+                    json!(actions[0])["extsequence"],
+                    json!([{"device":1,"command":10034,"value":value}])
                 );
             }
         }
