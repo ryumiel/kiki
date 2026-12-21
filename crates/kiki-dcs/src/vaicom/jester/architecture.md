@@ -122,6 +122,27 @@ The installed `command_defs.lua` and RIO bindings assign scan width to
 RADAR 3441/3443; PROXY 10033 forwards to 3855. No independent JESTERAI
 width command was found. Keep the verified menu step for width changes.
 
+### RIO seat: selected knobs and displayed pattern
+
+In a human RIO F-14B mission, DCS-BIOS writes to `RIO_RADAR_AZI_SCAN`
+and `RIO_RADAR_ELE_BARS` held through capture. Compare the TID dashed rays
+against RWS references at the same viewpoint and check `TID_RADEXT_UPPER`
+at unchanged elevation and range. Observed combinations (half-width / bars):
+
+| Mode | Selector readings | Matching TID pattern | Upper readout |
+| --- | --- | --- | --- |
+| RWS | 10° / 1, 20° / 4, 40° / 2, 40° / 8 | As selected | 14, 36, 21, 64 respectively |
+| TWS MAN | 10° or 20° with 2, 4 or 8 bars | 20° / 4 | 36 |
+| TWS MAN | 40° with 2, 4 or 8 bars | 40° / 2 | 21 |
+
+On entry from RWS 40° / 8, the selectors stayed at 40° / 8 while the
+display matched 40° / 2. The two displayed TWS patterns agree with the
+manual (page 402); the observed entry selection differs from its default.
+These comparisons establish displayed coverage only. The readouts depend
+on flight geometry and are not constants for decoding bar count. In
+particular, a 10° selector does not confirm a 10° TWS sector or clearance
+for a center beyond ±45°. The current worker verifies selectors only.
+
 For absolute scan elevation, Core divides negative degrees by 80 and
 nonnegative degrees by 60. In 38 F-14B measurements, all 30 samples in
 the accepted whole-degree range −74 through +54 matched the TID to its
