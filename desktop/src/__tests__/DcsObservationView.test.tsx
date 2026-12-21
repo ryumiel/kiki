@@ -5,7 +5,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { DcsObservationView } from "../components/DcsObservationView";
 import { FrontendShell } from "../components/FrontendShell";
 import { retireDcsDocument, startDcsObservation } from "../core/dcsObservation";
@@ -263,52 +263,88 @@ it("ignores an old read that finishes after observation is replaced", async () =
   expect(screen.getByText("Parked")).toBeTruthy();
 });
 
-for (const failed of [false, true]) {
-  it(`owns clipboard ${failed ? "failure" : "success"} separately from passive copy intent`, async () => {
-    const writeText = vi.fn();
-    if (failed) writeText.mockRejectedValue(new Error("Clipboard unavailable"));
-    else writeText.mockResolvedValue(undefined);
-    const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
-    try {
-      const [emit] = mount();
-      await act(async () =>
-        emit({
-          ...state("runtime", "Parked"),
-          state: {
-            ...state("runtime", "Parked").state,
-            telemetry: { test: "accepted" },
-          },
-        }),
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
-      await act(async () =>
-        fireEvent.click(
-          screen.getByRole("button", { name: "Copy telemetry JSON" }),
-        ),
-      );
-      expect(writeText).toHaveBeenCalledWith(
-        JSON.stringify({ test: "accepted" }, null, 2),
-      );
-      expect(
-        screen.getByText(
-          failed ? "Could not copy telemetry." : "Telemetry copied.",
-        ),
-      ).toBeTruthy();
-      fireEvent.click(
-        screen.getByRole("button", { name: "Conversation and history" }),
-      );
-      expect(
-        screen.queryByText(
-          failed ? "Could not copy telemetry." : "Telemetry copied.",
-        ),
-      ).toBeNull();
-    } finally {
-      if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
-      else Reflect.deleteProperty(navigator, "clipboard");
-    }
-  });
+function click(name: string) {
+  fireEvent.click(screen.getByRole("button", { name }));
 }
+
+async function mountWithClipboard() {
+  const writes: { resolve: () => void; reject: () => void }[] = [];
+  const writeText = vi.fn(
+    (_text: string) =>
+      new Promise<void>((resolve, reject) => {
+        writes.push({ resolve, reject });
+      }),
+  );
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  onTestFinished(() => {
+    if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  });
+  const [emit] = mount();
+  const message = state("runtime", "Parked");
+  await act(async () =>
+    emit({
+      ...message,
+      state: { ...message.state, telemetry: { test: "accepted" } },
+    }),
+  );
+  return { writes, writeText };
+}
+
+const historyTab = "Conversation and history";
+const diagnosticsTab = "Diagnostics";
+const feedback = /copied\.|Could not copy/;
+
+it.each([
+  [historyTab, "Copy visible history", diagnosticsTab],
+  [diagnosticsTab, "Copy telemetry JSON", historyTab],
+])("discards pending feedback after leaving %s", async (from, copy, to) => {
+  const { writes } = await mountWithClipboard();
+  click(from);
+  click(copy);
+  click(to);
+  await act(async () => writes[0].resolve());
+  expect(screen.queryByText(feedback)).toBeNull();
+
+  click(from);
+  click(copy);
+  click("Status");
+  click(from);
+  await act(async () => writes[1].reject());
+  expect(screen.queryByText(feedback)).toBeNull();
+});
+
+it("ignores a completed history copy while a newer write is pending", async () => {
+  const { writes } = await mountWithClipboard();
+  click(historyTab);
+  click("Copy visible history");
+  click("Copy visible history");
+  await act(async () => writes[0].reject());
+  expect(screen.queryByText(feedback)).toBeNull();
+  await act(async () => writes[1].resolve());
+  expect(screen.getByText("History copied.")).toBeTruthy();
+});
+
+it.each([
+  ["resolve", "reject", "Telemetry copied."],
+  ["reject", "resolve", "Could not copy telemetry."],
+] as const)("keeps the latest copy result when writes %s then %s in reverse order", async (latest, earlier, text) => {
+  const { writes, writeText } = await mountWithClipboard();
+  click(diagnosticsTab);
+  click("Copy telemetry JSON");
+  click("Copy telemetry JSON");
+  expect(writeText).toHaveBeenCalledTimes(2);
+  for (const [json] of writeText.mock.calls) {
+    expect(json).toBe(JSON.stringify({ test: "accepted" }, null, 2));
+  }
+  await act(async () => writes[1][latest]());
+  expect(screen.getByText(text)).toBeTruthy();
+  await act(async () => writes[0][earlier]());
+  expect(screen.getByText(text)).toBeTruthy();
+  click(historyTab);
+  expect(screen.queryByText(feedback)).toBeNull();
+});

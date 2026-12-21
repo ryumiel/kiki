@@ -153,6 +153,14 @@ it("preserves radio formatting and populated command class/text filters", () => 
   });
   expect(screen.getByText("No commands match your search.")).toBeTruthy();
 });
+it("clears copy feedback immediately when leaving Diagnostics for Status", () => {
+  const { onClearCopy } = mount();
+  fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+  onClearCopy.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Status" }));
+  expect(onClearCopy).toHaveBeenCalledOnce();
+});
+
 it("exports only visible filtered history and deduplicates correlated outcomes", () => {
   const { onCopy, onClearCopy } = mount();
   fireEvent.click(

@@ -233,7 +233,10 @@ export function DcsObservationScreen({
         <button
           type="button"
           aria-current={tab === "status" ? "page" : undefined}
-          onClick={() => setTab("status")}
+          onClick={() => {
+            onClearCopy();
+            setTab("status");
+          }}
         >
           Status
         </button>
