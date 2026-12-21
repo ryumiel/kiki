@@ -2135,14 +2135,6 @@ impl Worker {
                 "start" | "ptt_press" => Duration::from_secs(12),
                 // Go can wait up to ten seconds for the provider commit.
                 "ptt_release" if self.endpoint.is_v3() => Duration::from_secs(12),
-                client_activity_transport::REQUEST
-                    if matches!(
-                        value["op"].as_str(),
-                        Some("speak" | "model" | "model_audio" | "finalize")
-                    ) =>
-                {
-                    Duration::from_secs(33)
-                }
                 "end" | client_activity_transport::REQUEST => Duration::from_secs(7),
                 _ => Duration::from_secs(2),
             };
@@ -5936,7 +5928,7 @@ fn recovery_guidance(reason: &str) -> Option<String> {
     match reason {
         "definition_required" => Some("Register a base definition with Rio before starting conversation.".into()),
         "activity_owner_required" => Some(
-            "Connect a Training-capable Frontend to a protected Rio profile and select Flight Training before voice Start.".into(),
+            "Reconnect the activity owner to Rio, then select and start the required activity before starting voice.".into(),
         ),
         "configure_native_provider" | "provider_unavailable" | "PROVIDER_LOST" => Some(format!(
             "Rio provider unavailable ({reason}). Check the provider configuration, credentials/authentication and connection in Rio, then explicitly Start a new operation."
@@ -5946,24 +5938,6 @@ fn recovery_guidance(reason: &str) -> Option<String> {
         ),
         "activity_playback_unavailable" => Some(
             "Activity playback unavailable. Check the activity's voice service, then explicitly Start a new operation.".into(),
-        ),
-        "training_voice_unavailable" => Some(
-            "Training tower audio unavailable. On the Rio host, verify the Kokoro runtime, model and English voice resources. On Apple Silicon, check RIO_TRAINING_SWIFT_DIR or reinstall the Training runtime beside Rio. If the foreground Rio diagnostic reports a stalled synthesis, relaunch Rio. Then explicitly Start a new operation.".into(),
-        ),
-        "TRAINING_ROLE_VOICE_UNAVAILABLE" => Some(
-            "Training tower audio unavailable. Start or restore the local MLX Audio service and run a synthesis preflight, then explicitly Start a new operation.".into(),
-        ),
-        "TRAINING_INSTRUCTOR_UNAVAILABLE" => Some(
-            "Training Flight Instructor unavailable. Check the Realtime service connection and Rio authentication, then explicitly Start a new operation.".into(),
-        ),
-        "TRAINING_DIRECTOR_UNAVAILABLE" => Some(
-            "Training Scenario Director unavailable. Check the cloud text service connection and Rio authentication, then explicitly Start a new operation.".into(),
-        ),
-        "TRAINING_TRANSCRIPTION_UNAVAILABLE" => Some(
-            "Training transcription unavailable. Check the speech recognition service connection and Rio authentication, then explicitly Start a new operation.".into(),
-        ),
-        "TRAINING_RESPONSE_INVALID" => Some(
-            "Training response could not be used safely. Check Rio diagnostics for the failed response, then explicitly Start a new operation.".into(),
         ),
         "media_not_ready" | "READINESS_LOST" => Some(format!(
             "Client media unavailable ({reason}). Check microphone permission and input/output devices, then explicitly Start a new operation when ready."
@@ -6094,6 +6068,24 @@ fn owned_general_recovers_only_after_confirmed_playback_teardown() {
         worker.disconnect("recover requested");
         assert_eq!(worker.media.is_some(), cleanup_fails);
     }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn missing_activity_owner_guidance_applies_to_a_non_training_activity() {
+    let mut snapshot =
+        crate::client::ClientState::transport_fixture("protected fixture".into()).snapshot();
+    snapshot.shared_activity = Some(kiki_desktop_contracts::activity::Snapshot {
+        activity_revision: 1,
+        state_revision: 2,
+        selection: None,
+        unavailable_client_activity: Some("synthetic_drill".into()),
+        cores: Vec::new(),
+    });
+    let message = activity_recovery_guidance("activity_owner_required", &snapshot).unwrap();
+    assert!(message.contains("activity owner"));
+    assert!(message.contains("before starting voice"));
+    assert!(!message.contains("Training"));
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -6394,36 +6386,57 @@ mod managed_windows_tests {
     }
 
     #[test]
-    fn output_requests_wait_for_the_rio_output_deadline() {
-        let mut worker = shared_settings_fixture(None);
-        let now = Instant::now();
-        let id = worker
-            .issue(
-                client_activity_transport::REQUEST,
-                json!({
-                    "op":"finalize", "conversation_id":SHARED_CONVERSATION,
-                    "activity_id":"fixture", "definition_revision":SHARED_CONVERSATION,
-                    "incarnation":SHARED_CONVERSATION, "operation_id":SHARED_CONVERSATION, "media_epoch":"1", "turn":"1",
-                    "text":"Synthetic completion.", "preview_request_id":17
-                }),
-                None,
-            )
-            .unwrap();
-        assert!(worker.pending[&id].deadline >= now + Duration::from_secs(33));
-        let model = worker
-            .issue(
-                client_activity_transport::REQUEST,
-                json!({
-                    "op":"model_audio", "conversation_id":SHARED_CONVERSATION,
-                    "activity_id":"fixture", "definition_revision":SHARED_CONVERSATION,
-                    "incarnation":SHARED_CONVERSATION, "operation_id":SHARED_CONVERSATION,
-                    "media_epoch":"1", "turn":"1", "output_profile_id":"coach",
-                    "instructions":"Explain the fictional exercise.", "input":"What should I repeat?"
-                }),
-                None,
-            )
-            .unwrap();
-        assert!(worker.pending[&model].deadline >= now + Duration::from_secs(33));
+    fn native_activity_requests_have_seven_second_deadlines() {
+        use client_activity_transport::Operation;
+        let (mut worker, _calls) = installed_activity_fixture();
+        worker.snapshot.lock().authorized = true;
+        let _observation = crate::client_state::Observation::new(&worker.snapshot);
+        let epoch = worker.snapshot.attachment_epoch();
+        let timeout = Duration::from_secs(7);
+        for (op, operation) in [
+            ("register", Operation::Register),
+            ("select", Operation::Select),
+            ("release", Operation::Release),
+            ("select", Operation::Select),
+            ("start", Operation::Start),
+            (
+                "context",
+                Operation::Context {
+                    revision: 1,
+                    detail: "Ready".into(),
+                },
+            ),
+            (
+                "private_task",
+                Operation::PrivateTask {
+                    capability_id: "status".into(),
+                    arguments: json!({}),
+                },
+            ),
+            ("end", Operation::End),
+        ] {
+            let (tx, mut rx) = oneshot::channel();
+            let before = Instant::now();
+            worker.issue_client_activity(&epoch, SHARED_CONVERSATION, operation, tx);
+            let after = Instant::now();
+            let frame = frames(&worker, client_activity_transport::REQUEST)
+                .pop()
+                .unwrap_or_else(|| panic!("{op} was not queued: {:?}", rx.try_recv()));
+            assert_eq!(frame["op"], op);
+            let id = frame["request_id"].as_i64().unwrap() as i32;
+            let deadline = worker.pending[&id].deadline;
+            assert!(
+                (before + timeout..=after + timeout).contains(&deadline),
+                "{op}"
+            );
+            let mut reply = json!({"type":"client_activity_reply","request_id":id,
+                "conversation_id":SHARED_CONVERSATION,"result":"ok","activity_revision":"1"});
+            if op == "start" {
+                reply["incarnation"] = json!(SHARED_OPERATION);
+            }
+            worker.receive(reply);
+            rx.try_recv().unwrap().unwrap();
+        }
     }
 
     #[test]
@@ -6535,12 +6548,13 @@ mod managed_windows_tests {
         }));
     }
 
-    fn activity_fixture() -> (
+    const ACTIVITY_DEFINITION: &str = "55555555555555555555555555555555";
+
+    fn installed_activity_fixture() -> (
         Worker,
         mpsc::Receiver<client_activity_transport::Invocation>,
-        Value,
     ) {
-        use client_activity_transport::{Effect, Module};
+        use client_activity_transport::Module;
         let mut w = shared_settings_fixture(None);
         let hello = json!({"optional_features":[device_capabilities::FEATURE,client_activity_transport::FEATURE]});
         w.device_capabilities.negotiate(true, &hello);
@@ -6549,7 +6563,6 @@ mod managed_windows_tests {
         let publication = frames(&w, "capability_publish_v2").pop().unwrap();
         let provider = "22222222222222222222222222222222";
         let revision = "33333333333333333333333333333333";
-        let incarnation = "44444444444444444444444444444444";
         w.receive(
             json!({"type":"capability_publish_reply","request_id":publication["request_id"],
             "result":"ok","provider_id":provider,"publication_id":revision}),
@@ -6557,11 +6570,23 @@ mod managed_windows_tests {
         let (calls, rx) = mpsc::sync_channel(1);
         assert!(w.client_activity.install(Module {
             id: "activity".into(),
-            revision: "definition".into(),
+            revision: ACTIVITY_DEFINITION.into(),
             instructions: "report status".into(),
             capabilities: vec![json!({"id":"status","readOnly":true})],
             calls
         }));
+        (w, rx)
+    }
+
+    fn activity_fixture() -> (
+        Worker,
+        mpsc::Receiver<client_activity_transport::Invocation>,
+        Value,
+    ) {
+        use client_activity_transport::Effect;
+        let (mut w, rx) = installed_activity_fixture();
+        let (provider, revision) = w.device_capabilities.activity_publication().unwrap();
+        let incarnation = "44444444444444444444444444444444";
         let (tx, _) = oneshot::channel();
         w.client_activity.expect(1, Effect::Start, tx);
         w.client_activity.receive(
@@ -6571,7 +6596,7 @@ mod managed_windows_tests {
         );
         let invoke = json!({"type":"capability_invoke","conversation_id":SHARED_CONVERSATION,
             "provider_id":provider,"publication_id":revision,"activity_incarnation":incarnation,
-            "definition_revision":"definition","scope_revision":"1","call_id":"1",
+            "definition_revision":ACTIVITY_DEFINITION,"scope_revision":"1","call_id":"1",
             "capability_id":"status","read_only":true,"arguments":{}});
         (w, rx, invoke)
     }
@@ -12085,12 +12110,6 @@ mod tests {
             "configure_native_provider",
             "provider_unavailable",
             "media_not_ready",
-            "training_voice_unavailable",
-            "TRAINING_ROLE_VOICE_UNAVAILABLE",
-            "TRAINING_INSTRUCTOR_UNAVAILABLE",
-            "TRAINING_DIRECTOR_UNAVAILABLE",
-            "TRAINING_TRANSCRIPTION_UNAVAILABLE",
-            "TRAINING_RESPONSE_INVALID",
         ] {
             let (tx, rx) = oneshot::channel();
             transport.send(Command::Start(tx)).unwrap();
@@ -12103,12 +12122,6 @@ mod tests {
             assert!(rx.blocking_recv().unwrap().is_err());
             let guidance = match reason {
                 "media_not_ready" => "microphone permission",
-                "training_voice_unavailable" => "RIO_TRAINING_SWIFT_DIR",
-                "TRAINING_ROLE_VOICE_UNAVAILABLE" => "MLX Audio",
-                "TRAINING_INSTRUCTOR_UNAVAILABLE" => "Flight Instructor",
-                "TRAINING_DIRECTOR_UNAVAILABLE" => "Scenario Director",
-                "TRAINING_TRANSCRIPTION_UNAVAILABLE" => "speech recognition",
-                "TRAINING_RESPONSE_INVALID" => "Rio diagnostics",
                 _ => "credentials/authentication",
             };
             assert!(state.lock().recovery.contains(guidance));
@@ -12534,59 +12547,8 @@ mod tests {
     }
 
     #[test]
-    fn training_failure_guidance_identifies_the_service_and_explicit_restart() {
-        for (reason, service) in [
-            ("training_voice_unavailable", "Kokoro"),
-            ("TRAINING_ROLE_VOICE_UNAVAILABLE", "MLX Audio"),
-            ("TRAINING_INSTRUCTOR_UNAVAILABLE", "Flight Instructor"),
-            ("TRAINING_DIRECTOR_UNAVAILABLE", "Scenario Director"),
-            ("TRAINING_TRANSCRIPTION_UNAVAILABLE", "speech recognition"),
-            ("TRAINING_RESPONSE_INVALID", "Rio diagnostics"),
-        ] {
-            let guidance = recovery_guidance(reason).unwrap();
-            assert!(guidance.contains(service));
-            assert!(guidance.contains("explicitly Start a new operation"));
-            if reason == "TRAINING_ROLE_VOICE_UNAVAILABLE" {
-                assert!(guidance.contains("synthesis preflight"));
-                assert!(!guidance.contains("authentication"));
-            }
-        }
+    fn unknown_failure_has_no_recovery_guidance() {
         assert!(recovery_guidance("secret credential detail").is_none());
-    }
-
-    #[test]
-    fn training_runtime_failure_guidance_survives_ordinary_status() {
-        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
-        let (_tx, rx) = mpsc::sync_channel(1);
-        let (_end_tx, end_rx) = mpsc::sync_channel(1);
-        let state = snapshot(Path::new("/private/tmp/unused.sock"));
-        let mut worker = Worker::new(
-            PathBuf::new(),
-            Arc::clone(&state),
-            rx,
-            end_rx,
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        worker.hello = true;
-        worker.mode = Some(ConversationMode::Training);
-        state.lock().input_ready = true;
-        state.lock().output_ready = true;
-        for (failure, expected) in [
-            ("training_voice_unavailable", "Kokoro"),
-            ("TRAINING_ROLE_VOICE_UNAVAILABLE", "MLX Audio"),
-        ] {
-            for reason in [failure, "heartbeat", "provider_changed"] {
-                worker.receive(
-                    json!({"type":"status","mode":"training","core":"not_applicable",
-                    "provider":"unavailable","operation_id":null,"input_active":false,
-                    "output_active":false,"reason":reason}),
-                );
-                assert!(state.lock().recovery.contains(expected));
-                assert!(!state.lock().operation_active);
-                assert!(!state.lock().ptt_pressed);
-            }
-        }
     }
 
     #[test]
