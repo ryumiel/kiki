@@ -30,44 +30,12 @@ pub(crate) fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
 /// Join a multicast group on every available IPv4 interface.
 ///
 /// Returns `Ok` if at least one join succeeded. Falls back to
-/// `UNSPECIFIED` when no per-interface join worked. Returns the last
-/// OS error when every attempt fails.
+/// `UNSPECIFIED` when no per-interface join worked, including when
+/// discovery found no interfaces. Returns the fallback error if it fails.
 pub fn join_multicast_on_all(socket: &UdpSocket, multicast_addr: Ipv4Addr) -> io::Result<()> {
-    let interfaces = local_ipv4_addresses();
-    let mut joined = false;
-    let mut last_err = None;
-    for iface in &interfaces {
-        match socket.join_multicast_v4(&multicast_addr, iface) {
-            Ok(()) => {
-                log::info!("Joined multicast {} on {}", multicast_addr, iface);
-                joined = true;
-            }
-            Err(e) => {
-                log::debug!("Multicast join on {} failed: {}", iface, e);
-                last_err = Some(e);
-            }
-        }
-    }
-    if !joined {
-        log::warn!(
-            "No per-interface multicast join succeeded (tried {} interfaces), falling back to UNSPECIFIED",
-            interfaces.len()
-        );
-        match socket.join_multicast_v4(&multicast_addr, &Ipv4Addr::UNSPECIFIED) {
-            Ok(()) => joined = true,
-            Err(e) => last_err = Some(e),
-        }
-    }
-    if joined {
-        Ok(())
-    } else {
-        Err(last_err.unwrap_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::AddrNotAvailable,
-                "no network interfaces found",
-            )
-        }))
-    }
+    join_on_interfaces(multicast_addr, &local_ipv4_addresses(), |iface| {
+        socket.join_multicast_v4(&multicast_addr, &iface)
+    })
 }
 
 /// Join a multicast group on every available IPv4 interface (async/tokio).
@@ -77,41 +45,37 @@ pub fn join_multicast_on_all_tokio(
     socket: &tokio::net::UdpSocket,
     multicast_addr: Ipv4Addr,
 ) -> io::Result<()> {
-    let interfaces = local_ipv4_addresses();
+    join_on_interfaces(multicast_addr, &local_ipv4_addresses(), |iface| {
+        socket.join_multicast_v4(multicast_addr, iface)
+    })
+}
+
+fn join_on_interfaces(
+    multicast_addr: Ipv4Addr,
+    interfaces: &[Ipv4Addr],
+    mut join: impl FnMut(Ipv4Addr) -> io::Result<()>,
+) -> io::Result<()> {
     let mut joined = false;
-    let mut last_err = None;
-    for iface in &interfaces {
-        match socket.join_multicast_v4(multicast_addr, *iface) {
+    for &iface in interfaces {
+        match join(iface) {
             Ok(()) => {
                 log::info!("Joined multicast {} on {}", multicast_addr, iface);
                 joined = true;
             }
             Err(e) => {
                 log::debug!("Multicast join on {} failed: {}", iface, e);
-                last_err = Some(e);
             }
         }
     }
-    if !joined {
-        log::warn!(
-            "No per-interface multicast join succeeded (tried {} interfaces), falling back to UNSPECIFIED",
-            interfaces.len()
-        );
-        match socket.join_multicast_v4(multicast_addr, Ipv4Addr::UNSPECIFIED) {
-            Ok(()) => joined = true,
-            Err(e) => last_err = Some(e),
-        }
-    }
     if joined {
-        Ok(())
-    } else {
-        Err(last_err.unwrap_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::AddrNotAvailable,
-                "no network interfaces found",
-            )
-        }))
+        return Ok(());
     }
+
+    log::warn!(
+        "No per-interface multicast join succeeded (tried {} interfaces), falling back to UNSPECIFIED",
+        interfaces.len()
+    );
+    join(Ipv4Addr::UNSPECIFIED)
 }
 
 pub struct UdpListener {
@@ -188,5 +152,72 @@ impl UdpListener {
 impl Drop for UdpListener {
     fn drop(&mut self) {
         let _ = self.stop_sender.send(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GROUP: Ipv4Addr = Ipv4Addr::new(239, 1, 2, 3);
+    const A: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+    const B: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
+    const C: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 3);
+
+    #[test]
+    fn empty_list_tries_only_the_fallback() {
+        let mut calls = Vec::new();
+        join_on_interfaces(GROUP, &[], |iface| {
+            calls.push(iface);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls, [Ipv4Addr::UNSPECIFIED]);
+    }
+
+    #[test]
+    fn success_continues_through_remaining_interfaces_and_skips_fallback() {
+        let mut calls = Vec::new();
+        join_on_interfaces(GROUP, &[A, B, C], |iface| {
+            calls.push(iface);
+            if iface == B {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::AddrNotAvailable.into())
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, [A, B, C]);
+    }
+
+    #[test]
+    fn fallback_can_succeed_after_all_interfaces_fail() {
+        let mut calls = Vec::new();
+        join_on_interfaces(GROUP, &[A, B], |iface| {
+            calls.push(iface);
+            if iface == Ipv4Addr::UNSPECIFIED {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::AddrNotAvailable.into())
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, [A, B, Ipv4Addr::UNSPECIFIED]);
+    }
+
+    #[test]
+    fn failed_fallback_preserves_its_os_error() {
+        let mut calls = Vec::new();
+        let error = join_on_interfaces(GROUP, &[A, B], |iface| {
+            calls.push(iface);
+            if iface == Ipv4Addr::UNSPECIFIED {
+                Err(io::Error::from_raw_os_error(1234))
+            } else {
+                Err(io::ErrorKind::AddrNotAvailable.into())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(calls, [A, B, Ipv4Addr::UNSPECIFIED]);
+        assert_eq!(error.raw_os_error(), Some(1234));
     }
 }
