@@ -18,6 +18,7 @@ mod controls;
 mod counters;
 mod flags;
 mod references;
+mod rotation;
 mod settings;
 mod standby_pitch;
 mod supplementary;
