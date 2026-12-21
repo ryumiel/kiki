@@ -13,7 +13,7 @@
 - Where are desktop Audio/PTT settings workflows specified? → [docs/specs/desktop-ui-workflows.md](docs/specs/desktop-ui-workflows.md)
 - Where is the self-contained Fallon radio lesson? → [docs/specs/radio-training-fallon-departure.md](docs/specs/radio-training-fallon-departure.md)
 - How do I package and authorize the Fallon lesson? → [Local Fallon materials](kiki-rio/README.md#local-fallon-materials)
-- How would Rio take over Training? → [Training transition](docs/specs/radio-training-transition.md)
+- Why does Rio own Training progress for standalone and paired clients? → [Training state ownership](docs/adr/standalone-training-state-ownership.md) and [cutover and regression cases](docs/specs/radio-training-transition.md)
 - Where is the guidelines bucket index? → [docs/guidelines/README.md](docs/guidelines/README.md)
 - What is the documentation standard for this repo? → [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
 - Where are the documentation review and gardening checklists? → [docs/guidelines/documentation-checklists.md](docs/guidelines/documentation-checklists.md)
