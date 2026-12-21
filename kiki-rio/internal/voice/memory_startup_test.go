@@ -71,6 +71,9 @@ func TestMemoryStartupManagedReconnect(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer ln.Close()
+			peerCtx, stopWaiting := context.WithTimeout(ctx, 6*time.Second)
+			defer stopWaiting()
+			peers := &realtimeFixture{t: t, ctx: peerCtx, ln: ln}
 			reports := make(chan map[string]string, 2)
 			loaded := make(chan *memory.Registry, 1)
 			done := make(chan error, 1)
@@ -81,6 +84,9 @@ func TestMemoryStartupManagedReconnect(t *testing.T) {
 					provider = SupervisedRelayOpenAI("", false)
 				}
 				defer provider.Close()
+				if mode == "managed" {
+					provider.config.afterVoiceStep = peers.observeStep
+				}
 				provider.config.memoryLoaded = func(r *memory.Registry) { loaded <- r }
 				provider.config.lifecycle = &Lifecycle{MemoryStartup: func(results map[string]string) { reports <- results }}
 				done <- serveVoice(ctx, ln, provider.config)
@@ -102,7 +108,8 @@ func TestMemoryStartupManagedReconnect(t *testing.T) {
 			}
 			client.c.Close()
 			if mode == "managed" {
-				again := realPeer(t, ln)
+				// Closing the client can precede Rio releasing its single media slot.
+				again := peers.replacementPeer()
 				again.status(nil, false, false)
 				again.c.Close()
 			}
