@@ -692,8 +692,9 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 			t.Fatal("wrong module preference source")
 		}
 	} else if grok {
-		if len(tools) != 14 {
-			t.Fatalf("Grok offered %d activity and device tools", len(tools))
+		// Grok aliases the one device tool. checkClockTools verifies each Core schema.
+		if want := len(publish["capabilities"].([]any)) + 1; len(tools) != want {
+			t.Fatalf("Grok offered %d activity and device tools, want %d", len(tools), want)
 		}
 	} else if len(tools) != wantTools || !slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "execute_checklist" }) ||
 		!slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == deviceClockCapability }) ||
