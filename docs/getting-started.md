@@ -11,6 +11,9 @@ For macOS and iPhone debugging, use the [Apple development verification guide](g
 
 For device-free development, use the [isolated deterministic Go Rio service](../kiki-rio/README.md#isolated-deterministic-rio).
 Use `npm run validate:macos-preparation` for aggregate offline preparation checks.
+After the desktop tests pass, the production build checks TypeScript once
+and runs Vite only if that check succeeds. To check types independently,
+run `npm run typecheck:desktop`.
 The default `validate:local` includes native-feature tests that require a Vosk library.
 
 ### macOS Frontend and Integration lifecycle
