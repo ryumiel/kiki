@@ -11,6 +11,9 @@ For macOS and iPhone debugging, use the [Apple development verification guide](g
 
 For device-free development, use the [isolated deterministic Go Rio service](../kiki-rio/README.md#isolated-deterministic-rio).
 Use `npm run validate:macos-preparation` for aggregate offline preparation checks.
+After the desktop tests pass, the production build checks TypeScript once
+and runs Vite only if that check succeeds. To check types independently,
+run `npm run typecheck:desktop`.
 The default `validate:local` includes native-feature tests that require a Vosk library.
 
 ### macOS Frontend and Integration lifecycle
@@ -1125,22 +1128,33 @@ separate VR-only checklist.
 
 ### Project Structure
 
-```
+This tree highlights common starting points for running and testing Kiki.
+Use the [module map](../MAP.md#major-modules) to find component guides and
+the [architecture overview](arch/overview.md#system-overview) to see how the
+components work together. The [workspace manifest](../Cargo.toml) lists all
+Rust workspace members.
+
+```text
 kiki/
 ├── crates/
-│   ├── kiki-core/            # Domain logic, contracts, rules, intent catalog
-│   ├── kiki-runtime/         # Runtime services (audio, PTT, bridge, settings, wiring)
-│   ├── kiki-desktop/         # Desktop backend / Tauri shell wiring
-│   ├── kiki-headless/        # Headless binary (full runtime without Tauri)
-│   ├── kiki-vr/              # VR overlay runtime bridge (Windows)
-│   ├── kiki-vr-compositor/   # VR atlas rendering and shared-memory producer
-│   ├── kiki-cli/             # Runtime-backed command line
-│   └── kiki-tools/           # VAICOM and DCS operational CLIs
+│   ├── kiki-core/              # Domain logic, rules and intent catalog
+│   ├── kiki-dcs/               # DCS-BIOS, DCS Lua and VAICOM adapters
+│   ├── kiki-speech/            # Speech recognition and grammars
+│   ├── kiki-api/               # HTTP and server-sent events
+│   ├── kiki-runtime/           # Audio, PTT, bridge and settings services
+│   ├── kiki-desktop/           # Tauri entry points for Frontend and Integration
+│   ├── kiki-desktop-app/       # Shared desktop application assembly
+│   ├── kiki-desktop-contracts/ # Rust types for TypeScript bindings
+│   ├── kiki-headless/          # Headless binary (full runtime without Tauri)
+│   ├── kiki-vr/                # VR overlay runtime bridge (Windows)
+│   ├── kiki-vr-compositor/     # VR atlas rendering and shared-memory producer
+│   ├── kiki-cli/               # Runtime-backed command line
+│   └── kiki-tools/             # VAICOM and DCS operational CLIs
 ├── desktop/            # Tauri frontend and build config
-├── contracts/          # JSON schemas and contracts
+├── kiki-rio/           # Go service for conversation, Training and provider sessions
+├── contracts/          # Shared contracts and JSON schemas
 ├── scripts/            # Build and run scripts
 ├── tests/              # Integration tests and scenarios
-├── shared/             # Shared JSON schemas (comm mappings, Jester intents)
 ├── test-data/          # Test fixtures
 └── docs/               # Documentation
 ```

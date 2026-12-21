@@ -2,8 +2,8 @@
 
 ## Affected Modules
 
-- Root `Cargo.toml`
-- All 11 workspace crates (release binary size and runtime performance)
+All crates listed under `workspace.members` in the [root manifest](../../Cargo.toml)
+use Cargo's default release profile.
 
 ## Impact
 
