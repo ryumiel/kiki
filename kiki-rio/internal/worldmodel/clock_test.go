@@ -130,6 +130,53 @@ func TestMeasuredResidualRequiresContinuousObservations(t *testing.T) {
 	}
 }
 
+func TestResidualAcrossSkippedClockObservations(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		middle any
+		known  bool
+	}{
+		{"pause", 0., false},
+		{"speed change", 2., false},
+		{"unknown rate", nil, false},
+		{"constant rate", 1., true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixtures(t)
+			store := New(Scope{Instance: "C", Publication: 1}, Normalize(f["world_definition"]["world_model"]))
+			if store.Apply(f["world_snapshot"]) {
+				t.Fatal("snapshot")
+			}
+			key := Key{Field: "mission.elapsed_s"}
+			base := f["world_snapshot"]["version"].(float64)
+			observe := func(ms, elapsed float64, rate any) {
+				t.Helper()
+				row := []any{key.Field, nil, []any{elapsed, rate}, ms, "clock1", false}
+				if store.Apply(object{"type": "world_delta", "base": base, "version": base + 1, "rows": []any{row}, "deleted": []any{}}) {
+					t.Fatal("delta", ms)
+				}
+				base++
+			}
+			observe(1000, 3601, 1.)
+			first, _ := store.Read(0)
+			observe(2000, 3602, tc.middle)
+			observe(3000, 3604, 1.)
+			third, _ := store.Read(first.Version)
+			if diff, ok := third.Residual(first, key); ok != tc.known || ok && diff != 1 {
+				t.Fatalf("skipped observation: got (%v, %v)", diff, ok)
+			}
+			observe(4000, 3604.5, 1.)
+			last, _ := store.Read(third.Version)
+			if diff, ok := last.Residual(third, key); !ok || diff != -0.5 {
+				t.Fatalf("after re-anchoring: got (%v, %v)", diff, ok)
+			}
+			if _, ok := last.Residual(first, key); ok != tc.known {
+				t.Fatalf("comparison from first anchor: known = %v", ok)
+			}
+		})
+	}
+}
+
 func TestClockDefinitionAndMeasuredOnly(t *testing.T) {
 	f := fixtures(t)
 	raw := f["world_definition"]["world_model"].(object)
