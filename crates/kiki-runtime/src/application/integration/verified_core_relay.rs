@@ -1042,25 +1042,27 @@ impl Drop for VerifiedCoreRelay {
     }
 }
 
+// Opt in explicitly. Publication and binding checks still apply on every attempt.
+const RETRYABLE_READ_IDS: &[&str] = &[
+    "query_mission_time",
+    "query_flight_state",
+    "query_f14_display_status",
+    "query_f14_stores",
+    "list_f14_navigation_points",
+    "query_checklist_status",
+    "query_f14_navigation_status",
+    "query_mission",
+    "query_cockpit",
+    "query_navigation",
+    "query_radio_history",
+];
+
 fn retryable_read(message: &Value) -> bool {
     message["read_only"] == true
         && message["arguments"].is_object()
-        && matches!(
-            message["capability_id"].as_str(),
-            Some(
-                "query_mission_time"
-                    | "query_flight_state"
-                    | "query_f14_display_status"
-                    | "query_f14_stores"
-                    | "list_f14_navigation_points"
-                    | "query_checklist_status"
-                    | "query_f14_navigation_status"
-                    | "query_mission"
-                    | "query_cockpit"
-                    | "query_navigation"
-                    | "query_radio_history"
-            )
-        )
+        && message["capability_id"]
+            .as_str()
+            .is_some_and(|id| RETRYABLE_READ_IDS.contains(&id))
 }
 
 // Allows for observed Windows scheduling delays while bounding event-loop latency.
@@ -1219,7 +1221,9 @@ mod tests {
     };
 
     #[test]
-    fn f14_display_tool_is_only_published_for_the_f14_profile() {
+    fn retryable_reads_match_core_publication_profiles() {
+        assert_eq!(relay_capabilities(None), json!([]));
+        let mut published_reads = std::collections::BTreeSet::new();
         let mut mission = MissionRef {
             mission: "mission".into(),
             generation: 1,
@@ -1230,6 +1234,22 @@ mod tests {
         for aircraft in [None, Some("Trainer"), Some("F-14B"), Some("F-14A-135-GR")] {
             mission.aircraft = aircraft.map(str::to_owned);
             let tools = relay_capabilities(Some(&mission));
+            for tool in tools.as_array().unwrap() {
+                let id = tool["id"].as_str().unwrap();
+                let read = tool["readOnly"].as_bool().unwrap();
+                if read {
+                    published_reads.insert(id.to_owned());
+                }
+                // Try both flags even for mutations claiming to be reads.
+                for flag in [false, true] {
+                    let request = json!({"capability_id":id,"read_only":flag,"arguments":{}});
+                    assert_eq!(
+                        retryable_read(&request),
+                        read && flag,
+                        "{aircraft:?}: {request}"
+                    );
+                }
+            }
             let tool = tools
                 .as_array()
                 .unwrap()
@@ -1242,6 +1262,22 @@ mod tests {
             } else {
                 assert!(tool.is_none());
             }
+        }
+        for id in RETRYABLE_READ_IDS {
+            assert!(published_reads.contains(*id), "unpublished retry ID: {id}");
+        }
+    }
+
+    #[test]
+    fn retryable_reads_require_a_known_id_and_object_arguments() {
+        assert!(!retryable_read(&json!({"read_only":true,"arguments":{}})));
+        assert!(!retryable_read(&json!({
+            "capability_id":"query_unknown","read_only":true,"arguments":{}
+        })));
+        for arguments in [Value::Null, json!([]), json!("{}"), json!(1), json!(true)] {
+            assert!(!retryable_read(&json!({
+                "capability_id":"query_mission_time","read_only":true,"arguments":arguments
+            })));
         }
     }
 
@@ -1480,7 +1516,7 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert!(started.elapsed() >= READ_RETRY_WINDOW);
+        assert_eq!(started.elapsed(), Duration::from_millis(250));
         assert_eq!(result["result"], "rejected");
         drop(guard);
         assert_eq!(
