@@ -164,6 +164,18 @@ pub trait AudioSource: Send + Sync {
     fn health_snapshot(&self) -> kiki_speech::AudioHealthSnapshot;
 }
 
+/// Sample capture first so its locks never overlap the mixer lock.
+pub fn health_snapshot(
+    capture: &AudioCapture,
+    mixer: &parking_lot::Mutex<AudioMixer>,
+) -> kiki_speech::AudioHealthSnapshot {
+    let mut health = capture.health_snapshot();
+    let mixer = mixer.lock();
+    health.mixer_error_flag = mixer.has_mixer_error();
+    health.mixer_last_error = mixer.mixer_last_error();
+    health
+}
+
 /// Combined audio health + level payload for push-based updates.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct AudioHealthPayload {

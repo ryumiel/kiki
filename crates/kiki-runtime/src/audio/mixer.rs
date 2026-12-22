@@ -1770,6 +1770,13 @@ impl AudioMixer {
         self.device_sample_rate
     }
 
+    #[cfg(test)]
+    pub(crate) fn inject_output_fault(&mut self, error: cpal::StreamError) {
+        let (mut publisher, reader) = fault_mailbox(2);
+        self.faults = reader;
+        publisher.publish(error);
+    }
+
     /// Whether a native output fault has been observed.
     pub fn has_mixer_error(&self) -> bool {
         self.faults.has_error()
@@ -2382,9 +2389,7 @@ mod tests {
     #[test]
     fn mixer_health_getter_drains_native_faults() {
         let (mut mixer, _writer) = AudioMixer::new_test(24_000);
-        let (mut publisher, reader) = super::fault_mailbox(2);
-        mixer.faults = reader;
-        publisher.publish(cpal::StreamError::DeviceNotAvailable);
+        mixer.inject_output_fault(cpal::StreamError::DeviceNotAvailable);
         assert!(mixer.has_mixer_error());
         assert_eq!(
             mixer.mixer_last_error(),
