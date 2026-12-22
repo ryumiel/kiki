@@ -298,17 +298,30 @@ Kiki stores configuration in `<app-data>/config/`:
 - `.env` — API keys and service URLs (secrets)
 - `settings.json` — User preferences (audio, DCS paths, services, xAI voice/model)
 
-**Config ownership / precedence**:
-- **Secrets** (like `xai.api-key`) are stored in `.env` and are typically injected into the Rio process by the launcher.
-- **xAI preferences** (`xai.voice`, `xai.model`) live in `settings.json`.
-- Rio will only read `XAI_API_KEY` from `.env` as a fallback when it was not injected via environment variables.
+**Choose a Rio provider**:
 
-**Set your xAI API key** (required for voice agent):
+- `-provider deterministic` needs no provider credentials.
+- `-provider openai` uses `RIO_CODEX_AUTH_PATH` to select a
+  [private Codex credential file](../kiki-rio/README.md#openai-personal-route).
+  Supply the absolute file path.
+- `-provider grok` requires a nonblank `XAI_API_KEY`.
+
+**Starting Rio directly:** For [protected OpenAI or Grok General](../kiki-rio/README.md#protected-openai-and-grok-general),
+set the provider variable above in the host process environment before starting
+Rio with `-pairing-profile`. This also applies to the managed service launched
+with `kiki-rio start`. Rio does not load Kiki's `.env` file.
+
+**When Kiki launches Rio:** The supervisor passes the selected provider's
+variable to the child process. For OpenAI, Integration uses the path in its
+Rio preferences. The native Frontend's General launcher uses a nonempty
+`RIO_CODEX_AUTH_PATH` or defaults to `.codex/auth.json` under the user's home
+directory. For Grok, the supervisor uses the nonblank `XAI_API_KEY` saved in
+`<app-data>/config/.env` first, then checks its own environment.
+
+To save the Grok key for supervised launches, stop the runtime owner first:
 
 ```bash
-# Using the CLI (recommended)
 cargo run --bin kiki-cli -- config set --offline xai.api-key sk-your-key-here
-
 ```
 
 **View all configuration keys**:
@@ -345,13 +358,13 @@ cargo run --bin kiki-cli -- config set --offline xai.voice Ara
 cargo run --bin kiki-cli -- config set --offline xai.model grok-3
 ```
 
-Saving preferences persists the spelling you enter. A running Rio needs a
+The Integration-supervised Grok DCS session reads these preferences from
+`settings.json`. Saving preferences persists the spelling you enter. Rio needs a
 restart to use a different model or voice. Changing only an equivalent model
 spelling, such as `grok-2-realtime` to `grok-voice-3.0`, adds no restart
 requirement and preserves any restart already pending. The offline command
-saves the file without restarting Rio. Rio reads the saved model and voice
-from `settings.json`. For the API key, `XAI_API_KEY` in the process environment
-takes precedence over the value in `.env`.
+saves the file without restarting Rio. These preferences do not supply the
+Grok API key.
 
 **Configure PTT speech timeout** (stored in `settings.json`):
 
