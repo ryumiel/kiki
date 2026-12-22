@@ -101,12 +101,34 @@ func (v View) SameMission(other View) (same, known bool) {
 	return a.Mission == b.Mission && a.Generation == b.Generation, true
 }
 
+// Keep rate continuity separate from the proof breaks used by other readers.
+type clockInterval struct {
+	rate  float64
+	since uint64
+}
+
+func (v View) observeClock(key Key, value any) {
+	// Store.Apply already validated the measurement and optional rate.
+	if value == nil {
+		delete(v.clockIntervals, key)
+		return
+	}
+	rate, known := value.([]any)[1].(float64)
+	if !known {
+		delete(v.clockIntervals, key)
+	} else if interval, ok := v.clockIntervals[key]; !ok || interval.rate != rate {
+		v.clockIntervals[key] = clockInterval{rate: rate, since: v.Version}
+	}
+}
+
 // Residual compares two observations in the same producer time domain.
+// Every intervening observation must have the same known rate.
 // It never uses a reader's delay bound as a measured error.
 func (v View) Residual(previous View, key Key) (float64, bool) {
 	before, after := previous.Rows[key], v.Rows[key]
 	if v.Scope != previous.Scope || v.Baseline != previous.Baseline || v.Definition.Fields[key.Field].Kind != "clock" ||
-		before.Changed == 0 || after.Changed <= before.Changed || after.Broken > previous.Version || before.Proof != after.Proof || after.AtMS < before.AtMS {
+		before.Changed == 0 || after.Changed <= before.Changed || after.Broken > previous.Version || before.Proof != after.Proof || after.AtMS < before.AtMS ||
+		v.clockIntervals[key].since > previous.Version {
 		return 0, false
 	}
 	var a, b []*float64

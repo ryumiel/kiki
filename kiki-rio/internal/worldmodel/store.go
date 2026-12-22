@@ -182,6 +182,8 @@ type View struct {
 	Rows       map[Key]Sample
 	Deleted    map[Key]uint64
 	Baseline   uint64
+
+	clockIntervals map[Key]clockInterval
 }
 type Store struct {
 	mu             sync.RWMutex
@@ -222,6 +224,7 @@ func (s *Store) Read(since uint64) (View, bool) {
 	v.Definition.Fields = maps.Clone(s.definition.Fields)
 	v.Definition.Context = slices.Clone(s.definition.Context)
 	v.Rows = maps.Clone(s.view.Rows)
+	v.clockIntervals = maps.Clone(s.view.clockIntervals)
 	v.Deleted = map[Key]uint64{}
 	for k, n := range s.view.Deleted {
 		if n > since {
@@ -258,6 +261,7 @@ func (s *Store) Apply(m object) bool {
 	}
 	v := View{Version: version, Rows: map[Key]Sample{}, Deleted: map[Key]uint64{}, Baseline: version}
 	if snapshot {
+		v.clockIntervals = make(map[Key]clockInterval)
 		if m["complete"] != true {
 			return reject()
 		}
@@ -268,6 +272,7 @@ func (s *Store) Apply(m object) bool {
 		}
 		v.Baseline = s.view.Baseline
 		v.Rows = maps.Clone(s.view.Rows)
+		v.clockIntervals = maps.Clone(s.view.clockIntervals)
 		v.Deleted = maps.Clone(s.view.Deleted)
 		deleted, ok := m["deleted"].([]any)
 		if !ok || len(deleted) > 1024 {
@@ -283,6 +288,7 @@ func (s *Store) Apply(m object) bool {
 				return reject()
 			}
 			delete(v.Rows, k)
+			delete(v.clockIntervals, k)
 			v.Deleted[k] = version
 		}
 	}
@@ -313,6 +319,9 @@ func (s *Store) Apply(m object) bool {
 			br = version
 		}
 		v.Rows[k] = Sample{string(value), at, proof, version, br}
+		if f.Kind == "clock" {
+			v.observeClock(k, a[2])
+		}
 	}
 	if snapshot {
 		for name, f := range s.definition.Fields {
