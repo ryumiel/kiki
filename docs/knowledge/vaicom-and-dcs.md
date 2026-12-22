@@ -46,18 +46,18 @@ The VAICOM Lua script does not begin broadcasting until the player opens the com
 `\` key) at least once per mission. Before that trigger, no UDP state packets are sent.
 Additionally, the player must be in-cockpit (not in the briefing or mission menu).
 
-### 4. Mission Lifecycle: Detect via State Identity, Not Beacon Alone
+### 4. Mission Lifecycle: Legacy VAICOM and Observed Producer Sessions
 
-Mission start is reliably detected by comparing a `MissionIdentity` snapshot (fields: `id`,
-`playerunitid`, `missiontitle`, `easycomms`) between successive VAICOM state updates. The
-`beacon.lock` event from VAICOM can also signal `MissionStart` but must be guarded against
-double-fire with a dedup check.
+In [legacy ingestion](../../crates/kiki-runtime/src/runtime/vaicom_task.rs), an explicit
+`MissionStart` suppresses duplicate start inference on the next snapshot. Otherwise,
+[`detect_new_mission`](../../crates/kiki-dcs/src/vaicom/state.rs) infers a start when
+there is no previous identity or when `id`, `playerunitid`, `missiontitle`, or `easycomms`
+changes. `MissionEnd` clears the stored identity and current state and enters Ready Room
+mode. A fresh snapshot exits Ready Room mode.
 
-- Detection: `crates/kiki-dcs/src/vaicom/state.rs` — `detect_new_mission(prev, current)`
-- Mission identity tracking: `crates/kiki-runtime/src/runtime/vaicom_task.rs` — `prev_mission_identity`
-- Critical: reset `prev_mission_identity`, `current_state`, and `in_ready_room_mode` on every
-  `MissionEnd` event, or re-entry into the same mission will not be detected (the identity
-  fields match the stored value and `detect_new_mission` returns `false`)
+With producer context enabled, Core suppresses publication of both explicit and inferred
+legacy mission boundaries. Core assigns a mission UUID to each
+[observed producer session](../ipc/core-rio.md#observed-mission-context).
 
 ### 5. Recipient Registry: HashMap of HashMaps, Not Arrays
 
@@ -124,10 +124,9 @@ Implementation: `crates/kiki-api/src/world_model/bios_mapping.rs` — `determine
 
 ### 9. DCS Lua Adapter: Lua Is the Server, Core Is the Client (Port 44100)
 
-The connection direction changed during development. The Lua export script (`scripts/dcs/KikiExport.lua`)
-now acts as a TCP **server** on port 44100; the Core connects to it as a client. The port number
-did not change, only the direction. The Lua script uses `socket.bind("*", 44100)` with
-non-blocking `accept()` in `LuaExportAfterNextFrame`.
+The shipped [KikiExport.lua](../../scripts/dcs/KikiExport.lua) binds its TCP server to
+`127.0.0.1:44100` (loopback). Core connects as the TCP client. Installed copies may
+differ, so check the host and port in the script DCS actually loads.
 
 - Core client: `crates/kiki-dcs/src/dcs_lua/` (was `DcsLuaServer`, now `DcsLuaClient`)
 - Runtime spawn: `crates/kiki-runtime/src/runtime/lua_task.rs` — `run_dcs_lua_client()`
@@ -222,8 +221,11 @@ were current.
   causes complete protocol mismatch. If the official VAICOM app works but Kiki does not, the
   issue is almost certainly in the JSON field names or type string values, not the infrastructure.
 
-- **Stale mission identity across re-entry**: Forgetting to reset `prev_mission_identity` on
-  `MissionEnd` means replaying the same mission is never detected as a new mission.
+- **Same-title re-entry**: In legacy mode, check whether `MissionEnd` arrived. Clearing
+  the identity lets the next snapshot infer a start even if all fields match, unless an
+  explicit start already arrived. With producer context, compare mission UUIDs: a stop
+  and restart under the same title gets a new UUID; a duplicate observation of the same
+  verified active session keeps its UUID.
 
 - **DCS-BIOS ID lookup failures**: IDs that work in theory but produce no data at runtime are
   almost always renamed. Verify every new ID against `contracts/f14-catalog.json` before coding.

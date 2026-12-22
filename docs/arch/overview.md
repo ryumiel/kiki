@@ -159,7 +159,9 @@ flowchart TD
     KR --> KS
 
     DCS -->|UDP 239.255.50.10:5010 DCS-BIOS| KR
-    DCS -->|UDP 33491-33492 / 44111 VAICOM state and events| KR
+    KR -->|UDP 33491 VAICOM commands| DCS
+    DCS -->|UDP 33492 VAICOM state| KR
+    DCS -->|UDP 44111 VAICOM events| KR
     DCS -->|Optional TCP :44100 DCS Lua export| KR
 
     KDESK -->|Integration role| INT
@@ -303,7 +305,7 @@ flowchart LR
     | **Fallbacks** | BIOS > Lua | `altitude_ft` (Lua `altitude_ft_fallback` only writes if BIOS is `None`) |
     | **Shared** | Last-writer-wins | `ias_kts`, `vs_fpm`, `mach_number` |
 
-- **VAICOM Adapter**: State and event listeners on ports 33491-33492, 44111. Enables comm menu automation, message interception with enriched events, and terrain-specific radio presets (Sinai, Kola). See [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
+- **VAICOM Adapter**: By default, Core sends commands to VAICOM on UDP port 33491 and listens for state on UDP port 33492 and events on UDP port 44111. Enables comm menu automation, message interception with enriched events, and terrain-specific radio presets (Sinai, Kola). See [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
 - **V2 Data Flow**: `kiki-api::WorldModel` is the reconciliation point for external sources and carries `snapshot_v2`, the authoritative published world model. It provides a logically sectioned model (Kinematics, Engine, Fuel, Controls, etc.) with improved multi-source reconciliation. The original `ContextSnapshot` (v1) is deprecated and retained only for internal phase heuristics. Matching BIOS and reconstructed gauges are installed before deriving phase. The phase heuristic consumes compatible, available primary flap categories from reconstruction; managed invalid or intermediate indications provide no flap evidence. Legacy snapshots without reconstruction ownership retain their existing raw-flap behavior. Gauge expiry withdraws flap evidence before phase derivation, including Lua updates and publication between timeout ticks. Existing phase thresholds and checklist rules remain unchanged.
 
 For the stable source-reconciliation and state-streaming boundary, see [Unified DCS Data Plane](unified-dcs-data-plane.md).
