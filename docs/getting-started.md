@@ -490,7 +490,7 @@ registry. They can be overridden via process env, `.env` file, or
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `CORE_BIND_ADDR` | Bind address for HTTP and WS listeners. **IPv4 literal only** — hostnames (including `localhost`) and IPv6 literals are rejected at CLI/UI entry time (`kiki config set`) and by the reader as defense-in-depth. | `127.0.0.1` |
-| `CORE_WS_URL` | Core WS endpoint URL consumed by Rio. **Must use `ws://` or `wss://` scheme** — other schemes are rejected at CLI/UI entry time. | `ws://127.0.0.1:7200` |
+| `CORE_WS_URL` | Core endpoint for direct clients such as the [IPC test client](../tests/fixtures/ipc/utils/ws-test-client.ts). CLI/UI entry requires `ws://` or `wss://`. Integration removes this variable and `CORE_HTTP_URL` when launching supervised Rio. | `ws://127.0.0.1:7200` |
 | `CORE_WS_PORT` | Core control WS listener port. | `7200` |
 | `CORE_HTTP_PORT` | Core HTTP/SSE listener port. | `7201` |
 | `CORE_AUDIO_WS_PORT` | Core dedicated audio WS listener port. | `7202` |
@@ -565,7 +565,15 @@ conversation. **Quit Integration** detaches its voice connection. Choose **Stop 
 
 ## Running the System
 
-Start all three services in separate terminals:
+For supervised Rio, open [Windows Integration](#windows-desktop-roles) and
+use **Dashboard → Rio → Start**. The **Start or reuse local Rio** menu item
+is for the separate managed service.
+[Integration](arch/overview.md) connects to its local Core and publishes
+scoped capabilities to Rio. It launches its own Rio on a private loopback
+port. Skip the separate Core and standalone Rio commands below for this path.
+
+To run Core separately, choose the CLI or headless runtime. The second
+terminal is optional for a standalone General session.
 
 ### Terminal 1: Runtime-backed CLI (`kiki-cli`)
 
@@ -575,10 +583,8 @@ cargo run --bin kiki-cli
 
 **Expected output:**
 ```
-[INFO] Naval Aviation Core starting...
-[INFO] DCS-BIOS listener bound to 239.255.50.10:5010
-[INFO] WebSocket server listening on ws://127.0.0.1:7200
-[INFO] Waiting for Rio connection...
+Starting Naval Aviation Core...
+Ready. Press Ctrl+C to stop.
 ```
 
 ### Alternative: Headless Runtime (Full Mode)
@@ -655,7 +661,8 @@ cd kiki-rio
 go run ./cmd/kiki-rio -provider deterministic
 ```
 
-The process prints its bound address. For live voice, use a
+The process prints its own listening address. This General session runs
+independently of Core. For live voice, use a
 [protected OpenAI or Grok launcher](../kiki-rio/README.md#protected-openai-and-grok-general)
 with a paired native client. The native Frontend registers the General definition
 before voice Start. For [Fallon Training](../kiki-rio/README.md#fallon-training),
@@ -762,14 +769,30 @@ MSVC environment.
 3. Is firewall blocking UDP multicast?
 4. Try: `netstat -an | findstr 5010`
 
-### Agent Can't Connect to Core
+### Check the supervised Rio connection
 
-**Symptom:** "Connection refused" errors
+1. Check Core's HTTP listener with `curl http://127.0.0.1:7201/health`.
+   Substitute the configured host and `CORE_HTTP_PORT` if needed. A response
+   confirms HTTP reachability only.
+2. In Integration's Dashboard, check Rio's status. If stopped, choose **Start**
+   under Rio. If launch fails, check that the `kiki-rio` executable is installed
+   beside Integration or built in the workspace's `kiki-rio` directory.
+   **Ready for PTT** indicates voice readiness.
+3. In Windows Task Manager, enable the **Command line** column under
+   **Details**. The supervised `kiki-rio.exe` has `--integration-supervised-relay`
+   and `-listen 127.0.0.1:0` (an automatically assigned port).
+   Changing `CORE_WS_URL` in Rio cannot repair this path.
+4. To confirm [DCS Core relay](ipc/rio-voice-v3.md#dcs-core-relay) publication
+   in a protocol trace, match Integration's `core_relay_publish_v2`
+   request to a `core_relay_publish_reply` with the same `request_id` and
+   `result: ok`. Rio can accept a publication before mission data is available.
 
-**Checklist:**
-1. Is `kiki-cli`, `kiki-headless`, or the desktop runtime running and listening on port 7200?
-2. Check firewall rules for localhost WebSocket
-3. Try: `curl http://127.0.0.1:7201/health`
+### Direct Core WebSocket client gets “connection refused”
+
+For a direct IPC client, check that the target runtime is listening on
+`CORE_WS_PORT` (default `7200`), that the client's URL matches the listener
+and that the firewall permits the connection. The [isolated IPC smoke](#1-check-ipc-connection)
+selects its own ports and tests a direct peer independently of the relay.
 
 ### Overlay/Desktop Not Visible
 
