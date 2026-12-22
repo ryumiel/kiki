@@ -10,8 +10,13 @@ It resolves the network configuration once at the process boundary, as defined
 in [ADR-016](../../docs/adr/network-configuration-resolution.md).
 After `Ready`, if the control WebSocket or HTTP listener stops unexpectedly,
 the CLI initiates shutdown, names the failed listener and exits with a nonzero
-status. Loss of the optional audio WebSocket leaves Core running. Ctrl+C
-requests a normal shutdown.
+status. Loss of the optional audio WebSocket leaves Core running.
+
+Ctrl+C during Core startup stops acquisition without announcing `Ready`.
+During startup or normal operation, repeated interrupts request a single
+shutdown. A clean stop prints `Shutdown complete.` and exits zero. A signal
+error, a failed task join or expiry of the five-second shutdown deadline
+produces a diagnostic and a nonzero exit status.
 
 ## Configuration CLI custody
 
