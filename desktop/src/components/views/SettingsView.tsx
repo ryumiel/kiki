@@ -15,7 +15,6 @@ import { useSettingsNavigation } from "../settings/SettingsNavigation";
 
 interface SettingsViewProps {
   active: boolean;
-  onRioRestart: () => Promise<void>;
   bootstrap?: BootstrapSnapshot;
   onBootstrap?: (next: BootstrapSnapshot) => void;
 }

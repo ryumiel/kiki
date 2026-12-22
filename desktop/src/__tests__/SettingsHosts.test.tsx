@@ -96,6 +96,8 @@ describe("shared settings hosts", () => {
       expect((preview as HTMLButtonElement).disabled).toBe(false),
     );
     const radius = screen.getByLabelText("vr.cylinder_radius_m");
+    expect(screen.queryByText(/Advanced Styling/i)).toBeNull();
+    expect(screen.queryByText(/Preview Config/i)).toBeNull();
     fireEvent.change(radius, { target: { value: "2.3" } });
     fireEvent.click(preview);
 

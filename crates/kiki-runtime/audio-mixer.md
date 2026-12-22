@@ -138,8 +138,8 @@ error payloads and health reporting.
 - `crates/kiki-runtime/src/live_feedback.rs` — Integration input, recognition and action cues
 - `crates/kiki-desktop/src/settings.rs` — XaiSettings, lane volume fields
 - `crates/kiki-core/src/config_registry.rs` — xai.voice → Settings, 3 lane volume keys
-- `desktop/src/components/audio/AudioPttTab.tsx` — Volume sliders UI
-- `desktop/src/components/settings/SettingsTab.tsx` — xai.voice handleSave
+- `desktop/src/components/settings/AudioVolumes.tsx` — Volume fields and percentage conversion
+- `desktop/src/components/views/RioProviderControls.tsx` — Grok voice selection and provider settings apply
 - Removed: `crates/kiki-desktop/src/audio/playback.rs` (deprecated)
 
 ## Testing
