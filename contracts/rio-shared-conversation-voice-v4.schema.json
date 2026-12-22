@@ -1,0 +1,203 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://kiki.local/contracts/rio-shared-conversation-voice-v4.schema.json",
+  "title": "Shared conversation/1 over Rio Voice v4",
+  "description": "Complete shared text messages by direction. Negotiation, role, authority and state are checked separately.",
+  "definitions": {
+    "client": {
+      "anyOf": [
+        {
+          "allOf": [
+            { "$ref": "rio-voice-v4.schema.json#/definitions/client_control" },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "not": {
+                    "enum": ["manual_core_auth_begin", "manual_core_auth_prove"]
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "rio-shared-conversation-v1.schema.json#/definitions/client"
+            },
+            {
+              "type": "object",
+              "properties": { "type": { "not": { "const": "hello" } } }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "hello" },
+            "request_id": {
+              "$ref": "rio-voice-v4.schema.json#/definitions/request_id"
+            },
+            "version": { "const": 4 },
+            "optional_features": {
+              "$ref": "rio-shared-conversation-v1.schema.json#/definitions/optional_features"
+            }
+          },
+          "required": ["type", "request_id", "version"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "server": {
+      "anyOf": [
+        {
+          "allOf": [
+            { "$ref": "rio-voice-v4.schema.json#/definitions/server_control" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "not": { "const": "manual_core_auth_challenge" } }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "rio-shared-conversation-v1.schema.json#/definitions/server"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "not": {
+                    "enum": [
+                      "hello_reply",
+                      "conversation_history",
+                      "conversation_event"
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "hello_reply" },
+            "request_id": {
+              "$ref": "rio-voice-v4.schema.json#/definitions/request_id"
+            },
+            "version": { "const": 4 },
+            "result": { "const": "ok" },
+            "mode": { "$ref": "rio-voice-v4.schema.json#/definitions/mode" },
+            "reason": { "const": "version_accepted" },
+            "optional_features": {
+              "$ref": "rio-shared-conversation-v1.schema.json#/definitions/optional_features"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "version",
+            "result",
+            "mode",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "hello_reply" },
+            "request_id": {
+              "$ref": "rio-voice-v4.schema.json#/definitions/request_id"
+            },
+            "version": { "const": 4 },
+            "result": { "const": "invalid" },
+            "reason": { "const": "unsupported_version" }
+          },
+          "required": ["type", "request_id", "version", "result", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "hello_reply" },
+            "request_id": {
+              "$ref": "rio-voice-v4.schema.json#/definitions/request_id"
+            },
+            "version": { "const": 4 },
+            "result": { "const": "invalid" },
+            "mode": { "const": "general" },
+            "reason": { "const": "upgrade_required" }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "version",
+            "result",
+            "mode",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        { "$ref": "#/definitions/publication" }
+      ]
+    },
+    "publication": {
+      "type": "object",
+      "properties": {
+        "type": { "enum": ["conversation_history", "conversation_event"] },
+        "conversation_id": {
+          "$ref": "rio-shared-conversation-v1.schema.json#/definitions/conversation_id"
+        },
+        "seq": {
+          "$ref": "rio-shared-conversation-v1.schema.json#/definitions/sequence"
+        },
+        "event": {
+          "oneOf": [
+            {
+              "$ref": "rio-shared-conversation-v1.schema.json#/definitions/state_event"
+            },
+            {
+              "$ref": "rio-shared-conversation-v1.schema.json#/definitions/transcript"
+            },
+            {
+              "$ref": "rio-shared-conversation-v1.schema.json#/definitions/restart_event"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "outcome" },
+                "record": {
+                  "$ref": "rio-voice-v4.schema.json#/definitions/outcome_record"
+                }
+              },
+              "required": ["type", "record"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "if": { "properties": { "type": { "const": "conversation_history" } } },
+      "then": {
+        "properties": {
+          "event": {
+            "not": {
+              "$ref": "rio-shared-conversation-v1.schema.json#/definitions/restart_event"
+            }
+          }
+        }
+      },
+      "required": ["type", "conversation_id", "seq", "event"],
+      "additionalProperties": false
+    }
+  },
+  "anyOf": [
+    { "$ref": "#/definitions/client" },
+    { "$ref": "#/definitions/server" }
+  ]
+}

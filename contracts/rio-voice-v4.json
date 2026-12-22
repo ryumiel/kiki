@@ -1,0 +1,26 @@
+{
+  "version": 4,
+  "framing": "websocket",
+  "path": "/voice",
+  "general_settings_feature": "general-settings/1",
+  "audio": {
+    "encoding": "pcm_s16le",
+    "channels": 1,
+    "sample_rate_hz": 24000,
+    "max_frame_samples": 480,
+    "header_bytes": 25,
+    "kind": { "input": 1, "output": 2 },
+    "operation_id": { "offset": 1, "bytes": 16 },
+    "stream_id_u32le": 17,
+    "start_sample_u32le": 21
+  },
+  "limits": {
+    "max_text_bytes": 65536,
+    "max_history_bytes": 8388608,
+    "max_history_records": 4096,
+    "max_id": 2147483647,
+    "max_utterance_samples": 480000,
+    "max_prompt_field_bytes": 2048,
+    "outcome_capacity": 128
+  }
+}

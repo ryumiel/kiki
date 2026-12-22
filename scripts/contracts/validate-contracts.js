@@ -10,6 +10,7 @@ import { validateNativeClientContract } from "./validate-native-client-contract.
 import { validateRemoteClientContract } from "./validate-remote-client-contract.cjs";
 import { validateRioLocalLifecycleContract } from "./validate-rio-local-lifecycle.cjs";
 import { validateRioVoiceV3Contract } from "./validate-rio-voice-v3.cjs";
+import { validateRioVoiceV4Contract } from "./validate-rio-voice-v4.cjs";
 
 const rootDir = path.resolve(import.meta.dirname, "../..");
 const contractsDir = path.join(rootDir, "contracts");
@@ -223,6 +224,7 @@ const run = () => {
   }
   validateNativeClientContract();
   validateRioVoiceV3Contract();
+  validateRioVoiceV4Contract();
   validateFile(
     "flight-note-transfer-v1.schema.json",
     "fixtures/flight-note-transfer-v1.json",

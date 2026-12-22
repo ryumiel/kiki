@@ -1,0 +1,214 @@
+const assert = require("node:assert/strict");
+const Ajv = require("ajv");
+const addFormats = require("ajv-formats");
+const { addNativeClientFormats } = require("./native-client-formats.cjs");
+const voice = require("../../contracts/rio-voice-v4.schema.json");
+const shared = require("../../contracts/rio-shared-conversation-voice-v4.schema.json");
+const profile = require("../../contracts/rio-voice-v4.json");
+const vectors = require("../../contracts/fixtures/rio-voice-v4.json");
+const { audio, limits, version } = profile;
+
+function validators() {
+  const ajv = new Ajv({ strict: true });
+  addFormats(ajv, ["uuid"]);
+  addNativeClientFormats(ajv, profile);
+  ajv.addFormat(
+    "kiki-prompt-utf8",
+    (s) => Buffer.byteLength(s) <= limits.max_prompt_field_bytes,
+  );
+  ajv.addSchema(require("../../contracts/rio-voice-v3.schema.json"));
+  ajv.addSchema(
+    require("../../contracts/rio-shared-conversation-v1.schema.json"),
+  );
+  ajv.addSchema(voice);
+  ajv.addSchema(shared);
+  return (schema, direction) =>
+    ajv.getSchema(`${schema.$id}#/definitions/${direction}`);
+}
+
+function checkOpening(validate) {
+  const cases = new Set();
+  for (const { shared: isShared, raw, text, reply, close } of vectors.opening) {
+    const schema = isShared ? shared : voice;
+    const client = validate(schema, "client");
+    const server = validate(schema, "server");
+    if (raw !== undefined) {
+      assert.equal(text, undefined);
+      assert.match(raw, /^\{[^\n]+\}\n$/);
+      assert.equal(JSON.parse(raw).type, "hello");
+      assert.equal(reply, null);
+      assert.equal(close, "transport");
+      cases.add(`${isShared}:raw`);
+      continue;
+    }
+    assert.equal(text.type, "hello");
+    const accepted = client(text);
+    const mismatch =
+      !accepted &&
+      Number.isInteger(text.version) &&
+      text.version >= 1 &&
+      text.version <= limits.max_id &&
+      client({ ...text, version });
+    cases.add(
+      `${isShared}:${accepted ? "ok" : mismatch ? "version" : "invalid"}`,
+    );
+    assert.equal(close, accepted ? null : 1002);
+    if (!accepted && !(isShared && mismatch)) {
+      assert.equal(reply, null);
+      continue;
+    }
+    assert.ok(server(reply));
+    assert.equal(reply.type, "hello_reply");
+    assert.equal(reply.request_id, text.request_id);
+    assert.equal(reply.result, accepted ? "ok" : "invalid");
+    assert.equal(
+      reply.reason,
+      accepted ? "version_accepted" : "unsupported_version",
+    );
+    assert.equal(server({ ...reply, version: 3 }), false);
+  }
+  for (const kind of ["raw", "version", "ok"]) {
+    for (const flag of [true, false]) assert.ok(cases.has(`${flag}:${kind}`));
+  }
+}
+
+function checkText(validate) {
+  for (const { from, valid, message } of vectors.text) {
+    for (const schema of [voice, shared]) {
+      assert.equal(validate(schema, from)(message), valid, message.type);
+    }
+  }
+  const server = validate(shared, "server");
+  for (const type of ["conversation_event", "conversation_history"]) {
+    const publication = { ...vectors.history, type };
+    assert.ok(server(publication));
+    assert.equal(
+      server({ ...publication, event: { type: "outcome", record: {} } }),
+      false,
+    );
+  }
+  // Whitespace inside the object counts. Never normalize before measuring.
+  const record = {
+    ...vectors.history,
+    event: {
+      type: "transcript",
+      speaker: "pilot",
+      text: "한",
+      final: true,
+      operation_id: vectors.history.event.record.operation_id,
+    },
+  };
+  const totals = [];
+  for (const { records, each, extra_last, total, action } of vectors.bytes) {
+    let bytes = 0;
+    let oversized = false;
+    for (let i = 1; i <= records; i++) {
+      const json = JSON.stringify({ ...record, seq: String(i) });
+      const padding =
+        each + (i === records ? extra_last : 0) - Buffer.byteLength(json);
+      const payload = `${json.slice(0, -1)}${" ".repeat(padding)}}`;
+      assert.ok(server(JSON.parse(payload)));
+      const size = Buffer.byteLength(payload);
+      oversized ||= size > limits.max_text_bytes;
+      bytes += size;
+    }
+    assert.equal(bytes, total);
+    totals.push(total);
+    const evict =
+      bytes > limits.max_history_bytes || records > limits.max_history_records;
+    assert.equal(
+      oversized ? "reject" : evict ? "evict_oldest" : "accept",
+      action,
+    );
+  }
+  assert.deepEqual(totals, [65536, 65537, 8388608, 8388609]);
+}
+
+function decode({ hex, append_zero_samples: zeros = 0 }) {
+  assert.match(hex, /^(?:[0-9a-f]{2})+$/);
+  const bytes = Buffer.from(hex + "0000".repeat(zeros), "hex");
+  const length = bytes.length - audio.header_bytes;
+  if (length < 0) return "short_header";
+  if (!length) return "empty";
+  if (length % 2) return "odd";
+  if (length > audio.max_frame_samples * 2) return "too_long";
+  const kind = Object.keys(audio.kind).find(
+    (key) => audio.kind[key] === bytes[0],
+  );
+  if (!kind) return "kind";
+  const id = bytes.readUInt32LE(audio.stream_id_u32le);
+  if (!id || id > limits.max_id) return "stream_id";
+  const offset = bytes.readUInt32LE(audio.start_sample_u32le);
+  if (offset > limits.max_id) return "offset";
+  const op = audio.operation_id;
+  return {
+    kind,
+    operation_id: bytes.toString("hex", op.offset, op.offset + op.bytes),
+    stream_id: id,
+    start_sample: offset,
+    samples: Array.from({ length: length / 2 }, (_, i) =>
+      bytes.readInt16LE(audio.header_bytes + i * 2),
+    ),
+  };
+}
+
+function checkInput(chunk, next, lease) {
+  if (chunk.kind !== "input") return "direction";
+  if (chunk.operation_id !== lease.operation_id) return "operation";
+  if (chunk.stream_id !== lease.utterance_id) return "lease";
+  if (chunk.start_sample !== next)
+    return chunk.start_sample > next ? "gap" : "duplicate";
+  if (next + chunk.samples.length > limits.max_utterance_samples)
+    return "utterance_limit";
+  return null;
+}
+
+function checkPcm(validate) {
+  const start = vectors.text.find(
+    ({ message }) => message.type === "utterance_start",
+  ).message;
+  for (const operation_id of vectors.invalid_operation_ids) {
+    assert.equal(validate(voice, "client")({ ...start, operation_id }), false);
+  }
+  const kinds = new Set();
+  for (const vector of vectors.pcm) {
+    const { hex, append_zero_samples: zeros = 0, samples, ...fields } = vector;
+    const chunk = decode(vector);
+    assert.deepEqual(
+      chunk,
+      { ...fields, samples: samples.concat(Array(zeros).fill(0)) },
+      hex,
+    );
+    kinds.add(chunk.kind);
+  }
+  assert.deepEqual(kinds, new Set(["input", "output"]));
+  for (const vector of vectors.invalid_pcm)
+    assert.equal(decode(vector), vector.error, vector.hex);
+  for (const vector of vectors.session) {
+    const chunk = decode(vector);
+    assert.equal(typeof chunk, "object");
+    assert.equal(
+      checkInput(chunk, vector.next, start),
+      vector.error,
+      vector.hex,
+    );
+  }
+}
+
+function validateRioVoiceV4Contract() {
+  assert.equal(version, 4);
+  assert.equal(profile.framing, "websocket");
+  assert.equal(profile.path, "/voice");
+  assert.equal(audio.encoding, "pcm_s16le");
+  assert.equal(audio.channels, 1);
+  assert.equal(audio.sample_rate_hz, 24000);
+  const validate = validators();
+  checkOpening(validate);
+  checkText(validate);
+  checkPcm(validate);
+  console.log(
+    `Voice v4: ${vectors.opening.length} openings, ${vectors.text.length} controls, ${vectors.bytes.length} byte limits, ${vectors.pcm.length} valid and ${vectors.invalid_pcm.length} invalid PCM, ${vectors.session.length} session cases`,
+  );
+}
+
+module.exports = { validateRioVoiceV4Contract };

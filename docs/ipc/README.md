@@ -15,6 +15,7 @@ Use these docs for behavior, sequencing, and integration guidance.
 | --- | --- |
 | [Spatial capture and vision](spatial.md) | Local stereo frames, spatial anchors and observation lifetime. |
 | [Rio voice v3](rio-voice-v3.md) | Protected voice sessions, activity ownership, scoped Core relay and playback receipts. |
+| [Rio voice v4](rio-voice-v4.md) | Candidate WebSocket admission, control ordering and binary PCM. |
 | [Local Integration administration](integration-admin.md) | Local administration adapter, authorization and shared native state handoff. |
 | [Rio local lifecycle](rio-local-lifecycle.md) | same-user standalone Rio status and confirmed Stop. |
 | [Remote client](remote-client.md) | protected iPhone v3 setup, legacy TCP compatibility, and Mac/iOS qualification boundaries. |

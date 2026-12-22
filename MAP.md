@@ -51,6 +51,7 @@
 - Where is the contracts surface operational guide (codegen pipelines, identifier governance)? → [docs/arch/contracts.md](docs/arch/contracts.md)
 - Where are the authoritative schemas? → [contracts/](contracts/)
 - Which artifact is authoritative for each contract (tier registry)? → [contracts/README.md](contracts/README.md)
+- Where is the candidate WebSocket and PCM exchange for Rio? → [Voice v4](docs/ipc/rio-voice-v4.md)
 - Where are intent definitions and grammar data? → [contracts/intents/](contracts/intents/)
 - Where are per-aircraft data files? → [contracts/aircraft/](contracts/aircraft/)
 - Where is the F-14 aircraft definition? → [contracts/aircraft/f-14/definition.json](contracts/aircraft/f-14/definition.json)
