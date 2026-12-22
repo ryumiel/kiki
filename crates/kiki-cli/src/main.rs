@@ -239,11 +239,17 @@ async fn main() -> anyhow::Result<()> {
             .await
             .map_err(Into::into),
 
-        // runtime::run() returns Box<dyn Error> (no Send+Sync); anyhow's
-        // From impl requires Send+Sync, so we format-and-wrap here.
-        None => kiki_runtime::runtime::run(kiki_core::bootstrap::resolve_network_config())
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}")),
+        None => {
+            if let Err(error) =
+                kiki_runtime::runtime::run(kiki_core::bootstrap::resolve_network_config()).await
+            {
+                // Dropping Tokio can wait indefinitely for a task that missed
+                // the Core shutdown deadline.
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+            Ok(())
+        }
 
         Some(core_cmd) => {
             let port = args.port.unwrap_or_else(resolve_default_core_http_port);
