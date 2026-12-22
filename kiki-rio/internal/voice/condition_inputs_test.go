@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"fmt"
 	"maps"
 	"testing"
 
@@ -11,7 +12,7 @@ func conditionRow(field string, target, value any) any {
 	return []any{field, target, value, 1.0, "source:1", false}
 }
 
-func conditionStore(t *testing.T, player, generation string, coverage any, rows ...any) *worldmodel.Store {
+func conditionStore(t testing.TB, player, generation string, coverage any, rows ...any) *worldmodel.Store {
 	t.Helper()
 	d := worldmodel.Definition{Fields: maps.Clone(dcsConditionFields), Mission: "m", Generation: generation, Player: player}
 	s := worldmodel.New(worldmodel.Scope{Provider: player + generation, Instance: "core", Activity: "DCS", Publication: 1}, &d)
@@ -22,7 +23,7 @@ func conditionStore(t *testing.T, player, generation string, coverage any, rows 
 	return s
 }
 
-func conditionDelta(t *testing.T, s *worldmodel.Store, base float64, deleted []any, rows ...any) {
+func conditionDelta(t testing.TB, s *worldmodel.Store, base float64, deleted []any, rows ...any) {
 	t.Helper()
 	if s.Apply(object{"type": worldDelta, "base": base, "version": base + 1, "deleted": deleted, "rows": rows}) {
 		t.Fatal("delta")
@@ -57,6 +58,55 @@ func TestConditionInputs(t *testing.T) {
 	again, _ := readConditionInputs(s, returned.Cursor, []string{a})
 	if again.Removed[a] {
 		t.Fatal("repeated removal")
+	}
+	lagging, ok := readConditionInputs(s, first.Cursor, nil)
+	if !ok || !lagging.Removed[a] || lagging.Destinations[a].Name.Value != "New" {
+		t.Fatal("independent reader missed reinsertion", lagging)
+	}
+}
+
+func BenchmarkConditionInputsConsumed(b *testing.B) {
+	for _, count := range []int{0, 1024} {
+		b.Run(fmt.Sprintf("deleted=%d", count), func(b *testing.B) {
+			s := conditionStore(b, "seat", "1", true)
+			deleted := make([]any, count)
+			for i := range deleted {
+				deleted[i] = []any{"destination.name", fmt.Sprintf("route:%d", i)}
+			}
+			conditionDelta(b, s, 1, deleted)
+			first, ok := readConditionInputs(s, conditionCursor{}, nil)
+			if !ok {
+				b.Fatal("initial read")
+			}
+			for b.Loop() {
+				got, ok := readConditionInputs(s, first.Cursor, nil)
+				if !ok || len(got.Removed) != 0 {
+					b.Fatal("consumed history", got)
+				}
+			}
+		})
+	}
+}
+
+func TestConditionRecoveryLowerPublicationVersions(t *testing.T) {
+	const id = "route:A"
+	old := conditionStore(t, "seat", "1", true, conditionRow("destination.name", id, "Port"))
+	conditionDelta(t, old, 1, nil)
+	conditionDelta(t, old, 2, nil)
+	first, ok := readConditionInputs(old, conditionCursor{}, nil)
+	if !ok || first.Cursor.Version != 3 {
+		t.Fatal(first)
+	}
+	first.Cursor.Publication.Provider = "prior attachment"
+	replacement := conditionStore(t, "seat", "1", false, conditionRow("destination.name", id, "Port"))
+	conditionDelta(t, replacement, 1, []any{[]any{"destination.name", id}}, conditionRow("destination.name", id, "New"))
+	got, ok := readConditionInputs(replacement, first.Cursor, []string{id})
+	if !ok || !got.SameScope || !got.Baseline || !got.Removed[id] || got.Destinations[id].Name.Value != "New" {
+		t.Fatal(got)
+	}
+	again, ok := readConditionInputs(replacement, got.Cursor, []string{id})
+	if !ok || again.Baseline || again.Removed[id] {
+		t.Fatal(again)
 	}
 }
 
