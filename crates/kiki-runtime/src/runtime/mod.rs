@@ -284,6 +284,11 @@ pub trait AudioPlaybackSink: Send + Sync {
     fn has_output(&self, owner: u64) -> bool;
 }
 
+struct RequiredTasks {
+    control: JoinHandle<()>,
+    http: JoinHandle<()>,
+}
+
 enum StartupListeners {
     Unbound,
     Standalone {
@@ -1271,14 +1276,18 @@ impl CoreRuntime {
         listeners: Option<CriticalListeners>,
     ) -> (RuntimeHandles, [tokio::task::AbortHandle; 2]) {
         let startup = listeners.map_or(StartupListeners::Unbound, StartupListeners::Managed);
-        Self::start_core(config, shutdown_rx, startup).await
+        let (mut handles, RequiredTasks { control, http }) =
+            Self::start_core(config, shutdown_rx, startup).await;
+        let critical = [control.abort_handle(), http.abort_handle()];
+        handles.task_handles.extend([control, http]);
+        (handles, critical)
     }
 
     async fn start_core(
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
         startup: StartupListeners,
-    ) -> (RuntimeHandles, [tokio::task::AbortHandle; 2]) {
+    ) -> (RuntimeHandles, RequiredTasks) {
         let listeners = match &startup {
             StartupListeners::Managed(listeners) => Some(listeners),
             _ => None,
@@ -1690,9 +1699,6 @@ impl CoreRuntime {
                 .await;
             }
         });
-        let critical = [control.abort_handle(), http.abort_handle()];
-        handles.extend([control, http]);
-
         if start_external_adapters {
             let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
             handles.push(tokio::spawn(run_dcs_lua_client(
@@ -1725,7 +1731,7 @@ impl CoreRuntime {
                 ipc_token_dir,
                 ipc_token,
             },
-            critical,
+            RequiredTasks { control, http },
         )
     }
 
@@ -1768,7 +1774,7 @@ pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error
     );
 
     let (control, http) = crate::application::bind_core_listeners(&network).await?;
-    let handles = CoreRuntime::start_core(
+    let (handles, required) = CoreRuntime::start_core(
         CoreRuntimeConfig {
             vaicom_mode: true,
             session_dir: None,
@@ -1780,13 +1786,46 @@ pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error
         shutdown_rx,
         StartupListeners::Standalone { control, http },
     )
-    .await
-    .0
-    .task_handles;
+    .await;
 
+    supervise_cli(
+        handles.task_handles,
+        required,
+        shutdown_tx,
+        tokio::signal::ctrl_c(),
+    )
+    .await
+}
+
+async fn supervise_cli(
+    mut handles: Vec<JoinHandle<()>>,
+    RequiredTasks {
+        mut control,
+        mut http,
+    }: RequiredTasks,
+    shutdown_tx: broadcast::Sender<()>,
+    stop: impl std::future::Future<Output = std::io::Result<()>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     info!("Ready. Press Ctrl+C to stop.");
 
-    tokio::signal::ctrl_c().await?;
+    // Keep completion across the Ready boundary. Only join the remaining tasks
+    // during shutdown; polling a completed JoinHandle again would panic.
+    let failure = tokio::select! {
+        biased;
+        result = &mut control => {
+            handles.push(http);
+            Some(("Core control WebSocket", result))
+        }
+        result = &mut http => {
+            handles.push(control);
+            Some(("HTTP", result))
+        }
+        signal = stop => {
+            signal?;
+            handles.extend([control, http]);
+            None
+        }
+    };
     info!("Shutting down...");
 
     let _ = shutdown_tx.send(());
@@ -1799,6 +1838,14 @@ pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error
     .await;
 
     info!("Shutdown complete.");
+    if let Some((listener, result)) = failure {
+        let reason = match result {
+            Ok(()) => "returned unexpectedly",
+            Err(error) if error.is_panic() => "panicked",
+            Err(_) => "was cancelled",
+        };
+        return Err(format!("{listener} listener {reason}").into());
+    }
     Ok(())
 }
 
@@ -1890,6 +1937,100 @@ mod tests {
     use crate::ux_events::CollectingEventSink;
     use kiki_api::world_model::WorldModel;
     use tokio::sync::{broadcast, mpsc};
+
+    async fn wait_for_completion(task: tokio::task::AbortHandle) {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cli_required_listener_loss_at_and_after_ready() {
+        for listener in ["HTTP", "Core control WebSocket"] {
+            for panic in [false, true] {
+                for already_finished in [false, true] {
+                    let (shutdown, mut peer) = broadcast::channel(1);
+                    let mut requested = shutdown.subscribe();
+                    let (inject, trigger) = tokio::sync::oneshot::channel();
+                    let failed = tokio::spawn(async move {
+                        trigger.await.unwrap();
+                        assert!(!panic, "injected listener panic");
+                    });
+                    let task = failed.abort_handle();
+                    let sibling = tokio::spawn(async move { peer.recv().await.unwrap() });
+                    let drained = sibling.abort_handle();
+                    let (control, http) = if listener == "HTTP" {
+                        (sibling, failed)
+                    } else {
+                        (failed, sibling)
+                    };
+                    let run = supervise_cli(
+                        vec![],
+                        RequiredTasks { control, http },
+                        shutdown,
+                        std::future::pending(),
+                    );
+                    tokio::pin!(run);
+                    if !already_finished {
+                        assert!(futures_util::poll!(&mut run).is_pending());
+                    }
+                    inject.send(()).unwrap();
+                    if already_finished {
+                        // Simulate a task finishing between spawn and the first select.
+                        wait_for_completion(task).await;
+                    }
+                    let error = tokio::time::timeout(Duration::from_secs(1), run)
+                        .await
+                        .expect("CLI waited for operator input")
+                        .unwrap_err();
+                    let reason = if panic {
+                        "panicked"
+                    } else {
+                        "returned unexpectedly"
+                    };
+                    assert_eq!(error.to_string(), format!("{listener} listener {reason}"));
+                    requested.try_recv().expect("shutdown was not requested");
+                    assert!(drained.is_finished());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cli_audio_loss_keeps_core_available_until_intentional_stop() {
+        let (shutdown, mut control_stop) = broadcast::channel(1);
+        let mut http_stop = shutdown.subscribe();
+        let control = tokio::spawn(async move { control_stop.recv().await.unwrap() });
+        let http = tokio::spawn(async move { http_stop.recv().await.unwrap() });
+        let audio = tokio::spawn(async {});
+        let audio_task = audio.abort_handle();
+        let tasks = [control.abort_handle(), http.abort_handle()];
+        let (stop, signal) = tokio::sync::oneshot::channel();
+        let run = supervise_cli(
+            vec![audio],
+            RequiredTasks { control, http },
+            shutdown,
+            async {
+                signal.await.unwrap();
+                Ok(())
+            },
+        );
+        tokio::pin!(run);
+        assert!(futures_util::poll!(&mut run).is_pending());
+        wait_for_completion(audio_task).await;
+        assert!(futures_util::poll!(&mut run).is_pending());
+        assert!(tasks.iter().all(|task| !task.is_finished()));
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(tasks.iter().all(|task| task.is_finished()));
+    }
 
     #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
