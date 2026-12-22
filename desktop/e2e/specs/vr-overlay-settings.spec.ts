@@ -1,4 +1,5 @@
 import { expect, test } from "../fixtures";
+import { checkPersistence, openSettings } from "../shared-settings";
 
 async function getVrHealth(tauriPage: import("@playwright/test").Page) {
   return tauriPage.evaluate(async () => {
@@ -14,130 +15,51 @@ async function getVrHealth(tauriPage: import("@playwright/test").Page) {
   });
 }
 
-test.describe("Kiki Launcher - VR Overlay Settings", () => {
+test.describe("Integration - VR overlay", () => {
   test.beforeEach(async ({ tauriPage }) => {
-    // Navigation: Settings -> VR Overlay
-    const settingsButton = tauriPage.getByRole("button", {
-      name: "Runtime",
-      exact: true,
-    });
-    await settingsButton.click();
-
-    const vrOverlayTab = tauriPage.getByRole("button", { name: "VR Overlay" });
-    await vrOverlayTab.click();
+    await openSettings(tauriPage, "VR overlay");
   });
 
-  test("should load VR overlay settings panel", async ({ tauriPage }) => {
-    const header = tauriPage.locator("h2", { hasText: "VR Overlay Config" });
-    await expect(header).toBeVisible();
-  });
-
-  test("should display widget zone controls", async ({ tauriPage }) => {
-    const widgets = ["Subtitle", "Comms Card", "Checklist"];
-
-    for (const widget of widgets) {
-      const widgetHeader = tauriPage
-        .locator("div", { hasText: widget })
-        .first();
-      await expect(widgetHeader).toBeVisible();
-
-      const _enabledCheckbox = tauriPage
-        .getByLabel("Enabled")
-        .filter({
-          has: tauriPage.locator(
-            `xpath=..//preceding-sibling::div[text()="${widget}"]`,
-          ),
-        })
-        .first();
+  test("offers overlay placement and widget controls", async ({
+    tauriPage,
+  }) => {
+    await expect(
+      tauriPage.getByRole("heading", { name: "Overlay preferences" }),
+    ).toBeVisible();
+    for (const label of [
+      "Horizontal safe zone (degrees)",
+      "Overlay distance (metres)",
+      "Overlay vertical offset (metres)",
+    ]) {
+      await expect(tauriPage.getByLabel(label, { exact: true })).toBeEditable();
     }
-
-    const enabledCheckboxes = tauriPage.getByLabel("Enabled");
-    expect(await enabledCheckboxes.count()).toBeGreaterThanOrEqual(3);
-  });
-
-  test("should display 3x3 grid visualizer", async ({ tauriPage }) => {
-    const visualizerHeader = tauriPage.getByText(
-      "ZONE VISUALIZER (Pilot View)",
-      { exact: true },
-    );
-    await expect(visualizerHeader).toBeVisible();
-
-    const warningText = tauriPage
-      .locator("div", { hasText: '"Center" blocks HUD/sight' })
-      .last();
-    await expect(warningText).toBeVisible();
-  });
-
-  test("should display theme preset selector", async ({ tauriPage }) => {
-    const themeLabel = tauriPage.locator("label", { hasText: "Theme Preset" });
-    await expect(themeLabel).toBeVisible();
-
-    const select = tauriPage
-      .locator("select")
-      .filter({ has: tauriPage.locator('option[value="dark"]') });
-    await expect(select).toBeVisible();
-
-    const options = await select.textContent();
-    expect(options).toContain("Dark Mode");
-    expect(options).toContain("Cockpit Green");
-    expect(options).toContain("High Contrast");
-  });
-
-  test("should display global controls", async ({ tauriPage }) => {
-    const controls = ["Safe Zone", "Cylinder Radius", "Vertical Offset"];
-
-    for (const control of controls) {
-      const label = tauriPage.locator("label", { hasText: control });
-      await expect(label).toBeVisible();
+    for (const widget of ["subtitle", "Communications card", "checklist"]) {
+      await expect(
+        tauriPage.getByLabel(`${widget} enabled`, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        tauriPage.getByLabel(`${widget} anchor`, { exact: true }),
+      ).toBeEditable();
     }
-
-    const rangeInputs = tauriPage.locator('input[type="range"]');
-    expect(await rangeInputs.count()).toBeGreaterThanOrEqual(3);
   });
 
-  test("should auto-save and persist changes", async ({ tauriPage }) => {
-    // Phase 1B: Save button removed — VrOverlaySettings now uses auto-save with debounce.
-    // We wait on the "Settings saved" toast as positive confirmation that the
-    // save cycle actually completed. Checking `Saving...` visibility alone is
-    // a weak assertion: if the save is dropped (see #107), the spinner never
-    // appears and the not-visible check passes trivially, masking the bug.
-    const themeSelect = tauriPage
-      .locator("select")
-      .filter({ has: tauriPage.locator('option[value="dark"]') });
-    const savedToast = tauriPage
-      .locator(".toast-message", { hasText: "Settings saved" })
-      .first();
-
-    await themeSelect.selectOption("cockpit");
-    // Debounce is 500ms; give the toast up to 5s to appear under runner load.
-    await expect(savedToast).toBeVisible({ timeout: 5000 });
-
-    // Reload: General -> VR Overlay
-    const generalTab = tauriPage.getByRole("button", { name: "General" });
-    await generalTab.click();
-
-    const vrOverlayTab = tauriPage.getByRole("button", { name: "VR Overlay" });
-    await vrOverlayTab.click();
-
-    const themeSelectAfter = tauriPage
-      .locator("select")
-      .filter({ has: tauriPage.locator('option[value="dark"]') });
-    await expect(themeSelectAfter).toHaveValue("cockpit", { timeout: 5000 });
-
-    // Cleanup: restore default. Wait for the first toast to dismiss (3s
-    // duration) before the cleanup save so we can positively observe a
-    // second toast from the new save.
-    await expect(savedToast).not.toBeVisible({ timeout: 5000 });
-    await themeSelectAfter.selectOption("dark");
-    await expect(savedToast).toBeVisible({ timeout: 5000 });
+  test("persists the overlay theme only after Save shared settings", async ({
+    tauriPage,
+  }) => {
+    await checkPersistence(tauriPage, "VR overlay", "Overlay theme", [
+      "cockpit",
+      "dark",
+    ]);
   });
 
-  test("should display Launch Preview button", async ({ tauriPage }) => {
-    const launchButton = tauriPage.getByRole("button", {
-      name: "Launch Preview",
-    });
-    await expect(launchButton).toBeVisible();
-    // Safety: DO NOT CLICK - spawns external process
+  test("offers desktop preview and headset demo without launching either", async ({
+    tauriPage,
+  }) => {
+    for (const name of ["Open desktop preview", "Show demo in headset"]) {
+      await expect(
+        tauriPage.getByRole("button", { name, exact: true }),
+      ).toBeVisible();
+    }
   });
 
   test("reports VR observations as explicit diagnostics", async ({
@@ -159,7 +81,11 @@ test.describe("Kiki Launcher - VR Overlay Settings", () => {
     await tauriPage
       .getByRole("button", { name: "System Health", exact: true })
       .click();
-    await expect(tauriPage.getByText("VR Consumer Observation")).toBeVisible();
-    await expect(tauriPage.getByText("Unknown in Protocol v4")).toBeVisible();
+    await tauriPage.locator("summary", { hasText: "Advisories" }).click();
+    const consumer = tauriPage.locator(".system-health-check-item", {
+      hasText: "VR Consumer Observation",
+    });
+    await expect(consumer).toBeVisible();
+    await expect(consumer).toContainText("Unknown in Protocol v4");
   });
 });
