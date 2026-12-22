@@ -892,6 +892,30 @@ where
     owner
 }
 
+pub(crate) async fn bind_core_listeners(
+    network: &NetworkConfig,
+) -> Result<(TcpListener, TcpListener), HeadlessStartupError> {
+    let listener = |port| TcpListener::bind((network.bind_host.as_str(), port));
+    let control = listener(network.ws_port)
+        .await
+        .map_err(|source| HeadlessStartupError::Bind {
+            endpoint: "Core control",
+            source,
+        })?;
+    let http = listener(network.http_port)
+        .await
+        .map_err(|source| HeadlessStartupError::Bind {
+            endpoint: "HTTP",
+            source,
+        })?;
+    if let Ok(address) = http.local_addr() {
+        if !address.ip().is_loopback() {
+            log::warn!("Core listeners are accessible at {}", address.ip());
+        }
+    }
+    Ok((control, http))
+}
+
 async fn acquire(
     configuration: Arc<ConfigurationOwner>,
     startup: StartupConfiguration,
@@ -905,26 +929,7 @@ async fn acquire(
         #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
         fixture_ipc_token_dir: Option<std::path::PathBuf>,
     ) -> Result<CriticalListeners, HeadlessStartupError> {
-        let listener = |port| TcpListener::bind((network.bind_host.as_str(), port));
-        let control =
-            listener(network.ws_port)
-                .await
-                .map_err(|source| HeadlessStartupError::Bind {
-                    endpoint: "Core control",
-                    source,
-                })?;
-        let http =
-            listener(network.http_port)
-                .await
-                .map_err(|source| HeadlessStartupError::Bind {
-                    endpoint: "HTTP",
-                    source,
-                })?;
-        if let Ok(address) = http.local_addr() {
-            if !address.ip().is_loopback() {
-                log::warn!("Core listeners are accessible at {}", address.ip());
-            }
-        }
+        let (control, http) = bind_core_listeners(network).await?;
         Ok(CriticalListeners {
             control,
             http,
