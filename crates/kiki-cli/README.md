@@ -8,6 +8,10 @@ the command list.
 Without a subcommand, `kiki-cli` calls `kiki_runtime::runtime::run(network)`.
 It resolves the network configuration once at the process boundary, as defined
 in [ADR-016](../../docs/adr/network-configuration-resolution.md).
+After `Ready`, if the control WebSocket or HTTP listener stops unexpectedly,
+the CLI initiates shutdown, names the failed listener and exits with a nonzero
+status. Loss of the optional audio WebSocket leaves Core running. Ctrl+C
+requests a normal shutdown.
 
 ## Configuration CLI custody
 
