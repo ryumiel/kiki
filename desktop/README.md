@@ -371,10 +371,21 @@ providers, iOS or DCS effects.
 ## Shared Integration settings
 
 Audio and global PTT edits share the complete Runtime settings draft and one
-revisioned save with the remaining settings. Device choices save the Integration's
-authoritative name; system default saves null. An unavailable saved name remains
-selected until changed, and busy or unavailable temporary media does not itself
-make a mapped name unsaveable. Volumes use fractional percentages. Invalid input
+revisioned save with the remaining settings.
+
+On Windows, selecting a specific microphone or speaker saves its native WASAPI
+endpoint ID, even when the device is marked **Default**. Display names can be
+shared by multiple endpoints. Choose **System default** to follow the system
+setting instead; this saves `null`.
+
+Settings retains an unavailable selection and shows its status. A legacy
+Windows name stays saved until you choose a replacement. It resolves only
+when exactly one active endpoint in the same direction (input or output)
+has that exact name. On platforms with name-based choices, Integration saves
+the discovered name. Busy or unavailable temporary media alone does not
+prevent saving a mapped name.
+
+Volumes use fractional percentages. Invalid input
 blocks saving until corrected, and a stale or unknown save requires an explicit
 reload. Aircraft TX slots have their own resource and capture review; the saved
 PTT enabled value is not a flight kill switch. Saved application outcomes and
