@@ -495,19 +495,25 @@ development, DCS backup and patcher data stay with the checkout under
 
 ### Core Network Environment Variables
 
-Core's bind address and WS listener ports are registered in the config
-registry. They can be overridden via process env, `.env` file, or
-`kiki config set`; all three share the same precedence (process env →
-`.env` → registered default).
+Core reads network settings in this order: process environment, `.env`,
+then registered defaults. To persist a setting, stop the runtime that owns
+the configuration (Integration, CLI, or headless), then use
+`kiki-cli config set --offline <key> <value>`. The standalone CLI rejects
+live writes. For example, to restore the loopback bind address from the
+repository root:
+
+```bash
+cargo run --bin kiki-cli -- config set --offline core.bind-addr 127.0.0.1
+```
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `CORE_BIND_ADDR` | Bind address for HTTP and WS listeners. **IPv4 literal only** — hostnames (including `localhost`) and IPv6 literals are rejected at CLI/UI entry time (`kiki config set`) and by the reader as defense-in-depth. | `127.0.0.1` |
+| `CORE_BIND_ADDR` | Bind address for HTTP and WS listeners. **IPv4 literal only** — the CLI, UI, and configuration reader reject hostnames (including `localhost`) and IPv6 literals. | `127.0.0.1` |
 | `CORE_WS_URL` | Core endpoint for direct clients such as the [IPC test client](../tests/fixtures/ipc/utils/ws-test-client.ts). CLI/UI entry requires `ws://` or `wss://`. Integration removes this variable and `CORE_HTTP_URL` when launching supervised Rio. | `ws://127.0.0.1:7200` |
 | `CORE_WS_PORT` | Core control WS listener port. | `7200` |
 | `CORE_HTTP_PORT` | Core HTTP/SSE listener port. | `7201` |
 | `CORE_AUDIO_WS_PORT` | Core dedicated audio WS listener port. | `7202` |
-| `CORE_ENABLE_CAPABILITY_STREAM` | Enable runtime emission of capability snapshots. The `.env`/env reader accepts the permissive truthy set `1`/`true`/`yes`/`on` (case-insensitive); the strict CLI validator (`kiki config set`) only accepts `true`/`false`. | `false` |
+| `CORE_ENABLE_CAPABILITY_STREAM` | Enable runtime emission of capability snapshots. The `.env`/env reader accepts `1`/`true`/`yes`/`on` (case-insensitive); the CLI accepts only `true`/`false`. | `false` |
 
 Invalid values from `.env` or process env are logged and fall back to
 the registered default so the runtime always has a parseable snapshot
@@ -578,8 +584,14 @@ conversation. **Quit Integration** detaches its voice connection. Choose **Stop 
 
 ## Running the System
 
-For supervised Rio, open [Windows Integration](#windows-desktop-roles) and
-use **Dashboard → Rio → Start**. The **Start or reuse local Rio** menu item
+For supervised Rio on Windows, [build the Go executable](../kiki-rio/README.md#build-and-run)
+from the `kiki-rio/` directory with `go build ./cmd/kiki-rio`. Skip the
+standalone `go run` command. Integration looks for `kiki-rio.exe` beside
+`kiki-integration.exe` first, then for `kiki-rio/kiki-rio.exe` under the
+workspace root.
+
+Open [Windows Integration](#windows-desktop-roles) and use
+**Dashboard → Rio → Start**. The **Start or reuse local Rio** menu item
 is for the separate managed service.
 [Integration](arch/overview.md) connects to its local Core and publishes
 scoped capabilities to Rio. It launches its own Rio on a private loopback
@@ -747,14 +759,18 @@ a connection log line. See [CI smoke coverage](ci/pipeline-architecture.md#isola
 
 ### 2. Test with DCS World
 
-1. Start DCS World
-2. Load a mission with F-14B Tomcat
-3. Verify telemetry in core logs:
+1. Start [Core](#running-the-system) and keep it running.
+2. Load an F-14B Tomcat mission in DCS World.
+3. During the mission, run this command from the repository root in a
+   second terminal with access to the running Core:
 
-```
-[INFO] DCS-BIOS frame received: 128 bytes
-[INFO] Telemetry update: IAS=245kt, ALT=15000ft, AOA=8.2
-```
+   ```bash
+   cargo run --bin kiki-cli -- status
+   ```
+
+4. Under `Sources:`, check the `DCS-BIOS` row. `connected` means Core is
+   receiving fresh telemetry. If it reads `stale` or `disconnected`, check
+   the [DCS-BIOS setup](#dcs-bios-setup).
 
 ### 3. Test Voice Commands
 
