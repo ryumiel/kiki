@@ -1,5 +1,5 @@
 //! Passive product projections for the Integration administration listener.
-use crate::{application::DesktopApplication, audio::AudioSource, wiring::RuntimeWiring};
+use crate::{application::DesktopApplication, wiring::RuntimeWiring};
 use crate::{
     event_bus::{RuntimeEvent, RuntimeEventBus},
     runtime::TranscriptEvent,
@@ -276,12 +276,7 @@ pub(crate) async fn forward(
 }
 
 async fn snapshot(wiring: &RuntimeWiring) -> Result<Value, AdminError> {
-    let mut audio = AudioSource::health_snapshot(wiring.audio_capture.as_ref());
-    {
-        let mixer = wiring.audio_mixer.lock();
-        audio.mixer_error_flag = mixer.has_mixer_error();
-        audio.mixer_last_error = mixer.mixer_last_error();
-    }
+    let audio = crate::audio::health_snapshot(&wiring.audio_capture, &wiring.audio_mixer);
     let world = wiring.world_model.read().await;
     let unified = kiki_api::build_unified_state_typed(
         &world,

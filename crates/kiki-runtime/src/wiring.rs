@@ -323,13 +323,7 @@ async fn watch_world_model(
         }
         last_revision = current_revision;
         let connected = rio_connected.load(std::sync::atomic::Ordering::SeqCst);
-        let audio = Some({
-            let mut snap = audio_capture.health_snapshot();
-            let mixer = audio_mixer.lock();
-            snap.mixer_error_flag = mixer.has_mixer_error();
-            snap.mixer_last_error = mixer.mixer_last_error();
-            snap
-        });
+        let audio = Some(crate::audio::health_snapshot(&audio_capture, &audio_mixer));
         let state = kiki_api::build_unified_state_typed(&wm, connected, audio);
         drop(wm);
         let _ = tx.send(state);
@@ -349,7 +343,7 @@ async fn watch_audio_health(
 ) {
     let mut last_payload: Option<crate::audio::AudioHealthPayload> = None;
     loop {
-        let health = audio_capture.health_snapshot();
+        let health = crate::audio::health_snapshot(&audio_capture, &audio_mixer);
         let is_running = health.capture_active;
         let sleep_duration = if is_running {
             Duration::from_millis(100) // 10Hz when active
@@ -358,10 +352,6 @@ async fn watch_audio_health(
         };
 
         let ptt_state = ptt_handler.get_state();
-        let (mixer_err, mixer_err_msg) = {
-            let mixer = audio_mixer.lock();
-            (mixer.has_mixer_error(), mixer.mixer_last_error())
-        };
 
         let payload = crate::audio::AudioHealthPayload {
             is_running,
@@ -373,8 +363,8 @@ async fn watch_audio_health(
             dropped_drain_chunks_16k: health.dropped_drain_chunks_16k,
             error_flag: health.error_flag,
             last_error: health.last_error,
-            mixer_error_flag: mixer_err,
-            mixer_last_error: mixer_err_msg,
+            mixer_error_flag: health.mixer_error_flag,
+            mixer_last_error: health.mixer_last_error,
         };
 
         if last_payload.as_ref() != Some(&payload) {
@@ -5194,7 +5184,73 @@ mod tests {
         handle.abort();
     }
 
-    #[tokio::test]
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test(start_paused = true)]
+    async fn audio_health_matches_unified_state_and_events_across_output_fault() {
+        let world = Arc::new(RwLock::new(WorldModel::default()));
+        let capture = Arc::new(AudioCapture::new());
+        capture.on_ptt_press();
+        let (mixer, _writer) = AudioMixer::new_test(48_000);
+        let mixer = Arc::new(Mutex::new(mixer));
+        let (states, mut state_rx) = broadcast::channel(4);
+        let (events, mut event_rx) = broadcast::channel(4);
+        let publication = tokio::spawn(watch_world_model(
+            world.clone(),
+            Arc::new(AtomicBool::new(false)),
+            capture.clone(),
+            mixer.clone(),
+            states,
+        ));
+        let watcher = tokio::spawn(watch_audio_health(
+            capture.clone(),
+            mixer.clone(),
+            Arc::new(PttHandler::new()),
+            events,
+        ));
+
+        for revision in [1, 2] {
+            let failed = revision == 2;
+            if failed {
+                mixer
+                    .lock()
+                    .inject_output_fault(cpal::StreamError::DeviceNotAvailable);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert!(
+                    state_rx.is_empty(),
+                    "mixer fault alone must not publish state"
+                );
+            }
+            world.write().await.revision = revision;
+            let mut expected = capture.health_snapshot();
+            assert!(expected.ptt_active);
+            expected.mixer_error_flag = failed;
+            expected.mixer_last_error =
+                failed.then(|| cpal::StreamError::DeviceNotAvailable.to_string());
+            let state = tokio::time::timeout(Duration::from_secs(1), state_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let expected_json = serde_json::to_value(&expected).unwrap();
+            assert_eq!(serde_json::to_value(state.audio).unwrap(), expected_json);
+            let audio = crate::audio::health_snapshot(&capture, &mixer);
+            let desktop = kiki_api::build_unified_state(&*world.read().await, false, Some(audio));
+            assert_eq!(desktop["audio"], expected_json);
+
+            let event = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(event.mixer_error_flag, failed);
+            assert_eq!(event.mixer_last_error, expected.mixer_last_error);
+            assert_eq!(event.error_flag, expected.error_flag);
+            assert_eq!(event.last_error, expected.last_error);
+            assert!(!event.is_ptt_active, "event PTT comes from the handler");
+        }
+        publication.abort();
+        watcher.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn watch_audio_health_emits_at_idle_rate() {
         let audio_capture = Arc::new(AudioCapture::new());
         #[cfg(feature = "audio-hardware")]
@@ -5208,7 +5264,7 @@ mod tests {
         let handle = tokio::spawn(watch_audio_health(
             audio_capture,
             audio_mixer,
-            ptt_handler,
+            ptt_handler.clone(),
             tx,
         ));
 
@@ -5223,6 +5279,20 @@ mod tests {
         assert!(!payload.is_ptt_active, "PTT should not be active in test");
         let value = serde_json::to_value(&payload).unwrap();
         assert!(value.get("rms_level").is_none());
+
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(rx.is_empty(), "unchanged idle payload should be suppressed");
+        ptt_handler.simulate_press(PttTxSlot::TX1).unwrap();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(
+            rx.is_empty(),
+            "idle polling must not run at the active rate"
+        );
+        let changed = tokio::time::timeout(Duration::from_millis(200), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(changed.is_ptt_active);
 
         handle.abort();
     }
