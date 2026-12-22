@@ -57,7 +57,12 @@ func readConditionInputs(store *worldmodel.Store, prev conditionCursor, watched 
 	if store == nil {
 		return conditionInputs{}, false
 	}
-	v, ready := store.Read(0)
+	v, ready := store.Read(prev.Version)
+	// Versions are local to a publication. A replacement can already have
+	// deletions below the previous cursor, even for the same pilot and mission.
+	if ready && prev.Version != 0 && prev.Publication != v.Scope {
+		v, ready = store.Read(0)
+	}
 	if !ready {
 		return conditionInputs{}, false
 	}
