@@ -154,7 +154,7 @@ The v2 migration is complete. `ContextSnapshotV2` is now the authoritative data 
 - `crates/kiki-dcs/src/ingest.rs` wires the DCS-BIOS ingest coordinator and packet readers.
 - `crates/kiki-api/src/world_model/bios_mapping.rs` owns the DCS-BIOS to `ContextSnapshotV2` mapping rules.
 - `crates/kiki-api/src/world_model/mod.rs` owns the authoritative `WorldModel` used for reconciliation and publication.
-- `crates/kiki-runtime/src/runtime/mod.rs` starts the DCS-facing tasks and feeds their outputs into the runtime.
+- `crates/kiki-runtime/src/runtime/startup.rs` starts the DCS-facing tasks and feeds their outputs into the runtime.
 - `scripts/dcs/KikiExport.lua` remains the optional Lua-side companion for host metadata and harness-driven flows.
 
 ### Summary of Changes

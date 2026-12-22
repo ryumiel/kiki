@@ -92,6 +92,8 @@ for the owning lifecycle contract. Focused in-process checks run with
 - `ptt/` — PTT handler, joystick listener, event loop, channel resolution, per-aircraft binding store, and earcon feedback events.
 - `bridge/` and `rio_audio_sender.rs` — Rio WebSocket bridge and fallback audio handoff.
 - `runtime/` — `CoreRuntime`, HTTP and WebSocket serving, telemetry ingestion, and VAICOM/DCS task orchestration.
+  [Shared startup](src/runtime/startup.rs) assembles Core tasks for all hosts.
+  [CLI supervision](src/runtime/cli.rs) owns standalone readiness and shutdown.
 - `settings.rs` — settings I/O, `VrSettingsCompat`, and persisted runtime configuration.
 - `supervisor/` — external process lifecycle and health management.
 - `wiring.rs` — subsystem assembly, staged startup, and watcher tasks.

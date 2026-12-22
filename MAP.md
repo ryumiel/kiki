@@ -113,6 +113,7 @@
 - Where does the desktop Rio client handle attachment and media? → [Socket worker](crates/kiki-desktop/src/client_transport.rs), [capture and upload](crates/kiki-desktop/src/client_input.rs), and [playback receipts](crates/kiki-desktop/src/client_output.rs).
 - Where is serialized settings ownership and revision admission implemented? → [configuration authority](crates/kiki-runtime/README.md#configuration-authority)
 - Where is the runtime services crate documented? → [crates/kiki-runtime/README.md](crates/kiki-runtime/README.md)
+- Where does Core start shared listeners and adapter tasks? → [Core startup](crates/kiki-runtime/src/runtime/startup.rs)
 - Where is the common local Integration adapter and macOS process proof? → [local administration](docs/ipc/integration-admin.md#common-adapter-and-reproducible-macos-proof) and [kiki-api](crates/kiki-api/README.md).
 - Where is the HTTP API layer documented? → [crates/kiki-api/README.md](crates/kiki-api/README.md)
 - Where are Rio setup and provider lifecycle documented? → [Go Rio guide](kiki-rio/README.md) and [Rio boundary](docs/arch/rio-boundary.md)
