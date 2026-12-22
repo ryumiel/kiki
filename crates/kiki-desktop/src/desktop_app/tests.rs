@@ -4,6 +4,43 @@ use audio::codec::decode_ogg_opus_pcm16_mono_48khz;
 use kiki_runtime::application::integration::IntegrationAdmission;
 use std::io::Cursor;
 
+#[test]
+fn command_state_follows_wiring_identity() {
+    let mut cache = None;
+    let wiring = Arc::new(());
+    let first = AppState::cached(&mut cache, Some(wiring.clone())).unwrap();
+    first.test_session_generation.store(7, Ordering::SeqCst);
+    let _operation = first.test_recognition_operation.try_lock().unwrap();
+
+    let reused = AppState::cached(&mut cache, Some(wiring)).unwrap();
+    assert!(Arc::ptr_eq(&first, &reused));
+    assert_eq!(reused.test_session_generation.load(Ordering::SeqCst), 7);
+    assert!(reused.test_recognition_operation.try_lock().is_err());
+
+    let replacement = Arc::new(());
+    let next = AppState::cached(&mut cache, Some(replacement.clone())).unwrap();
+    assert!(!Arc::ptr_eq(&first, &next));
+    assert!(Arc::ptr_eq(&next.wiring, &replacement));
+    assert_eq!(next.test_session_generation.load(Ordering::SeqCst), 0);
+    assert!(next.test_recognition_operation.try_lock().is_ok());
+    assert_eq!(first.test_session_generation.load(Ordering::SeqCst), 7);
+}
+
+#[test]
+fn missing_runtime_retires_command_state_and_reports_unavailable() {
+    let mut cache = None;
+    let state = AppState::cached(&mut cache, Some(Arc::new(()))).unwrap();
+    let retired = Arc::downgrade(&state);
+    drop(state);
+
+    let error = AppState::cached(&mut cache, None).err().unwrap();
+    assert!(cache.is_none());
+    assert!(retired.upgrade().is_none());
+    assert_eq!(error.kind, error::DesktopErrorKind::State);
+    assert_eq!(error.code, error::DesktopErrorCode::CommandUnavailable);
+    assert_eq!(error.message, "Local runtime is unavailable");
+}
+
 // Preserve tests::lifecycle for the native harness's exact child selector.
 #[cfg(windows)]
 #[path = "lifecycle.rs"]
@@ -445,7 +482,7 @@ fn test_ptt_binding_save_reload_round_trip() {
     let json = serde_json::to_string(&settings).unwrap();
     let reloaded_settings: settings::Settings = serde_json::from_str(&json).unwrap();
 
-    let handler = PttHandler::new();
+    let handler = ptt::PttHandler::new();
     kiki_runtime::settings::restore_ptt_bindings(&handler, &reloaded_settings);
 
     let loaded = handler.get_binding(PttTxSlot::TX1).unwrap();

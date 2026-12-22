@@ -5,14 +5,12 @@
 //! AppHandle for UI event forwarding.
 
 use crate::audio::{AudioLane, SfxBank, SfxId};
-use crate::{AppState, DesktopRuntime};
+use crate::DesktopRuntime;
 use kiki_runtime::application::{DesktopApplication, HeadlessStartup};
 use kiki_runtime::audio::AudioMixer;
 use kiki_runtime::event_bus::{RuntimeEvent, RuntimeEventBus};
 use kiki_runtime::ux_events::UxEventSink;
-use kiki_runtime::wiring::RuntimeWiring;
 use parking_lot::Mutex;
-use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
@@ -210,33 +208,6 @@ async fn observe_generation(app: &tauri::AppHandle, runtime: &DesktopRuntime) {
             });
         }
         HeadlessStartup::Retiring => {}
-    }
-}
-
-pub(crate) fn command_state(wiring: Arc<RuntimeWiring>) -> AppState {
-    AppState {
-        wiring: wiring.clone(),
-        configuration_owner: wiring.configuration_owner.clone(),
-        process_manager: wiring.process_manager.clone(),
-        audio_capture: wiring.audio_capture.clone(),
-        audio_mixer: wiring.audio_mixer.clone(),
-        audio_lifecycle: wiring
-            .desktop_audio_lifecycle
-            .clone()
-            .expect("desktop audio lifecycle"),
-        ptt_handler: wiring.ptt_handler.clone(),
-        bridge_client: wiring.bridge_client.clone(),
-        core_runtime: wiring.core_runtime.clone(),
-        world_model: wiring.world_model.clone(),
-        rio_connected: wiring.rio_connected.clone(),
-        speech_handle: wiring.speech_handle.clone(),
-        intent_catalog: wiring.intent_catalog.clone(),
-        session_owner: wiring.session_owner.clone(),
-        session_dir: wiring.session_dir.clone(),
-        test_session_generation: Arc::new(AtomicU64::new(0)),
-        test_recognition_operation: tokio::sync::Mutex::new(()),
-        workspace_path: wiring.workspace_path.clone(),
-        aircraft_ptt_store: wiring.aircraft_ptt_store.clone(),
     }
 }
 
