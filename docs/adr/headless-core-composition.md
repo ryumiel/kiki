@@ -9,6 +9,8 @@
 
 ### Crate Dependency Graph
 
+This diagram shows the original extraction.
+
 ```
 kiki-core (lib+bin)   kiki-vr        kiki-vr-compositor    kiki-tools
         ^           ^              ^                  ^
@@ -42,9 +44,15 @@ kiki-core (lib+bin)   kiki-vr        kiki-vr-compositor    kiki-tools
 
 Extract runtime services (audio, PTT, speech pipeline, bridge, settings, supervisor, wiring) from the `desktop` crate into a new `kiki-runtime` crate with feature-gated hardware dependencies. A new `kiki-headless` crate provides the headless binary, depending on `kiki-runtime` and `kiki-core` (lib).
 
-Implementation note (2026-03-07): `kiki-cli` later moved into `kiki-tools`, but
+Historical implementation note (2026-03-07): `kiki-cli` later moved into `kiki-tools`, but
 the core invariant from this ADR still stands: `kiki-core` never depends on
 `kiki-runtime`.
+
+Today [kiki-cli](../../crates/kiki-cli/Cargo.toml) and
+[kiki-headless](../../crates/kiki-headless/Cargo.toml) are separate crates above
+`kiki-runtime`. With no subcommand, the [CLI](../../crates/kiki-cli/src/main.rs)
+calls `runtime::run`. The [headless binary](../../crates/kiki-headless/src/main.rs)
+normally starts `HeadlessApplication`; `--simulate` runs a scenario instead.
 
 ### Key Design Decisions
 

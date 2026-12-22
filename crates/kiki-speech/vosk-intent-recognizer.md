@@ -1,9 +1,9 @@
 # Vosk Intent Recognizer
 
 > **Status:** Implemented (including two-stage grammar swap)
-> **Implementation:** `crates/kiki-speech/`, `crates/kiki-runtime/src/rio_audio_sender.rs`, `rio/`
+> **Implementation:** [Local Vosk worker](src/worker.rs), [fallback wiring](../kiki-runtime/src/wiring.rs), and [audio sender](../kiki-runtime/src/rio_audio_sender.rs)
 > **Priority:** HIGH
-> **Component:** crates/kiki-speech, crates/kiki-runtime/src/rio_audio_sender.rs, rio/
+> **Components:** `kiki-speech` owns recognition; `kiki-runtime` sends fallback audio. The former `rio/` package is historical.
 
 This supporting subsystem note captures the recognizer boundary, worker model,
 and grammar mechanics behind Kiki's speech stack. The canonical cross-module

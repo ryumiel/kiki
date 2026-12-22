@@ -257,9 +257,11 @@ writer side (before the intermediate `VecDeque` push), not inside the CPAL callb
    conversation. Queue `commitAndRespond()` when `isResponding` is true; flush on
    `response.done`. Do not gate on `response.cancel` (not supported).
 
-7. **Trait propagation for AudioPlaybackSink** — changing the trait signature in `runtime.rs`
-   requires atomic updates to all three files: `runtime.rs` (trait def), `main.rs`
-   (PlaybackHandle wrapper), and the implementation file. Partial updates break compilation.
+7. **Changing [`AudioPlaybackSink`](../../crates/kiki-runtime/src/runtime/mod.rs)** — search
+   the workspace for `AudioPlaybackSink` and check every implementation, including test
+   doubles. Update affected callers and implementations together. Both `MixerHandle` and
+   `EstimatedMixerSink` implement the trait in
+   [mixer_handle.rs](../../crates/kiki-runtime/src/audio/mixer_handle.rs).
 
 ## Related Docs
 
