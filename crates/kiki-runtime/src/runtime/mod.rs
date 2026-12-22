@@ -284,6 +284,15 @@ pub trait AudioPlaybackSink: Send + Sync {
     fn has_output(&self, owner: u64) -> bool;
 }
 
+enum StartupListeners {
+    Unbound,
+    Standalone {
+        control: tokio::net::TcpListener,
+        http: tokio::net::TcpListener,
+    },
+    Managed(CriticalListeners),
+}
+
 pub(crate) struct CriticalListeners {
     pub control: tokio::net::TcpListener,
     pub http: tokio::net::TcpListener,
@@ -1261,11 +1270,23 @@ impl CoreRuntime {
         shutdown_rx: broadcast::Receiver<()>,
         listeners: Option<CriticalListeners>,
     ) -> (RuntimeHandles, [tokio::task::AbortHandle; 2]) {
+        let startup = listeners.map_or(StartupListeners::Unbound, StartupListeners::Managed);
+        Self::start_core(config, shutdown_rx, startup).await
+    }
+
+    async fn start_core(
+        config: CoreRuntimeConfig,
+        shutdown_rx: broadcast::Receiver<()>,
+        startup: StartupListeners,
+    ) -> (RuntimeHandles, [tokio::task::AbortHandle; 2]) {
+        let listeners = match &startup {
+            StartupListeners::Managed(listeners) => Some(listeners),
+            _ => None,
+        };
         let ipc_token_dir = config.data_dir.clone();
         #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
-        let guarded_fixture_token_dir = listeners
-            .as_ref()
-            .and_then(|listeners| listeners.fixture_ipc_token_dir.as_ref());
+        let guarded_fixture_token_dir =
+            listeners.and_then(|listeners| listeners.fixture_ipc_token_dir.as_ref());
         #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
         let ipc_token_dir = guarded_fixture_token_dir.cloned().or(ipc_token_dir);
 
@@ -1336,7 +1357,7 @@ impl CoreRuntime {
             config.dcs_bios_dir.as_deref(),
             config.data_dir.as_deref(),
         )));
-        if let Some(listeners) = &listeners {
+        if let Some(listeners) = listeners {
             runtime.write().await.headless_admission = Some(listeners.admission.clone());
         }
         if let (Some(json_dir), Some(dcs_root)) = (&config.dcs_bios_dir, &config.dcs_install_dir) {
@@ -1388,9 +1409,8 @@ impl CoreRuntime {
         #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
         let guarded_fixture = guarded_fixture_token_dir.is_some();
         #[cfg(test)]
-        let start_external_adapters = listeners
-            .as_ref()
-            .is_none_or(|listeners| !listeners.isolate_external_adapters);
+        let start_external_adapters =
+            listeners.is_none_or(|listeners| !listeners.isolate_external_adapters);
         #[cfg(not(test))]
         let start_external_adapters = true;
         #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
@@ -1401,10 +1421,7 @@ impl CoreRuntime {
                 || std::env::var_os("KIKI_TEST_REQUIRE_ISOLATED_CORE").is_none(),
             "Core fixture attempted to start installed simulator or audio adapters"
         );
-        if listeners
-            .as_ref()
-            .is_some_and(|listeners| listeners.isolated_desktop)
-        {
+        if listeners.is_some_and(|listeners| listeners.isolated_desktop) {
             assert!(!start_external_adapters && config.vaicom_mode);
             assert_eq!(config.network.bind_host, "127.0.0.1");
             assert_eq!(config.network.audio_ws_port, 0);
@@ -1535,13 +1552,14 @@ impl CoreRuntime {
         let (audio_bind_resolved_tx, audio_bind_resolved_rx) =
             tokio::sync::oneshot::channel::<()>();
 
-        let (control_listener, http_listener, admission) = match listeners {
-            Some(listeners) => (
+        let (control_listener, http_listener, admission) = match startup {
+            StartupListeners::Managed(listeners) => (
                 Some(listeners.control),
                 Some(listeners.http),
                 Some(listeners.admission),
             ),
-            None => (None, None, None),
+            StartupListeners::Standalone { control, http } => (Some(control), Some(http), None),
+            StartupListeners::Unbound => (None, None, None),
         };
         let audio_ws_runtime = runtime.clone();
         let audio_ws_shutdown = shutdown_rx.resubscribe();
@@ -1749,7 +1767,8 @@ pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error
         settings.as_ref().is_none_or(|s| s.dcs.auto_detect),
     );
 
-    let handles = CoreRuntime::start(
+    let (control, http) = crate::application::bind_core_listeners(&network).await?;
+    let handles = CoreRuntime::start_core(
         CoreRuntimeConfig {
             vaicom_mode: true,
             session_dir: None,
@@ -1759,8 +1778,11 @@ pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error
             network,
         },
         shutdown_rx,
+        StartupListeners::Standalone { control, http },
     )
-    .await;
+    .await
+    .0
+    .task_handles;
 
     info!("Ready. Press Ctrl+C to stop.");
 

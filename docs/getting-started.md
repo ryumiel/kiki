@@ -600,6 +600,11 @@ Starting Naval Aviation Core...
 Ready. Press Ctrl+C to stop.
 ```
 
+The CLI reports `Ready` after binding the control WebSocket and HTTP listeners.
+If either bind fails, it names the listener and exits with a nonzero status.
+If only the dedicated audio WebSocket port is occupied, Core stays ready and
+logs that dedicated audio IPC is disabled.
+
 ### Alternative: Headless Runtime (Full Mode)
 
 For VR-only pilots or deployments without a desktop UI, use the headless binary which runs the full flight assistant (audio capture, PTT, speech recognition, VR overlay) without Tauri:
