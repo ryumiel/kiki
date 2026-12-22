@@ -68,7 +68,7 @@
 - How does the private Rio native-client socket work? → [docs/ipc/native-client.md](docs/ipc/native-client.md)
 - How does VR shared memory IPC work? → [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md)
 - Where is the unified world-model contract? → [contracts/unified-state.schema.json](contracts/unified-state.schema.json)
-- Where are tool request and response schemas? → [contracts/tool-request.schema.json](contracts/tool-request.schema.json)
+- Where are tool request and response schemas? → [contracts/tool-request.schema.json](contracts/tool-request.schema.json) and [contracts/tool-response.schema.json](contracts/tool-response.schema.json)
 - Where are UI event schemas? → [contracts/ui-event-voice-session.schema.json](contracts/ui-event-voice-session.schema.json), [contracts/ui-event-action-outcome.schema.json](contracts/ui-event-action-outcome.schema.json), [contracts/ui-event-ux.schema.json](contracts/ui-event-ux.schema.json)
 - Where are capability stream envelope schemas? → [contracts/capability-snapshot.schema.json](contracts/capability-snapshot.schema.json), [contracts/capability-delta.schema.json](contracts/capability-delta.schema.json), [contracts/capability-request.schema.json](contracts/capability-request.schema.json)
 - Where are the Core integration policies implemented? → [Rio architecture](docs/arch/rio-boundary.md), the [verified Integration module](crates/kiki-runtime/src/application/integration/verified_core_relay.rs).
