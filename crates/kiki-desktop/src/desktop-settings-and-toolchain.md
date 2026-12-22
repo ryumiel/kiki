@@ -56,10 +56,10 @@ environment explicitly.
    and `Relaxed` ordering for lock-free RMS metering. The bridge audio pipeline connects to
    `ws://localhost:8080/audio`; it reconnects on press if the stream was closed.
 
-8. **Volume migration guard prevents a 5000% bug.**
-   Old saves stored volume as `50.0` (integer percent); new code expects `0.5` (0.0-1.0 float).
-   The migration pattern: `rawIn > 1.0 ? Math.round(rawIn) : Math.round(rawIn * 100)` on load;
-   `inputVolume / 100` on save. This guard lives in `desktop/src/components/audio/AudioPttTab.tsx`.
+8. **The shared settings editor displays volume as a percentage.**
+   In `desktop/src/components/settings/AudioVolumes.tsx`, `volumeDraft` displays a stored
+   value of `0.505` as `50.5`. `parseVolume` accepts finite percentages from 0 to 100
+   and divides by 100 for the runtime settings draft. Invalid input blocks saving.
 
 9. **VR settings hot-reload goes through `VrCommand` enum, not Core HTTP.**
    The `VrOverlayHandle` channel was refactored from `mpsc::sync_channel::<OverlayPayload>` to

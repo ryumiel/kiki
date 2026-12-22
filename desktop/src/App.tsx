@@ -181,14 +181,6 @@ function RuntimeApp({
             active={surfaceVisible}
             bootstrap={bootstrap}
             onBootstrap={onBootstrap}
-            onRioRestart={async () => {
-              try {
-                await processApi.restartRio();
-              } catch (e) {
-                console.error("Failed to restart Rio:", e);
-                showToast("error", "Failed to restart Rio");
-              }
-            }}
           />
         </ErrorBoundary>
       )}

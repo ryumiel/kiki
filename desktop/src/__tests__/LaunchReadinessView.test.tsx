@@ -426,7 +426,7 @@ describe("SettingsView — scroll-to behavior", () => {
         setSettingsScrollTarget:
           useUiStore.getInitialState().setSettingsScrollTarget,
       });
-      render(<SettingsView active onRioRestart={async () => {}} />);
+      render(<SettingsView active />);
 
       await waitFor(() => expect(openSettings).toHaveBeenCalled());
       expect(useUiStore.getState().settingsScrollTarget).toBe(target);

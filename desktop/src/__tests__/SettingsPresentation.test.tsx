@@ -462,7 +462,7 @@ it("retains the mounted Integration tab and opens a fresh view after native show
     session_id: `local-${generation}`,
     temporary: "unsupported",
   }));
-  render(<SettingsView active onRioRestart={async () => {}} />);
+  render(<SettingsView active />);
   await screen.findByRole("button", { name: "Start microphone test" });
   const [first] = callArgs("open_settings_session");
   expect(callArgs("open_frontend_settings")).toEqual([]);
@@ -537,7 +537,7 @@ it.each([
     },
   );
 
-  render(<SettingsView active onRioRestart={async () => {}} />);
+  render(<SettingsView active />);
   const input = await screen.findByLabelText("KIKI_RIO_PORT");
   fireEvent.change(input, { target: { value: "7203" } });
   fireEvent.click(screen.getByRole("button", { name: "Save Environment" }));
@@ -657,7 +657,7 @@ it("retains the session when the initial visibility sample fails after a native 
     session_id: "visible-after-show",
     temporary: "unsupported",
   }));
-  render(<SettingsView active onRioRestart={async () => {}} />);
+  render(<SettingsView active />);
   await waitFor(() => expect(native.visible).toHaveBeenCalled());
   changeVisibility(true, 1);
   await screen.findByRole("button", { name: "Start microphone test" });
@@ -681,7 +681,7 @@ it("closes a late Integration session in isolation after native hide and show", 
     .mockResolvedValue({ session_id: "successor", temporary: "unsupported" });
   native.visible.mockResolvedValue({ visible: true, revision: 4 });
   replies(open);
-  render(<SettingsView active onRioRestart={async () => {}} />);
+  render(<SettingsView active />);
   await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
   changeVisibility(false, 5);
   changeVisibility(true, 6);
@@ -714,7 +714,7 @@ it.each([
       }),
   );
   replies(async () => ({ session_id: "current", temporary: "unsupported" }));
-  render(<SettingsView active onRioRestart={async () => {}} />);
+  render(<SettingsView active />);
   await waitFor(() => expect(native.visible).toHaveBeenCalled());
   changeVisibility(false, 8);
   changeVisibility(true, 9);
