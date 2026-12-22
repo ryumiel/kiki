@@ -21,11 +21,18 @@ does not establish qualification of General.
 
 ### GV-01 — Explicit General configuration
 
-Rio selects General or DCS from process startup configuration and holds that
-selection until restart. The existing DCS selection remains the default;
-General requires explicit selection. An in-session Activity selector is not
-required. The existing DCS configuration remains available and retains its
-behavior. General must not silently replace DCS behavior when Core is unavailable.
+For the [first standalone General delivery](../adr/activity-capability-and-client-boundaries.md#dispatch-and-replacement),
+Rio defaulted to DCS. General required explicit startup configuration, and
+changing that process mode required a restart. That delivery preserved the
+existing DCS configuration and behavior. Core unavailability must never
+silently switch DCS to General.
+
+Go Rio defaults to `-mode general` and accepts only `general` at startup.
+In a [shared conversation](shared-rio-conversation.md), General is the base
+context. An authorized client can request that Rio start an available Activity
+such as DCS or Flight Training. To change Activities, end the current one,
+then request the next. Ending an Activity returns to General and keeps the
+conversation running. Neither action requires restarting Rio.
 
 Rio reports its authoritative conversation mode through the native-client
 contract. The client identifies General from that report, not from an independent
@@ -102,7 +109,9 @@ are not replayed. Reconnection alone does not resume a conversation.
 ## Non-goals
 
 - Radio Training, scenario evaluation, and training-progress storage.
-- In-session Activity switching or cross-Activity conversation transfer.
+- In-session Activity switching and cross-Activity conversation transfer were
+  outside the first standalone qualification. The [shared conversation spec](shared-rio-conversation.md)
+  owns live Activity selection and End.
 - A capability registry, plugin framework, or external-action integrations.
 - Remote clients, iOS, LAN exposure, and remote DCS execution.
 - New audio transports, automatic voice activation, or provider failover.
@@ -112,7 +121,7 @@ are not replayed. Reconnection alone does not resume a conversation.
 
 | Requirement | Required evidence |
 |---|---|
-| GV-01 | Configuration tests prove DCS remains the default, General requires explicit selection, and mode changes require restart; protocol/client tests prove authoritative mode display and explicit rejection of protocol-version mismatches. |
+| GV-01 | For the first standalone delivery, configuration tests cover the DCS default, explicit General selection and restart-only mode changes. For Go Rio, check the [General-only startup mode](../../kiki-rio/cmd/kiki-rio/main.go) and [exclusive Activity Start and explicit End](../../kiki-rio/internal/voice/activity_selection_test.go) without restarting Rio. Protocol/client tests cover authoritative mode display and explicit rejection of protocol-version mismatches. |
 | GV-02 | A startup integration test with Core absent proves General can become voice-ready and makes no Core connection/authentication attempts; client tests prove absent Core is not presented as a General fault. |
 | GV-03 | Tests verify General configuration on the native OpenAI route and offline deterministic fixtures. General advertises no domain action tools, and injected DCS and unknown tool proposals produce no domain dispatch. |
 | GV-04 | Existing native lifecycle fixtures exercise General through the production session/gateway path, including PTT, interruption, End, and fresh Start. The [standalone provider fixture](../../kiki-rio/internal/voice/end_conversation_test.go) exercises the spoken End tool with synthetic PCM and confirms a fresh Start on the same service. |
