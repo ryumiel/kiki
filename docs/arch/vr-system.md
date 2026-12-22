@@ -162,7 +162,7 @@ outcome, intent, reason and trace of each fresh action to
 Integration publishes a card even for an early scope or context rejection.
 Explicit checklist operations instead pass engine state and evidence for a
 dedicated widget and any mismatch warning. Automatic updates suppress
-unchanged steps and repeated mismatches. The radio task passes sender and
+unchanged steps and repeated mismatches. The [radio task](../../crates/kiki-runtime/src/runtime/startup.rs) passes sender and
 text without locking Core. PTT publishes the recognition state selected by
 Integration. Rio delay and clearance retain their matching trace.
 

@@ -4,7 +4,7 @@
 
 - `crates/kiki-dcs/src/vaicom/events.rs`
 - `crates/kiki-dcs/src/vaicom/state.rs`
-- `crates/kiki-runtime/src/runtime/mod.rs`
+- `crates/kiki-runtime/src/runtime/startup.rs`
 
 ## Impact
 
