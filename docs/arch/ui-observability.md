@@ -277,7 +277,7 @@ remain available in the details.
 
 ### Current delivery paths
 
-In [CoreRuntime](../../crates/kiki-runtime/src/runtime/mod.rs),
+In [CoreRuntime tool dispatch](../../crates/kiki-runtime/src/runtime/tool_dispatch.rs),
 `process_request_with_audience` queues dispatch history only with both a
 session event coordinator and a trace ID. The same prerequisites apply to
 the outcome. A successful response records admission for `Queued` and

@@ -11,7 +11,7 @@ Bucket index for `docs/arch/`: system architecture and runtime topology — the 
 | [overview.md](overview.md) | High-level system shape, runtime topology, and the end-to-end data flow |
 | [rio-boundary.md](rio-boundary.md) | Core/Rio authority, session lifecycle, Memory storage and lookup, provider boundary and intended Rio-owned native-client topology |
 | [system-actions-flow.md](system-actions-flow.md) | Runtime flow, config surfaces, and integration points for system actions |
-| [ui-observability.md](ui-observability.md) | The pilot-facing feedback surfaces and how their signals correlate |
+| [ui-observability.md](ui-observability.md) | Pilot-facing feedback surfaces and how their signals correlate with tool dispatch and outcomes |
 | [unified-dcs-data-plane.md](unified-dcs-data-plane.md) | The world model reconciling DCS-BIOS, VAICOM, and DCS Lua, and how it is published |
 | [vaicom-comms-model.md](vaicom-comms-model.md) | The radios, recipients, and events that `COMMS.*` intents route against |
 | [vr-system.md](vr-system.md) | The VR overlay's HUD widgets and how the compositor renders them |
