@@ -3,7 +3,6 @@ mod audio_status;
 mod bootstrap;
 #[cfg(test)]
 mod bootstrap_file;
-mod bridge;
 mod client;
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 pub use client::{
@@ -98,60 +97,43 @@ use windows_startup_diagnostics::{
 #[cfg(windows)]
 use windows_startup_diagnostics::{show_startup_error_if_unattended, ReadyStartupError};
 
-use audio::{AudioCapture, AudioMixer};
 use bootstrap::{ApplicationRole, BootstrapState, DeploymentMode};
-use bridge::stream::BridgeClient;
 use frontend_lifecycle::FrontendLifecycle;
 use integration_lifecycle::IntegrationLifecycle;
 use kiki_runtime::application::{integration::IntegrationHost, DesktopApplication};
 use kiki_runtime::audio::DesktopAudioLifecycle;
-use kiki_runtime::ptt::AircraftPttStore;
-use kiki_runtime::runtime::CoreRuntime;
-use kiki_runtime::IntentCatalog;
-use kiki_runtime::SpeechHandle;
-use kiki_runtime::WorldModel;
+use kiki_runtime::wiring::RuntimeWiring;
 use parking_lot::Mutex;
-use ptt::{PttBinding, PttHandler, PttTxSlot};
+use ptt::{PttBinding, PttTxSlot};
 use settings::PttBindingConfig;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use supervisor::ProcessManager;
 use tauri::{AppHandle, Manager, RunEvent};
-use tokio::sync::{Mutex as TokioMutex, RwLock};
+use tokio::sync::Mutex as TokioMutex;
 
 pub(crate) use kiki_runtime::SessionOwner;
 
-pub(crate) struct AppState {
-    wiring: Arc<kiki_runtime::wiring::RuntimeWiring>,
-    pub(crate) configuration_owner: Arc<kiki_runtime::configuration::ConfigurationOwner>,
-    pub(crate) process_manager: Arc<ProcessManager>,
-    pub(crate) audio_capture: Arc<AudioCapture>,
-    pub(crate) audio_mixer: Arc<Mutex<AudioMixer>>,
-    pub(crate) audio_lifecycle: DesktopAudioLifecycle,
-    pub(crate) ptt_handler: Arc<PttHandler>,
-    // Ownership anchor — the bridge client Arc is shared into the PTT event
-    // loop; keeping it here ensures the allocation lives for the app lifetime.
-    #[allow(dead_code)]
-    pub(crate) bridge_client: Arc<TokioMutex<BridgeClient>>,
-    // Ownership anchors — closures hold their own Arc clones; these keep the
-    // original allocations alive for the lifetime of the app.
-    pub(crate) core_runtime: Arc<RwLock<CoreRuntime>>,
-    pub(crate) world_model: Arc<RwLock<WorldModel>>,
-    pub(crate) rio_connected: Arc<AtomicBool>,
-    pub(crate) speech_handle: Arc<SpeechHandle>,
-    pub(crate) intent_catalog: Arc<IntentCatalog>,
-    pub(crate) session_owner: Arc<Mutex<SessionOwner>>,
-    /// Runtime-captured session directory shared with the EventLogger.
-    pub(crate) session_dir: Option<PathBuf>,
+pub(crate) struct AppState<W = RuntimeWiring> {
+    wiring: Arc<W>,
     /// Monotonically increasing counter — each test session gets a unique generation.
     /// Old audio producers compare their generation and exit if stale.
     pub(crate) test_session_generation: Arc<AtomicU64>,
     pub(crate) test_recognition_operation: TokioMutex<()>,
-    /// Workspace root directory for resolving test fixtures and other resources.
-    pub(crate) workspace_path: PathBuf,
-    /// Per-aircraft PTT binding store — used by set_ptt_binding to route saves.
-    pub(crate) aircraft_ptt_store: Arc<AircraftPttStore>,
+}
+
+impl std::ops::Deref for AppState {
+    type Target = RuntimeWiring;
+
+    fn deref(&self) -> &Self::Target {
+        &self.wiring
+    }
+}
+
+fn audio_lifecycle(wiring: &RuntimeWiring) -> &DesktopAudioLifecycle {
+    wiring
+        .desktop_audio_lifecycle
+        .as_ref()
+        .expect("desktop audio lifecycle")
 }
 
 struct DesktopRuntime {
@@ -162,20 +144,39 @@ struct DesktopRuntime {
 impl DesktopRuntime {
     fn command_state(&self) -> Result<Arc<AppState>, error::DesktopCommandError> {
         let mut commands = self.commands.lock();
-        let Some(wiring) = self.application.wiring() else {
+        let wiring = self.application.wiring();
+        if let Some(current) = &wiring {
+            // Require desktop audio before publishing any command state.
+            audio_lifecycle(current);
+        }
+        AppState::cached(&mut commands, wiring)
+    }
+}
+
+impl<W> AppState<W> {
+    fn cached(
+        commands: &mut Option<Arc<Self>>,
+        wiring: Option<Arc<W>>,
+    ) -> Result<Arc<Self>, error::DesktopCommandError> {
+        let Some(wiring) = wiring else {
             *commands = None;
             return Err(error::DesktopCommandError::state(
                 error::DesktopErrorCode::CommandUnavailable,
                 "Local runtime is unavailable",
             ));
         };
-        if !commands
-            .as_ref()
-            .is_some_and(|state| Arc::ptr_eq(&state.wiring, &wiring))
-        {
-            *commands = Some(Arc::new(wiring::command_state(wiring)));
+        if let Some(state) = commands {
+            if Arc::ptr_eq(&state.wiring, &wiring) {
+                return Ok(state.clone());
+            }
         }
-        Ok(commands.as_ref().expect("ready command state").clone())
+        let state = Arc::new(Self {
+            wiring,
+            test_session_generation: Arc::new(AtomicU64::new(0)),
+            test_recognition_operation: TokioMutex::new(()),
+        });
+        *commands = Some(state.clone());
+        Ok(state)
     }
 }
 

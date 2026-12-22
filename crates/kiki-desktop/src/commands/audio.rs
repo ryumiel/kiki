@@ -142,7 +142,7 @@ pub async fn set_output_device(
     device_name: String,
 ) -> Result<(), DesktopCommandError> {
     info!("Set output device: {}", device_name);
-    let lifecycle = state.audio_lifecycle.clone();
+    let lifecycle = crate::audio_lifecycle(&state).clone();
     tauri::async_runtime::spawn_blocking(move || {
         let selected_device = (!device_name.trim().is_empty()).then_some(device_name.as_str());
         lifecycle
