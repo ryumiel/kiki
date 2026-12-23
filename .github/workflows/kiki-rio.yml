@@ -10,6 +10,7 @@ on:
       - "contracts/rio-shared-conversation-voice-v4.schema.json"
       - "contracts/rio-shared-conversation-v1.schema.json"
       - "contracts/fixtures/rio-shared-conversation-v1.json"
+      - "docs/specs/radio-training-fallon-departure.md"
       - ".github/workflows/kiki-rio.yml"
   pull_request:
     paths:
@@ -20,6 +21,7 @@ on:
       - "contracts/rio-shared-conversation-voice-v4.schema.json"
       - "contracts/rio-shared-conversation-v1.schema.json"
       - "contracts/fixtures/rio-shared-conversation-v1.json"
+      - "docs/specs/radio-training-fallon-departure.md"
       - ".github/workflows/kiki-rio.yml"
 
 permissions:
