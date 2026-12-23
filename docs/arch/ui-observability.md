@@ -412,7 +412,7 @@ supersession, including in a stack of sticky subtitles. The observing
 Frontend never plays a second cue or restores sounds from history.
 
 Each attempt uses monotonic time and the existing
-[v3 voice exchange](../ipc/rio-voice-v3.md). The start reply admits input.
+[v4 voice exchange](../ipc/rio-voice-v4.md). The start reply admits input.
 Five seconds without admission or five seconds without send progress after
 admission stops outstanding sends. A queued end frame alone proves nothing
 about delivery. Busy playback, withdrawn radio context, a confirmed rejection

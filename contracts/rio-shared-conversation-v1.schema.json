@@ -59,7 +59,7 @@
               "maximum": 2147483647
             },
             "version": {
-              "const": 3
+              "const": 4
             },
             "optional_features": {
               "$ref": "#/definitions/optional_features"
@@ -161,7 +161,7 @@
               "maximum": 2147483647
             },
             "version": {
-              "const": 3
+              "const": 4
             },
             "result": {
               "const": "ok"
@@ -333,7 +333,7 @@
               "maximum": 2147483647
             },
             "version": {
-              "const": 3
+              "const": 4
             },
             "result": {
               "const": "invalid"
@@ -357,7 +357,7 @@
               "maximum": 2147483647
             },
             "version": {
-              "const": 3
+              "const": 4
             },
             "result": {
               "const": "invalid"
@@ -4232,7 +4232,7 @@
           "const": "outcome"
         },
         "record": {
-          "$ref": "https://kiki.local/contracts/rio-voice-v3.schema.json#/definitions/outcome_record"
+          "$ref": "https://kiki.local/contracts/rio-voice-v4.schema.json#/definitions/outcome_record"
         }
       },
       "required": ["type", "record"],

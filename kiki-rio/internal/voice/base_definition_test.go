@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"io"
@@ -33,13 +32,13 @@ func TestProtectedRealtimeRejectsLegacyFraming(t *testing.T) {
 	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3})
+	p := upgradePeer(t, conn)
+	p.send(object{"type": "hello", "request_id": 1, "version": 4})
 	reply := p.read("hello_reply")
 	if reply["result"] != "invalid" || reply["reason"] != "protected_shared_required" {
 		t.Fatal(reply)
 	}
-	if _, err := readLine(p.r); err != io.EOF {
+	if _, err := p.readRaw(); err != io.EOF {
 		t.Fatalf("legacy realtime attachment did not retire: %v", err)
 	}
 }
@@ -55,7 +54,7 @@ func TestBaseDefinitionRejectsUnenrolledVoiceOwner(t *testing.T) {
 			p := realPeer(t, f.ln)
 			p.send(object{"type": baseDefinitionRequest, "request_id": 2, "conversation_id": newConversationID(), "op": "register", "definition": baseDefinitionFixture("", "")})
 			for {
-				line, err := readLine(p.r)
+				line, err := p.readRaw()
 				if err == io.EOF {
 					return
 				}
@@ -498,9 +497,9 @@ func basePeer(t *testing.T, listener net.Listener, optional ...string) (peer, an
 	}
 	t.Cleanup(func() { conn.Close() })
 	conn.SetDeadline(time.Now().Add(5 * time.Second))
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p := upgradePeer(t, conn)
 	requested := append([]string{baseDefinitionFeature, voiceHandoffFeature}, optional...)
-	p.send(object{"type": "hello", "version": 3, "request_id": 1, "optional_features": requested})
+	p.send(object{"type": "hello", "version": 4, "request_id": 1, "optional_features": requested})
 	features := p.read("hello_reply")["optional_features"].([]any)
 	for _, feature := range requested {
 		if !slices.Contains(features, any(feature)) {
@@ -513,7 +512,7 @@ func basePeer(t *testing.T, listener net.Listener, optional ...string) (peer, an
 func readBaseFixture(p peer, kind string) object {
 	p.t.Helper()
 	for {
-		raw, err := readLine(p.r)
+		raw, err := p.readRaw()
 		var frame object
 		if err != nil || json.Unmarshal(raw, &frame) != nil {
 			p.t.Fatalf("waiting for %s: %v", kind, err)

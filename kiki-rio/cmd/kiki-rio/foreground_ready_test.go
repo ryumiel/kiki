@@ -31,7 +31,7 @@ func startAndAwaitRIO(t *testing.T, cmd *exec.Cmd, timeout time.Duration) string
 	go func() {
 		scan := bufio.NewScanner(out)
 		for scan.Scan() {
-			if addr, ok := strings.CutPrefix(scan.Text(), "Kiki Rio v3 listening on "); ok {
+			if addr, ok := strings.CutPrefix(scan.Text(), "Kiki Rio v4 listening on "); ok {
 				ready <- addr
 				return
 			}

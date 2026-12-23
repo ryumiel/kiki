@@ -384,7 +384,7 @@ pub(crate) fn start_keyless_peer() -> Option<KeylessPeer> {
     reader.join().expect("keyless Rio readiness reader");
     let address = line
         .trim()
-        .strip_prefix("Kiki Rio v3 listening on ")
+        .strip_prefix("Kiki Rio v4 listening on ")
         .and_then(|value| value.parse::<std::net::SocketAddr>().ok())
         .filter(|endpoint| endpoint.ip().is_loopback() && endpoint.port() != 0);
     let Some(address) = address else {

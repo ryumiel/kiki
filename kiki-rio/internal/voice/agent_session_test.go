@@ -156,6 +156,10 @@ func TestAgentGeneralMemory(t *testing.T) {
 	}
 	defer conn.Close()
 	s.Conn = conn
+	s.peer, err = dialVoicePeer(t.Context(), conn)
+	if err != nil {
+		t.Fatal(err)
+	}
 	go s.receive(t.Context())
 	if err = s.connect(t.Context()); err != nil {
 		t.Fatal(err)

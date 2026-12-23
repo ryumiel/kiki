@@ -28,8 +28,10 @@ mod voice_trace;
 use crate::audio::capture::direct_input::{Epochs, Packet};
 use crate::audio::capture::{TaggedAudioResampler, VoiceCapturePreparation};
 use crate::audio::{AudioCapture, AudioSource, DesktopAdmission, MixerHandle};
+#[cfg(test)]
+use crate::runtime::rio_v3_attachment::Framed;
 use crate::runtime::rio_v3_attachment::{
-    validate_server, Attachment, Framed, Press, MAX_UTTERANCE_SAMPLES,
+    validate_server, Attachment, Press, MAX_UTTERANCE_SAMPLES,
 };
 use crate::runtime::AudioPlaybackSink;
 use crate::SessionOwner;
@@ -1206,6 +1208,7 @@ fn guarded_input(frame: &Value) -> bool {
 
 struct PartialWrite {
     frame: Value,
+    #[cfg(test)]
     offset: usize,
 }
 
@@ -1655,7 +1658,7 @@ fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u
         );
         let result = if protected {
             // The Desktop connector owns the bounded credential exchange. Keep
-            // its terminal result before starting the separate v3 deadline.
+            // its terminal result before starting the separate v4 deadline.
             Ok(open.await)
         } else {
             tokio::time::timeout(deadline, open).await
@@ -1933,7 +1936,8 @@ impl Peer {
         generation: u64,
         #[cfg(test)] stage: &mut HandshakeStage,
     ) -> io::Result<Self> {
-        let (socket, instance, admission) = match target {
+        use protected::voice_v4::Route;
+        let (route, admission, source, protected) = match target {
             DialTarget::Protected(connect, admission, core_relay) => {
                 let authorize = || {
                     admission
@@ -1956,66 +1960,66 @@ impl Peer {
                     };
                     io::Error::new(kind, error)
                 })?;
-                let mut socket = PeerSocket::new_protected(stream);
-                if let (Some(socket), Some(source)) = (socket.protected(), core_relay) {
-                    socket.bind_local_core(source);
-                }
-                (socket, None, Some(admission))
+                let address = stream.voice_peer_addr()?;
+                (
+                    Route::Protected(address, stream),
+                    admission,
+                    core_relay,
+                    true,
+                )
             }
-
             DialTarget::Owned(manager, admission, source) => {
                 let (stream, instance, retirement) = manager
                     .connect_integration_foreground_rio()
                     .await?
                     .into_parts();
-                if retirement.uses_shared_relay() {
-                    let source = source
-                        .ok_or_else(|| io::Error::other("supervised Rio requires local Core"))?;
-                    let mut socket = PeerSocket::new_supervised(stream, retirement)?;
-                    socket
-                        .protected()
-                        .expect("supervised shared socket")
-                        .bind_local_core(source);
-                    (socket, Some(instance), Some(admission))
-                } else {
-                    (
-                        PeerSocket::Tcp(Framed::from_owned_stream(stream, retirement)),
-                        Some(instance),
-                        None,
-                    )
-                }
-            }
-            DialTarget::Managed(connect) => {
-                let (stream, instance) = connect().await?;
                 (
-                    PeerSocket::Tcp(Framed::from_stream(stream)),
-                    Some(instance),
-                    None,
+                    Route::Supervised(stream, retirement, instance),
+                    admission,
+                    source,
+                    false,
                 )
             }
+            DialTarget::Managed(connect) => (
+                Route::Managed(connect),
+                Arc::new(DesktopAdmission::default()),
+                None,
+                false,
+            ),
             DialTarget::Loopback(endpoint) => (
-                PeerSocket::Tcp(Framed::connect(endpoint).await?),
+                Route::Loopback(endpoint),
+                Arc::new(DesktopAdmission::default()),
                 None,
-                None,
+                false,
             ),
         };
-        let protected = admission.is_some();
-        let negotiate = Self::negotiate(
-            socket,
-            instance,
-            admission,
-            sink,
-            generation,
-            #[cfg(test)]
-            stage,
-        );
+        let negotiate = async {
+            let (mut socket, instance) = route.upgrade(admission.clone()).await?;
+            if socket.retirement().is_some_and(|r| r.uses_shared_relay()) && source.is_none() {
+                return Err(io::Error::other("supervised Rio requires local Core"));
+            }
+            if let (Some(framed), Some(source)) = (socket.protected(), source) {
+                framed.bind_local_core(source);
+            }
+            let admission = Some(admission);
+            Self::negotiate(
+                socket,
+                instance,
+                admission,
+                sink,
+                generation,
+                #[cfg(test)]
+                stage,
+            )
+            .await
+        };
         if protected {
             tokio::time::timeout(Duration::from_secs(6), negotiate)
                 .await
                 .map_err(|_| {
                     io::Error::new(
                         io::ErrorKind::TimedOut,
-                        "protected Rio v3 handshake timed out",
+                        "protected Rio v4 handshake timed out",
                     )
                 })?
         } else {
@@ -2036,7 +2040,7 @@ impl Peer {
             *stage = HandshakeStage::HelloWrite;
         }
         let shared = socket.protected().is_some_and(|socket| socket.shared());
-        let mut hello = json!({"type":"hello","request_id":1,"version":3});
+        let mut hello = json!({"type":"hello","request_id":1,"version":4});
         if shared {
             let mut features = vec![device_capabilities::FEATURE];
             let standalone = socket.retirement().is_none();
@@ -2078,10 +2082,10 @@ impl Peer {
         validate_server(&reply).map_err(io::Error::other)?;
         if reply["type"] != "hello_reply"
             || reply["request_id"] != 1
-            || reply["version"] != 3
+            || reply["version"] != 4
             || reply["result"] != "ok"
         {
-            return Err(io::Error::other("v3 handshake rejected"));
+            return Err(io::Error::other("v4 handshake rejected"));
         }
         #[cfg(windows)]
         if let Some(trace) = socket.protected().and_then(ProtectedFramed::voice_trace) {
@@ -2160,7 +2164,7 @@ impl Peer {
                         break;
                     }
                     if message["result"] != "ok" {
-                        return Err(io::Error::other("v3 media readiness rejected"));
+                        return Err(io::Error::other("v4 media readiness rejected"));
                     }
                     if shared {
                         peer.socket
@@ -2440,7 +2444,7 @@ impl Peer {
             if self.partial.as_ref().is_some_and(|partial| {
                 guarded_input(&partial.frame) && lease.owns_frame(&partial.frame)
             }) {
-                return Err(io::Error::other("retired partial v3 frame"));
+                return Err(io::Error::other("retired partial v4 frame"));
             }
             self.retire();
         }
@@ -3002,13 +3006,23 @@ impl Peer {
     }
 
     fn write_one(&mut self, handler: &PttHandler, admission: &DesktopAdmission) -> io::Result<()> {
-        if self.socket.protected().is_some() {
-            return self.write_protected(handler, admission);
+        #[cfg(test)]
+        if self.socket.protected().is_none() {
+            return self.write_fixture(handler, admission);
         }
+        self.write_protected(handler, admission)
+    }
+
+    #[cfg(test)]
+    fn write_fixture(
+        &mut self,
+        handler: &PttHandler,
+        admission: &DesktopAdmission,
+    ) -> io::Result<()> {
         let front = self.attachment.outgoing_front();
         let offset = match &self.partial {
             Some(partial) if front == Some(&partial.frame) => partial.offset,
-            Some(_) => return Err(io::Error::other("partial v3 frame changed")),
+            Some(_) => return Err(io::Error::other("partial v4 frame changed")),
             None => 0,
         };
         let Some(frame) = front else {
@@ -3019,7 +3033,7 @@ impl Peer {
                 self.lease
                     .as_ref()
                     .filter(|lease| lease.owns_frame(frame))
-                    .ok_or_else(|| io::Error::other("v3 frame lost its input lease"))?,
+                    .ok_or_else(|| io::Error::other("v4 frame lost its input lease"))?,
             )
         } else {
             None
@@ -3043,7 +3057,7 @@ impl Peer {
             Some(Ok(written)) => offset + written,
             Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
             Some(Err(error)) => return Err(error),
-            None if offset != 0 => return Err(io::Error::other("retired partial v3 frame")),
+            None if offset != 0 => return Err(io::Error::other("retired partial v4 frame")),
             None => {
                 self.retire();
                 return Ok(());
@@ -3087,7 +3101,7 @@ impl Peer {
                 .lease
                 .as_ref()
                 .filter(|lease| lease.owns_frame(end))
-                .ok_or_else(|| io::Error::other("v3 completion lost its input lease"))?;
+                .ok_or_else(|| io::Error::other("v4 completion lost its input lease"))?;
             let prepared = !self.attachment.needs_completion(end);
             let commit = socket.prepare_input(prepared);
             let result = publish_voice_write(handler, admission, Some(lease), || {
@@ -3137,7 +3151,7 @@ impl Peer {
                 if let Some((_, write)) = self.protected_write.take() {
                     socket.retire(write);
                 }
-                return Err(io::Error::other("v3 frame lost its input lease"));
+                return Err(io::Error::other("v4 frame lost its input lease"));
             }
             lease
         } else {

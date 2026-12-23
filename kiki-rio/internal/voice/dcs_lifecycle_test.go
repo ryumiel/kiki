@@ -3,6 +3,7 @@ package voice
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net"
@@ -586,7 +587,7 @@ func TestDCSIdleHealthRefreshesWithoutToolDispatch(t *testing.T) {
 	}
 	p.send(object{"type": "media_ready", "request_id": 4, "ready": true})
 	for {
-		raw, err := readLine(p.r)
+		raw, err := p.readRaw()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -986,7 +987,7 @@ func TestDCSMixedToolResponse(t *testing.T) {
 				p.status(op, false, true)
 				output = p.read("output_audio")
 				if output["operation_id"] != op || output["start_sample"] != float64(0) ||
-					output["pcm_base64"] != pcm["delta"] {
+					base64.StdEncoding.EncodeToString(outputBytes(t, output)) != pcm["delta"] {
 					t.Fatalf("unexpected streamed audio: %v", output)
 				}
 				if !tc.lateClose {
@@ -1733,8 +1734,7 @@ func TestDCSManualWriterExitPreservesHeardReadResult(t *testing.T) {
 				return &firstWriteListener{Listener: ln, entered: entered, release: release, afterWrite: !writeFailure,
 					failure: io.ErrClosedPipe,
 					match: func(b []byte) bool {
-						return bytes.Contains(b, []byte(`"type":"output_audio"`)) &&
-							(!writeFailure || bytes.Contains(b, []byte(`"start_sample":48`)))
+						return isOutputFrame(b, 0, -1) && (!writeFailure || isOutputFrame(b, 0, 48))
 					}}
 			}, nil, func(c *serviceConfig) {
 				c.mode, c.dcs = "dcs", core.route
@@ -1775,7 +1775,7 @@ func TestDCSManualWriterExitPreservesHeardReadResult(t *testing.T) {
 			waitSignal(t, f.ctx, played)
 			if writeFailure {
 				free()
-			} else if err := p.c.(*net.TCPConn).CloseWrite(); err != nil {
+			} else if err := p.c.(*socketPeer).Conn.(*net.TCPConn).CloseWrite(); err != nil {
 				t.Fatal(err)
 			}
 			if stop := f.wsCommand("response.cancel"); stop["response_id"] != response {
@@ -2312,7 +2312,7 @@ func exerciseDCSSeatChangeWaitingInterruption(t *testing.T, probe bool) {
 		p.send(object{"type": "heartbeat"})
 		busyReplies := 0
 		for {
-			raw, err := readLine(p.r)
+			raw, err := p.readRaw()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2338,7 +2338,7 @@ func exerciseDCSSeatChangeWaitingInterruption(t *testing.T, probe bool) {
 	exactReplies := 0
 	receivedHeartbeat := false
 	for !receivedHeartbeat {
-		raw, err := readLine(p.r)
+		raw, err := p.readRaw()
 		if err != nil {
 			t.Fatalf("waiting interruption request had %d correlated replies: %v", exactReplies, err)
 		}
@@ -2491,7 +2491,7 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool, comp
 	}
 	f.provider(editACK(edit, "keep-heard-prefix"))
 	for {
-		raw, err := readLine(p.r)
+		raw, err := p.readRaw()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2625,7 +2625,7 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 				free()
 				originalEdit = assertEdit(f, "conversation.item.truncate", assistant, 1)
 			}
-			if err := p.c.(*net.TCPConn).CloseWrite(); err != nil {
+			if err := p.c.(*socketPeer).Conn.(*net.TCPConn).CloseWrite(); err != nil {
 				t.Fatal(err)
 			}
 			replacement := f.replacementPeer()

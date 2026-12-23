@@ -30,7 +30,7 @@ selecting a protected voice target. Quit any running Integration and launch its
 product executable with the saved pairing's numeric address and port.
 
 ```sh
-kiki-integration --protected-rio tls+v3://192.168.1.20:7202
+kiki-integration --protected-rio wss://192.168.1.20:7202/voice
 ```
 
 The flag selects the voice target for that launch. Pairing alone keeps the

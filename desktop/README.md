@@ -26,7 +26,7 @@ For Fallon Training on Apple Silicon, build and launch the
 [standalone Go Rio Training distribution](../kiki-rio/README.md#fallon-training)
 on the Rio host. It installs the native speech runtime with the foreground Rio
 executable. For a same-Mac listener on port 7202, enroll the Frontend in the
-protected profile and set **Rio Host** to `tls+v3://127.0.0.1:7202`. Select **Flight Training** from the protected General attachment before voice Start.
+protected profile and set **Rio Host** to `wss://127.0.0.1:7202/voice`. Select **Flight Training** from the protected General attachment before voice Start.
 
 ## Architecture Boundaries
 
@@ -105,8 +105,10 @@ The same React/Ionic client view and Rust worker run in the iOS 26+ Tauri app.
 The [mobile entry](../crates/kiki-desktop/src/lib.rs) creates client commands only,
 without a local runtime, tray, Rio process or provider credentials. Swift owns
 system microphone/output routes; endpoint entry uses explicit Connect/Recover.
-Launch, foreground return and restored permission remain idle until explicit
-recovery and Start. Only a valid numeric TCP destination is saved.
+For a protected host, choose **Pair with Rio**. After foreground return,
+choose **Connect / Recover**, inspect the current operation and select
+**Enable audio** before using voice. Use **Start** only for a new operation.
+Numeric `tcp://` destinations select the separate legacy v2 route.
 The collapsible Audio status panel updates passive native metadata automatically,
 including before Connect. It does not start audio; unknown/uninitialized values
 remain explicit. See [status caveats](../docs/ipc/remote-client.md#passive-audio-status).
@@ -141,7 +143,7 @@ bundled service for General conversation and verifies its connection. Select
 drops Frontend's attachment. **Recover General Rio** reconnects to the same
 running child after Disconnect or device recovery. **Stop General Rio** closes
 the attachment and stops the child started by this Frontend.
-See [supervised Frontend admission](../docs/ipc/rio-voice-v3.md#supervised-frontend-admission).
+See [supervised Frontend admission](../docs/ipc/rio-voice-v4.md#supervised-frontend-admission).
 
 ### Standalone and remote Rio
 
@@ -150,7 +152,7 @@ local Rio**, **Disconnect**, and **Stop local Rio**. Put the
 [Rio CLI](../kiki-rio/README.md) beside the Frontend executable or build it in
 the `kiki-rio/` directory of the same development checkout. The Start action
 uses the standalone deterministic configuration. Frontend verifies the local
-managed Rio instance before attaching over v3. Reopening Frontend attaches to
+managed Rio instance before attaching over v4. Reopening Frontend attaches to
 the running instance and waits for an explicit **Start** before starting a new
 conversation. **End** ends the conversation, **Disconnect** drops Frontend's
 attachment, and **Stop local Rio** stops the service. Remote connections offer
@@ -180,16 +182,15 @@ In Windows and macOS settings, **Local Rio Memory** calls
 from the same-account local service, even when the voice client uses a
 different host. A new request clears the previous snapshot.
 
-On macOS, the legacy local Rio socket and a configured numeric `tcp://`
-endpoint select v2. A Frontend with no readable preferences using the legacy
-socket waits for **Connect / Recover** before preparing native conversation
-media. For a separately configured standalone listener, set
-**Rio Host** to an [explicit v3 loopback endpoint](../docs/ipc/remote-client.md#run-v3-on-one-mac)
-such as `tcp+v3://127.0.0.1:7202` to attach to standalone Go Rio.
+On macOS, the default local target and a saved default socket path select
+managed Voice v4. A numeric `tcp://` endpoint selects legacy v2.
+For a separately configured standalone listener, set
+**Rio Host** to an [explicit v4 loopback endpoint](../docs/ipc/remote-client.md#run-v4-on-one-mac)
+such as `ws://127.0.0.1:7202/voice` to attach to standalone Go Rio.
 Connect / Recover reapplies the saved device choices that are still available.
 
 The client displays the conversation mode reported by Rio over the selected
-[v2](../docs/ipc/native-client.md) or [v3](../docs/ipc/rio-voice-v3.md) connection.
+[v2](../docs/ipc/native-client.md) or [v4](../docs/ipc/rio-voice-v4.md) connection.
 General and Training display Core
 actions as not applicable and hides DCS observed-action feedback; DCS retains
 its independent Core-action readiness. Unknown or inconsistent mode reports
@@ -240,7 +241,7 @@ Done closes Settings; recovery information remains visible in its footer.
 In the Windows or macOS Frontend, open **Settings** → **Conversation prompts**
 to edit [General settings on the connected Rio](../docs/getting-started.md#edit-general-settings).
 Use **Save DCS prompts** for the local copy used at
-[voice Start](../docs/ipc/rio-voice-v3.md#provider-and-client-migration-requirements).
+[voice Start](../docs/ipc/rio-voice-v4.md#provider-and-client-migration-requirements).
 Session controls stay on the conversation screen. Device labels use system-provided
 names while selections retain stable IDs; unavailable names fall back to IDs.
 Device selection is
@@ -296,9 +297,9 @@ credentials/authentication problems, and local microphone/playback readiness.
 Start Rio separately when unavailable; check provider configuration, credentials
 and connectivity in Rio for provider failures. For media loss, check microphone
 permission and selected devices. Use End and device selection or restart Kiki
-when cleanup requires it. A v2 reconnect opens an idle attachment. A v3
+when cleanup requires it. A v2 reconnect opens an idle attachment. A v4
 reconnect reads Rio's current operation and follows the
-[v3 lifecycle](../docs/ipc/rio-voice-v3.md#provider-and-client-migration-requirements).
+[v4 lifecycle](../docs/ipc/rio-voice-v4.md#provider-and-client-migration-requirements).
 Select Start when the attachment is idle. Retired input and output stay retired.
 Service startup remains with the host, and General and Training never ask the
 user to start Core.

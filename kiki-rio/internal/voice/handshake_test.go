@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -87,8 +86,8 @@ func TestHelloClearsReadDeadline(t *testing.T) {
 		server, client := net.Pipe()
 		defer client.Close()
 		defer startPipe(t, server)()
-		p := peer{t, client, bufio.NewReaderSize(client, maxLine)}
-		p.send(object{"type": "hello", "request_id": 1, "version": 3})
+		p := upgradePeer(t, client)
+		p.send(object{"type": "hello", "request_id": 1, "version": 4})
 		p.read("hello_reply")
 		p.status(nil, false, false)
 		time.Sleep(helloTimeout + time.Second)
@@ -115,8 +114,8 @@ func TestVoiceAttachmentCannotStopRio(t *testing.T) {
 			t.Cleanup(func() { client.Close() })
 			client.SetDeadline(time.Now().Add(helloTimeout))
 			listener.conn <- server
-			p := peer{t, client, bufio.NewReaderSize(client, maxLine)}
-			p.send(object{"type": "hello", "request_id": 1, "version": 3})
+			p := upgradePeer(t, client)
+			p.send(object{"type": "hello", "request_id": 1, "version": 4})
 			p.read("hello_reply")
 			return p
 		}
@@ -134,7 +133,7 @@ func TestVoiceAttachmentCannotStopRio(t *testing.T) {
 		p.status(operationID, false, false)
 
 		p.send(object{"type": "stop", "request_id": 4})
-		if _, err := p.r.ReadByte(); !errors.Is(err, io.EOF) {
+		if _, err := p.readRaw(); !errors.Is(err, io.EOF) {
 			t.Fatalf("voice Stop did not cause attachment rejection: %v", err)
 		}
 		synctest.Wait()
@@ -172,14 +171,14 @@ func TestManagedHelloRegistersOnlyAdmittedWriter(t *testing.T) {
 			server, client := net.Pipe()
 			t.Cleanup(func() { client.Close() })
 			listener.conn <- server
-			return peer{t, client, bufio.NewReaderSize(client, maxLine)}
+			return upgradePeer(t, client)
 		}
 		first := attach()
 		synctest.Wait()
 		if admissions.Load() != 0 {
 			t.Fatal("pending hello was admitted")
 		}
-		first.send(object{"type": "hello", "request_id": 1, "version": 3})
+		first.send(object{"type": "hello", "request_id": 1, "version": 4})
 		first.read("hello_reply")
 		first.status(nil, false, false)
 		first.c.Close()
@@ -189,8 +188,8 @@ func TestManagedHelloRegistersOnlyAdmittedWriter(t *testing.T) {
 		}
 
 		second := attach()
-		second.send(object{"type": "hello", "request_id": 1, "version": 3})
-		if _, err := second.r.ReadByte(); !errors.Is(err, io.EOF) {
+		second.send(object{"type": "hello", "request_id": 1, "version": 4})
+		if _, err := second.readRaw(); !errors.Is(err, io.EOF) {
 			t.Fatalf("fenced writer produced a reply: %v", err)
 		}
 		synctest.Wait()
@@ -233,13 +232,14 @@ func TestFailedManagedHelloDiscardsPipelinedCommands(t *testing.T) {
 		server, client := net.Pipe()
 		defer client.Close()
 		listener.conn <- server
-		// One write makes the entire sequence available while hello is pending.
-		pipeline := `{"type":"hello","request_id":1,"version":3}` + "\n" +
-			`{"type":"media_ready","request_id":2,"ready":true}` + "\n" +
-			`{"type":"start","request_id":3}` + "\n"
-		if _, err := io.WriteString(client, pipeline); err != nil {
-			t.Fatal(err)
-		}
+		pipelined := upgradePeer(t, client)
+		pipelined.send(object{"type": "hello", "request_id": 1, "version": 4})
+		go func() {
+			socket := pipelined.c.(*socketPeer)
+			if socket.control(object{"type": "media_ready", "request_id": 2, "ready": true}) == nil {
+				_ = socket.control(object{"type": "start", "request_id": 3})
+			}
+		}()
 		<-admitting
 		synctest.Wait()
 		close(reject)
@@ -251,8 +251,8 @@ func TestFailedManagedHelloDiscardsPipelinedCommands(t *testing.T) {
 		server, reopened := net.Pipe()
 		defer reopened.Close()
 		listener.conn <- server
-		p := peer{t, reopened, bufio.NewReaderSize(reopened, maxLine)}
-		p.send(object{"type": "hello", "request_id": 1, "version": 3})
+		p := upgradePeer(t, reopened)
+		p.send(object{"type": "hello", "request_id": 1, "version": 4})
 		p.read("hello_reply")
 		p.status(nil, false, false)
 	})

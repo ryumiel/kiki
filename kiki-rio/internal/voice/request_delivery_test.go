@@ -687,14 +687,15 @@ func TestRequestRefreshAtWriter(t *testing.T) {
 	defer a.Close()
 	defer b.Close()
 	p.conn = a
+	client := deliveryPeer(t, p, b)
 	done := make(chan error, 1)
 	go func() { done <- s.writeDelivery(p); a.Close() }()
-	decoder := json.NewDecoder(b)
+	raw, err := client.readRaw()
 	var got object
-	if err := decoder.Decode(&got); err != nil || got["request_id"] != float64(s.refresh.id) {
+	if err != nil || json.Unmarshal(raw, &got) != nil || got["request_id"] != float64(s.refresh.id) {
 		t.Fatal("wrong refresh", got, err)
 	}
-	if err := decoder.Decode(&got); err != io.EOF {
+	if _, err := client.readRaw(); err != io.EOF {
 		t.Fatal("extra refresh", got, err)
 	}
 	if err := <-done; err != nil {

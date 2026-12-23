@@ -8,7 +8,7 @@ import (
 )
 
 func TestSharedWireProfile(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "rio-voice-v3.json"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "rio-voice-v4.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +19,7 @@ func TestSharedWireProfile(t *testing.T) {
 			MaxFrame int `json:"max_frame_samples"`
 		}
 		Limits struct {
-			MaxLine      int `json:"max_line_bytes"`
+			MaxLine      int `json:"max_text_bytes"`
 			MaxUtterance int `json:"max_utterance_samples"`
 			MaxPrompt    int `json:"max_prompt_field_bytes"`
 		}
@@ -36,7 +36,7 @@ func TestSharedWireProfile(t *testing.T) {
 	}{
 		{"version", wireVersion, profile.Version},
 		{"max_frame_samples", maxFrame, profile.Audio.MaxFrame},
-		{"max_line_bytes", maxLine, profile.Limits.MaxLine},
+		{"max_text_bytes", maxLine, profile.Limits.MaxLine},
 		{"max_utterance_samples", maxUtterance, profile.Limits.MaxUtterance},
 		{"max_prompt_field_bytes", maxPromptBytes, profile.Limits.MaxPrompt},
 	} {

@@ -12,7 +12,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
-func (r *sharedRecovery) write(conn net.Conn) error {
+func (r *sharedRecovery) write(conn deliveryWriter) error {
 	seq := strconv.FormatUint(r.seq, 10)
 	if err := writeMessage(conn, object{
 		"type": "conversation_snapshot", "conversation_id": r.id, "seq": seq, "state": r.state.wire(),

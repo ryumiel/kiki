@@ -1,8 +1,6 @@
 package voice
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,7 +49,7 @@ func joinShared(t *testing.T, ln net.Listener, hello object) (peer, object) {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p := upgradePeer(t, conn)
 	p.send(hello)
 	h := p.read("hello_reply")
 	if _, advertised := h["optional_features"]; advertised {
@@ -89,7 +87,7 @@ func TestSharedConversationRecoveryAndRestart(t *testing.T) {
 		return &sharedFixtureListener{Listener: ln}
 	}, nil, func(*serviceConfig) {})
 
-	primary, initial := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	primary, initial := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 4})
 	expectSharedFrame(primary, "conversation_ready", initial, "0")
 	primary.send(object{"type": "media_ready", "request_id": 2, "ready": true})
 	primary.reply(2)
@@ -101,7 +99,7 @@ func TestSharedConversationRecoveryAndRestart(t *testing.T) {
 	f.watch(f.peers)
 
 	observer, joined := joinShared(t, f.ln, object{
-		"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{},
+		"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{},
 	})
 	expectSharedEvent(observer, "conversation_history", initial, "1", "state")
 	expectSharedFrame(observer, "conversation_ready", joined, "1")
@@ -131,7 +129,7 @@ func TestSharedConversationRecoveryAndRestart(t *testing.T) {
 	}
 
 	rejoined, snapshot := joinShared(t, f.ln, object{
-		"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{"future-feature/7"},
+		"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{"future-feature/7"},
 	})
 	if snapshot["seq"] != "2" || snapshot["state"].(object)["operation_id"] != op {
 		t.Fatal(snapshot)
@@ -170,7 +168,7 @@ func TestSharedConversationRecoveryAndRestart(t *testing.T) {
 	heartbeat(primary)
 	heartbeat(rejoined)
 
-	after, fresh := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	after, fresh := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 4})
 	if fresh["conversation_id"] != next["conversation_id"] || fresh["seq"] != "4" || fresh["state"].(object)["operation_id"] != nil {
 		t.Fatal(fresh)
 	}
@@ -268,8 +266,8 @@ func TestSharedRecoveryQueueCrossesRestartBeforeLateOutcomes(t *testing.T) {
 	// Start the writer only after a restart and another result have crossed
 	// the recovery cutoff. The captured history must stay intact and isolated.
 	done := make(chan error, 1)
+	p := deliveryPeer(t, observer, client)
 	go func() { done <- s.writeDelivery(observer) }()
-	p := peer{t, client, bufio.NewReaderSize(client, maxLine)}
 	oldRef := object{"conversation_id": old}
 	newRef := object{"conversation_id": s.shared.ID()}
 	expectSharedFrame(p, "conversation_snapshot", oldRef, "1")
@@ -389,7 +387,7 @@ func TestSharedJoinAndRestartDuringLegacyProviderSetup(t *testing.T) {
 	media.send(object{"type": "start", "request_id": 3})
 	waitSignal(t, f.ctx, entered)
 
-	observer, original := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	observer, original := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 4})
 	if state := original["state"].(object); original["seq"] != "0" || state["operation_id"] != nil {
 		t.Fatalf("unexpected recovery during setup: %v", original)
 	}
@@ -500,8 +498,10 @@ func TestSharedHistoryRecordBoundaryFreezesQueuedRecovery(t *testing.T) {
 	}
 	recovery := (<-observer.out).recovery
 	done := make(chan error, 1)
-	go func() { done <- recovery.write(server) }()
-	p := peer{t, client, bufio.NewReaderSize(client, maxLine)}
+	observer.conn = server
+	observer.attachment = &attachment{hello: true}
+	p := deliveryPeer(t, observer, client)
+	go func() { done <- recovery.write(observer.socket) }()
 	cutoff := strconv.Itoa(maxSharedHistoryRecords)
 	if snap := expectSharedFrame(p, "conversation_snapshot", ref, cutoff); snap["history_truncated"] != false {
 		t.Fatalf("history truncated before the count limit was exceeded: %v", snap)
@@ -527,12 +527,12 @@ func TestSharedHistoryRecordBoundaryFreezesQueuedRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	go func() { done <- next.write(server) }()
+	go func() { done <- next.write(observer.socket) }()
 	nextCutoff := strconv.FormatUint(next.seq, 10)
 	if snap := expectSharedFrame(p, "conversation_snapshot", ref, nextCutoff); snap["history_truncated"] != true {
 		t.Fatalf("snapshot after eviction omitted the truncation: %v", snap)
 	}
-	observer.attachment = &attachment{send: func(m object) error {
+	observer.attachment = &attachment{hello: true, send: func(m object) error {
 		return observer.enqueue(deliveryItem{message: m})
 	}}
 	s.peers[observer] = struct{}{}
@@ -556,7 +556,7 @@ func TestSharedHistoryRecordBoundaryFreezesQueuedRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	go func() { done <- fresh.write(server) }()
+	go func() { done <- fresh.write(observer.socket) }()
 	freshCutoff := strconv.FormatUint(fresh.seq, 10)
 	freshRef := object{"conversation_id": fresh.id}
 	if snap := expectSharedFrame(p, "conversation_snapshot", freshRef, freshCutoff); snap["history_truncated"] != false {
@@ -596,12 +596,12 @@ func TestSharedHistoryEncodedByteBoundary(t *testing.T) {
 		var originalBytes int
 		for originalBytes <= maxSharedHistoryWireBytes {
 			frame := sharedEvent{id: history.ID(), seq: history.Sequence() + 1, payload: payload}
-			var wire bytes.Buffer
-			if err := encode(&wire, frame.wire("conversation_history")); err != nil {
+			wire, err := json.Marshal(frame.wire("conversation_history"))
+			if err != nil {
 				t.Fatal(err)
 			}
-			originalSizes = append(originalSizes, wire.Len())
-			originalBytes += wire.Len()
+			originalSizes = append(originalSizes, len(wire))
+			originalBytes += len(wire)
 			if _, ok := history.append(payload, nil, 0); !ok {
 				t.Fatal("valid history frame was rejected")
 			}
@@ -639,7 +639,7 @@ func TestLateMediaSurvivesSuccessiveSharedRestarts(t *testing.T) {
 	startAnswer(f, media, originalOp)
 	output := sendAnswer(f, media, originalOp, 32, false)
 
-	observer, original := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	observer, original := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 4})
 	expectSharedEvent(observer, "conversation_history", original, "1", "state")
 	expectSharedFrame(observer, "conversation_ready", original, "1")
 	observer.send(restartRequest(2, original))
@@ -670,7 +670,7 @@ func TestLateMediaSurvivesSuccessiveSharedRestarts(t *testing.T) {
 	media.send(object{"type": "playback", "operation_id": originalOp, "output_id": output, "played_samples": 32, "state": "complete"})
 	heartbeat(media)
 	media.send(object{"type": "playback", "operation_id": currentOp, "output_id": output, "played_samples": 32, "state": "complete"})
-	if _, err := readLine(media.r); err == nil {
+	if _, err := media.readRaw(); err == nil {
 		t.Fatal("a malformed report for the current operation bypassed validation")
 	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 		t.Fatal("current-operation media validation did not close the connection")

@@ -129,7 +129,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if managed {
 		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile}
 		return standalone(ctx, config, command, func(addr string) {
-			fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", addr)
+			fmt.Fprintf(stdout, "Kiki Rio v4 listening on %s\n", addr)
 		})
 	}
 	var credential string
@@ -156,7 +156,7 @@ func serveIsolated(ctx context.Context, address string, output io.Writer) error 
 		return fmt.Errorf("bind isolated Rio: %w", err)
 	}
 	defer listener.Close()
-	if _, err := fmt.Fprintf(output, "Kiki Rio v3 listening on %s\n", listener.Addr()); err != nil {
+	if _, err := fmt.Fprintf(output, "Kiki Rio v4 listening on %s\n", listener.Addr()); err != nil {
 		return fmt.Errorf("announce isolated Rio: %w", err)
 	}
 	return rioapp.Serve(ctx, listener, voice.DeterministicReply)

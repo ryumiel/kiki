@@ -51,7 +51,7 @@
 - Where is the contracts surface operational guide (codegen pipelines, identifier governance)? → [docs/arch/contracts.md](docs/arch/contracts.md)
 - Where are the authoritative schemas? → [contracts/](contracts/)
 - Which artifact is authoritative for each contract (tier registry)? → [contracts/README.md](contracts/README.md)
-- Where is the candidate WebSocket and PCM exchange for Rio? → [Voice v4](docs/ipc/rio-voice-v4.md)
+- Where is the WebSocket and PCM exchange for Rio? → [Voice v4](docs/ipc/rio-voice-v4.md)
 - Where are intent definitions and grammar data? → [contracts/intents/](contracts/intents/)
 - Where are per-aircraft data files? → [contracts/aircraft/](contracts/aircraft/)
 - Where is the F-14 aircraft definition? → [contracts/aircraft/f-14/definition.json](contracts/aircraft/f-14/definition.json)
@@ -74,7 +74,7 @@
 - Where are UI event schemas? → [contracts/ui-event-voice-session.schema.json](contracts/ui-event-voice-session.schema.json), [contracts/ui-event-action-outcome.schema.json](contracts/ui-event-action-outcome.schema.json), [contracts/ui-event-ux.schema.json](contracts/ui-event-ux.schema.json)
 - Where are capability stream envelope schemas? → [contracts/capability-snapshot.schema.json](contracts/capability-snapshot.schema.json), [contracts/capability-delta.schema.json](contracts/capability-delta.schema.json), [contracts/capability-request.schema.json](contracts/capability-request.schema.json)
 - Where are the Core integration policies implemented? → [Rio architecture](docs/arch/rio-boundary.md), the [verified Integration module](crates/kiki-runtime/src/application/integration/verified_core_relay.rs).
-- How do I publish a new tool to Rio? → [Device tool publication](docs/ipc/rio-voice-v3.md#device-capabilities), [DCS Core publication](docs/ipc/rio-voice-v3.md#dcs-core-relay), and the [shared conversation wire schema](contracts/rio-shared-conversation-v1.schema.json)
+- How do I publish a new tool to Rio? → [Device tool publication](docs/ipc/rio-voice-v4.md#device-capabilities), [DCS Core publication](docs/ipc/rio-voice-v4.md#dcs-core-relay), and the [shared conversation wire schema](contracts/rio-shared-conversation-v1.schema.json)
 - Where is the callability entry sub-schema? → [contracts/schemas/callability-entry.schema.json](contracts/schemas/callability-entry.schema.json)
 - Where is the telemetry payload sub-schema? → [contracts/schemas/telemetry-payload.schema.json](contracts/schemas/telemetry-payload.schema.json)
 - Where is the state comms payload sub-schema? → [contracts/schemas/state-comms-payload.schema.json](contracts/schemas/state-comms-payload.schema.json)

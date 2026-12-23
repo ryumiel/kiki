@@ -169,13 +169,11 @@ func TestMemoryPreparationEnd(t *testing.T) {
 		defer conn.Close()
 		defer client.Close()
 		s := &voiceService{ctx: ctx, memoryConfigured: true, memory: &memory.Registry{}, events: make(chan any, 12)}
-		go s.readAttachment(&voiceAttachment{conn: conn}, false)
+		go s.readAttachment(&voiceAttachment{conn: conn, socket: &voiceSocket{Conn: conn}}, false)
+		p := upgradePeer(t, client)
 		id := newConversationID()
-		if _, err := fmt.Fprintf(client, `{"type":"hello","request_id":1,"version":3}
-{"type":"utterance_start","request_id":2,"operation_id":"%s","utterance_id":1,"interruption":{"kind":"none"}}
-`, id); err != nil {
-			t.Fatal(err)
-		}
+		p.send(object{"type": "hello", "request_id": 1, "version": 4})
+		p.send(object{"type": "utterance_start", "request_id": 2, "operation_id": id, "utterance_id": 1, "interruption": object{"kind": "none"}})
 		expect := func(kind string) command {
 			t.Helper()
 			event := <-s.events
@@ -191,9 +189,10 @@ func TestMemoryPreparationEnd(t *testing.T) {
 		defer stop()
 		sent := make(chan error, 1)
 		go func() {
-			_, err := fmt.Fprintf(client, `{"type":"end","request_id":3,"operation_id":"%s"}
-{"type":"start","request_id":4}
-`, id)
+			err := p.c.(*socketPeer).control(object{"type": "end", "request_id": 3, "operation_id": id})
+			if err == nil {
+				err = p.c.(*socketPeer).control(object{"type": "start", "request_id": 4})
+			}
 			sent <- err
 		}()
 		// Queue End while preparation is held. Only the virtual clock can
@@ -322,7 +321,7 @@ func TestMemoryLinkedDelivery(t *testing.T) {
 	conn, peer := net.Pipe()
 	conn.Close()
 	peer.Close()
-	if err := writeAudio(conn, epoch, audio); err != nil {
+	if err := writeAudio(&voiceSocket{Conn: conn}, epoch, audio); err != nil {
 		t.Error("attempted stale audio", err)
 	}
 	if err := (&voiceService{}).writeDelivery(&voiceAttachment{conn: conn, out: queue}); err != nil {

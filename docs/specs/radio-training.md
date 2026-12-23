@@ -495,7 +495,7 @@ separate. Compare only matching inputs, conditions and measurement endpoints.
 
 ### Route timing evidence
 
-For standalone Rio v3 qualification, use the protected profile and a native
+For standalone Rio v4 qualification, use the protected profile and a native
 Frontend connected to Rio. Drive representative exchanges with prepared PCM over the real
 CLI listener. On the client clock, measure from sending
 `utterance_end` to receiving the first reply `output_audio` PCM. Report first PCM
@@ -504,7 +504,7 @@ completes the first accepted audio frame. Record decoding and playback
 admission completion separately. Compare earlier admission measurements
 only with the same endpoint.
 
-For the Frontend v3 cutover, exercise representative exchanges through the
+For the Frontend v4 cutover, exercise representative exchanges through the
 desktop release handler and the actual output path. A test input may trigger
 release. Measure until the output callback first hands non-silent samples from
 that reply to the device. Record the measurements and investigate slow responses.

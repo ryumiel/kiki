@@ -5,9 +5,9 @@ package lifecycle
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"net"
 	"os"
@@ -165,10 +165,12 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 			return false, err
 		}
 		voice.SetDeadline(controlDeadline(ctx, messageTimeout))
-		if err := json.NewEncoder(voice).Encode(map[string]any{"type": "hello", "request_id": 1, "version": 3}); err != nil {
+		peer := voicetest.Upgrade(t, voice)
+		if err := peer.Encode(map[string]any{"type": "hello", "request_id": 1, "version": 4}); err != nil {
 			return false, err
 		}
-		reply, err := bufio.NewReader(voice).ReadString('\n')
+		raw, err := peer.Message()
+		reply := string(raw)
 		if err != nil || !strings.Contains(reply, "hello_reply") {
 			return false, fmt.Errorf("voice hello was not admitted: %q %v", reply, err)
 		}
@@ -419,11 +421,12 @@ func TestNativeStopReceiptWaitsForActiveVoiceRetirement(t *testing.T) {
 	if err := voice.SetDeadline(controlDeadline(ctx, messageTimeout)); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.NewEncoder(voice).Encode(map[string]any{"type": "hello", "request_id": 1, "version": 3}); err != nil {
+	peer := voicetest.Upgrade(t, voice)
+	if err := peer.Encode(map[string]any{"type": "hello", "request_id": 1, "version": 4}); err != nil {
 		t.Fatal(err)
 	}
-	voiceReader := bufio.NewReader(voice)
-	if reply, err := voiceReader.ReadString('\n'); err != nil || !strings.Contains(reply, "hello_reply") {
+	reply, err := peer.Message()
+	if err != nil || !strings.Contains(string(reply), "hello_reply") {
 		t.Fatalf("voice was not admitted: %q, %v", reply, err)
 	}
 	control, _, err := n.dial(ctx, false)
@@ -457,7 +460,7 @@ func TestNativeStopReceiptWaitsForActiveVoiceRetirement(t *testing.T) {
 	if _, err := readFrame(reader, &retired); err != nil || retired != (receipt{Type: "retired", Version: wireVersion, Instance: preview.Instance}) {
 		t.Fatalf("unexpected retirement receipt: %#v, %v", retired, err)
 	}
-	if _, err := io.Copy(io.Discard, voiceReader); err != nil {
+	if _, err := io.Copy(io.Discard, voice); err != nil {
 		t.Fatalf("voice stream did not retire cleanly: %v", err)
 	}
 }

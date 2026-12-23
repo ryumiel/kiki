@@ -55,7 +55,7 @@ child.stdout.setEncoding("utf8");
 child.stdout.on("data", (chunk) => {
   if (address) return;
   output += chunk;
-  address = /^Kiki Rio v3 listening on (127\.0\.0\.1:[1-9]\d{0,4})\n/m.exec(
+  address = /^Kiki Rio v4 listening on (127\.0\.0\.1:[1-9]\d{0,4})\n/m.exec(
     output,
   )?.[1];
   if (address) child.kill("SIGTERM");

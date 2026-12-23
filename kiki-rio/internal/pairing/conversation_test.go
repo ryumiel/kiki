@@ -1,11 +1,11 @@
 package pairing
 
 import (
-	"bufio"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"net"
 	"testing"
 	"time"
@@ -114,7 +114,7 @@ func serveObservedConversation(t *testing.T, ctx context.Context, host *Host, li
 type protectedConversationPeer struct {
 	t      *testing.T
 	conn   net.Conn
-	reader *bufio.Reader
+	reader *voicetest.Peer
 }
 
 func connectConversationFixture(t *testing.T, ctx context.Context, ingress *protectedListener, pin [32]byte, req request, protocols ...string) (protectedConversationPeer, string, error) {
@@ -132,19 +132,22 @@ func connectConversationFixture(t *testing.T, ctx context.Context, ingress *prot
 		return protectedConversationPeer{}, "", err
 	}
 	t.Cleanup(func() { conn.Close() })
-	return protectedConversationPeer{t, conn, reader}, conn.ConnectionState().NegotiatedProtocol, nil
+	if reader.Buffered() != 0 {
+		t.Fatal("unexpected bytes before upgrade")
+	}
+	return protectedConversationPeer{t, conn, voicetest.Upgrade(t, conn)}, conn.ConnectionState().NegotiatedProtocol, nil
 }
 
 func (p protectedConversationPeer) send(message map[string]any) {
 	p.t.Helper()
-	if err := json.NewEncoder(p.conn).Encode(message); err != nil {
+	if err := p.reader.Encode(message); err != nil {
 		p.t.Fatal(err)
 	}
 }
 
 func (p protectedConversationPeer) read(kind string) map[string]any {
 	p.t.Helper()
-	line, err := p.reader.ReadBytes('\n')
+	line, err := p.reader.Message()
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -157,7 +160,7 @@ func (p protectedConversationPeer) read(kind string) map[string]any {
 
 func (p protectedConversationPeer) hello() {
 	p.t.Helper()
-	p.send(map[string]any{"type": "hello", "request_id": 1, "version": 3})
+	p.send(map[string]any{"type": "hello", "request_id": 1, "version": 4})
 	p.read("hello_reply")
 	p.read("status")
 }
@@ -181,7 +184,7 @@ func expectRetiredConversationPeer(t *testing.T, peer protectedConversationPeer,
 	if err := peer.conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if line, err := peer.reader.ReadBytes('\n'); err == nil {
+	if line, err := peer.reader.Message(); err == nil {
 		t.Fatalf("retired connection received %s", line)
 	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 		t.Fatal("retired connection remained open")

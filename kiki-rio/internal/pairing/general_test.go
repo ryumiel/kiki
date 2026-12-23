@@ -115,7 +115,7 @@ func TestProtectedGeneralEditors(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.conn.SetDeadline(time.Now().Add(4 * time.Second))
-		p.send(map[string]any{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{"general-settings/1"}})
+		p.send(map[string]any{"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{"general-settings/1"}})
 		hello := p.read("hello_reply")
 		if !slices.Contains(hello["optional_features"].([]any), any("general-settings/1")) {
 			t.Fatal(hello)
@@ -153,7 +153,7 @@ func TestProtectedGeneralEditors(t *testing.T) {
 	right.send(put)
 	// A heartbeat follows the update on the same stream. Discard its predecessor.
 	right.send(map[string]any{"type": "heartbeat"})
-	if _, err := right.reader.ReadBytes('\n'); err != nil {
+	if _, err := right.reader.Message(); err != nil {
 		t.Fatal(err)
 	}
 	right.read("heartbeat")

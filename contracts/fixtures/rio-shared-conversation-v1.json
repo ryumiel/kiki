@@ -3673,7 +3673,7 @@
       "message": {
         "type": "hello_reply",
         "request_id": 1,
-        "version": 3,
+        "version": 4,
         "result": "invalid",
         "reason": "unsupported_version"
       }
@@ -3685,7 +3685,7 @@
       "message": {
         "type": "hello_reply",
         "request_id": 1,
-        "version": 3,
+        "version": 4,
         "result": "invalid",
         "mode": "general",
         "reason": "upgrade_required"
@@ -3698,7 +3698,7 @@
       "message": {
         "type": "hello",
         "request_id": 1,
-        "version": 3
+        "version": 4
       }
     },
     {
@@ -3708,7 +3708,7 @@
       "message": {
         "type": "hello",
         "request_id": 1,
-        "version": 3,
+        "version": 4,
         "optional_features": []
       }
     },
@@ -3719,7 +3719,7 @@
       "message": {
         "type": "hello",
         "request_id": 1,
-        "version": 3,
+        "version": 4,
         "optional_features": [
           "rio-mission-timers/1",
           "future-feature/7",
@@ -3734,7 +3734,7 @@
       "message": {
         "type": "hello",
         "request_id": 1,
-        "version": 3,
+        "version": 4,
         "optional_features": null
       }
     },
@@ -3745,7 +3745,7 @@
       "message": {
         "type": "hello",
         "request_id": 1,
-        "version": 3,
+        "version": 4,
         "optional_features": [
           "same",
           "same"
@@ -3759,7 +3759,7 @@
       "message": {
         "type": "hello",
         "request_id": 1,
-        "version": 3,
+        "version": 4,
         "optional_features": [
           "Invalid Identifier"
         ]
@@ -3772,7 +3772,7 @@
       "message": {
         "type": "hello_reply",
         "request_id": 1,
-        "version": 3,
+        "version": 4,
         "result": "ok",
         "mode": "general",
         "reason": "version_accepted"
@@ -3785,7 +3785,7 @@
       "message": {
         "type": "hello_reply",
         "request_id": 1,
-        "version": 3,
+        "version": 4,
         "result": "ok",
         "mode": "general",
         "reason": "version_accepted",
@@ -3799,7 +3799,7 @@
       "message": {
         "type": "hello_reply",
         "request_id": 1,
-        "version": 3,
+        "version": 4,
         "result": "ok",
         "mode": "general",
         "reason": "version_accepted",

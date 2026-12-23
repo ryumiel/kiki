@@ -17,8 +17,6 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/voicepcm"
 )
 
-const socketVersion = 4
-
 // The reader upgrades the already admitted socket. Publishing hello through
 // the service loop makes the upgraded writer available before any delivery.
 type voiceSocket struct {
@@ -110,7 +108,7 @@ func (s *voiceSocket) readCommands(d relayPayloadPolicy, shared, requireShared b
 			if !uniqueCapabilityFields(raw) || !realtimeTranscript(raw).hasPairedSurrogates() {
 				return s.reject(websocket.StatusProtocolError)
 			}
-			c, err = d.decodeControl(raw, shared, socketVersion)
+			c, err = d.decodeShared(raw, shared)
 			if err == nil && !exactVoiceNumbers(c.kind, raw) {
 				return s.reject(websocket.StatusProtocolError)
 			}
@@ -185,9 +183,9 @@ func exactVoiceNumbers(kind string, raw []byte) bool {
 
 func (s *voiceSocket) admitHello(c command, shared, requireShared bool) error {
 	offered, _ := c.data["optional_features"].([]any)
-	reply := object{"type": "hello_reply", "request_id": c.data["request_id"], "version": socketVersion, "result": "invalid"}
+	reply := object{"type": "hello_reply", "request_id": c.data["request_id"], "version": wireVersion, "result": "invalid"}
 	switch {
-	case c.num("version") != socketVersion:
+	case c.num("version") != wireVersion:
 		if shared {
 			reply["reason"] = "unsupported_version"
 			if err := s.writeText(reply, voiceWriteTimeout); err != nil {

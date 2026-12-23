@@ -7,7 +7,7 @@ use crate::ptt::event_loop::{
     LocalCancelTestControls,
 };
 use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
-use crate::runtime::rio_v3_attachment::{decode_pcm, encode_pcm, Framed};
+use crate::runtime::rio_v3_attachment::{decode_pcm, VoicePeer};
 use crate::runtime::{
     AudioAbortReason, AudioPlaybackSink, AudioRoute, AudioTerminal, AudioTerminalSnapshot,
 };
@@ -21,7 +21,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-mod managed_voice_acceptance;
+pub(crate) mod managed_voice_acceptance;
 
 const A: &str = "0123456789abcdef0123456789abcdef";
 const B: &str = "abcdef0123456789abcdef0123456789";
@@ -331,34 +331,34 @@ impl Fixture {
         }
     }
 
-    async fn connect(&mut self, operation: Option<&str>, cursor: u32, mark: &str) -> Framed {
+    async fn connect(&mut self, operation: Option<&str>, cursor: u32, mark: &str) -> VoicePeer {
         let mut peer = self.connect_with_handshake_statuses(&[]).await;
         self.status(&mut peer, operation, cursor, mark).await;
         peer
     }
 
-    async fn connect_with_handshake_statuses(&mut self, operations: &[Option<&str>]) -> Framed {
+    async fn connect_with_handshake_statuses(&mut self, operations: &[Option<&str>]) -> VoicePeer {
         let (mut peer, request_id) = self.read_media_ready().await;
         self.ack_media_ready(&mut peer, request_id, operations)
             .await;
         peer
     }
 
-    async fn read_media_ready(&self) -> (Framed, Value) {
+    async fn read_media_ready(&self) -> (VoicePeer, Value) {
         self.read_media_ready_for_mode("general").await
     }
 
-    async fn read_media_ready_for_mode(&self, mode: &str) -> (Framed, Value) {
+    async fn read_media_ready_for_mode(&self, mode: &str) -> (VoicePeer, Value) {
         let (socket, _) = timeout(WAIT, self.listener.accept())
             .await
             .unwrap()
             .unwrap();
-        let mut peer = Framed::from_stream(socket);
+        let mut peer = VoicePeer::accept(socket).await.unwrap();
         let hello = next(&mut peer).await;
         send(
             &mut peer,
             json!({"type":"hello_reply","request_id":hello["request_id"],
-            "version":3,"result":"ok","mode":mode,"reason":"version_accepted"}),
+            "version":4,"result":"ok","mode":mode,"reason":"version_accepted"}),
         )
         .await;
         let ready = next(&mut peer).await;
@@ -368,7 +368,7 @@ impl Fixture {
 
     async fn ack_media_ready(
         &mut self,
-        peer: &mut Framed,
+        peer: &mut VoicePeer,
         request_id: Value,
         operations: &[Option<&str>],
     ) {
@@ -387,7 +387,7 @@ impl Fixture {
 
     async fn status(
         &mut self,
-        peer: &mut Framed,
+        peer: &mut VoicePeer,
         operation: Option<&str>,
         cursor: u32,
         mark: &str,
@@ -548,7 +548,7 @@ async fn managed_cockpit_streams_live_after_grant_and_fences_end_on_replacement(
     assert_eq!(committed["utterance_id"], id);
     assert_eq!(committed["final_samples"], 1440);
 
-    // Exercise existing v3 End recovery with a fixture command. Spoken End
+    // Exercise existing v4 End recovery with a fixture command. Spoken End
     // is a Rio provider outcome, outside this transport test.
     fixture.commands.send(DirectTestCommand::End).await.unwrap();
     let end = next(&mut peer).await;
@@ -562,15 +562,12 @@ async fn managed_cockpit_streams_live_after_grant_and_fences_end_on_replacement(
     fixture.finish().await;
 }
 
-async fn assert_cockpit_pcm(peer: &mut Framed, id: &Value, offset: u32, sample: i16) {
+async fn assert_cockpit_pcm(peer: &mut VoicePeer, id: &Value, offset: u32, sample: i16) {
     let media = next(peer).await;
     assert_eq!(media["type"], "input_audio");
     assert_eq!(&media["utterance_id"], id);
     assert_eq!(media["start_sample"], offset);
-    assert_eq!(
-        decode_pcm(media["pcm_base64"].as_str().unwrap()).unwrap(),
-        [sample; 480]
-    );
+    assert_eq!(decode_pcm(&media["samples"]).unwrap(), [sample; 480]);
 }
 
 fn status_frame(operation: Option<&str>, cursor: u32, mark: &str) -> Value {
@@ -583,11 +580,11 @@ fn status_frame(operation: Option<&str>, cursor: u32, mark: &str) -> Value {
     status
 }
 
-async fn next(peer: &mut Framed) -> Value {
+async fn next(peer: &mut VoicePeer) -> Value {
     timeout(WAIT, peer.read()).await.unwrap().unwrap()
 }
 
-async fn send(peer: &mut Framed, frame: Value) {
+async fn send(peer: &mut VoicePeer, frame: Value) {
     timeout(WAIT, peer.send(&frame)).await.unwrap().unwrap();
 }
 
@@ -601,7 +598,7 @@ async fn until(mut condition: impl FnMut() -> bool) {
     .unwrap();
 }
 
-async fn quiet(peer: &mut Framed) {
+async fn quiet(peer: &mut VoicePeer) {
     assert!(timeout(QUIET, peer.read()).await.is_err());
 }
 
@@ -621,7 +618,7 @@ fn bind_radio(handler: &crate::ptt::PttHandler) -> JoystickButton {
     button
 }
 
-async fn grant(peer: &mut Framed, operation: &str, start: &Value) {
+async fn grant(peer: &mut VoicePeer, operation: &str, start: &Value) {
     assert_eq!(start["type"], "utterance_start");
     assert_eq!(start["operation_id"], operation);
     send(
@@ -632,15 +629,12 @@ async fn grant(peer: &mut Framed, operation: &str, start: &Value) {
     .await;
 }
 
-async fn complete_input(peer: &mut Framed, id: u32) {
+async fn complete_input(peer: &mut VoicePeer, id: u32) {
     let media = next(peer).await;
     assert_eq!(media["type"], "input_audio");
     assert_eq!(media["utterance_id"], id);
     assert_eq!(media["start_sample"], 0);
-    assert_eq!(
-        decode_pcm(media["pcm_base64"].as_str().unwrap()).unwrap(),
-        [8191; 480]
-    );
+    assert_eq!(decode_pcm(&media["samples"]).unwrap(), [8191; 480]);
     let end = next(peer).await;
     assert_eq!(end["type"], "utterance_end");
     assert_eq!(end["final_samples"], 480);
@@ -733,7 +727,7 @@ async fn guarded_integration_tagged_48k_capture_preserves_resampler_tail() {
             }
             assert_eq!(message["type"], "input_audio");
             assert_eq!(message["start_sample"], received.len());
-            received.extend(decode_pcm(message["pcm_base64"].as_str().unwrap()).unwrap());
+            received.extend(decode_pcm(&message["samples"]).unwrap());
         }
         assert_eq!(
             received, expected,
@@ -805,16 +799,16 @@ async fn guarded_integration_tagged_48k_radio_keeps_recognition_phase() {
     fixture.finish().await;
 }
 
-async fn output(peer: &mut Framed, id: u32, value: i16, samples: usize) {
+async fn output(peer: &mut VoicePeer, id: u32, value: i16, samples: usize) {
     output_pcm(peer, id, &vec![value; samples]).await;
 }
 
-async fn output_pcm(peer: &mut Framed, id: u32, pcm: &[i16]) {
+async fn output_pcm(peer: &mut VoicePeer, id: u32, pcm: &[i16]) {
     for (frame, pcm) in pcm.chunks(480).enumerate() {
         send(
             peer,
             json!({"type":"output_audio","operation_id":A,"output_id":id,
-            "start_sample":frame * 480,"pcm_base64":encode_pcm(pcm)}),
+            "start_sample":frame * 480,"samples":pcm}),
         )
         .await;
     }
@@ -880,7 +874,7 @@ fn render_at(callbacks: &mut crate::audio::mixer::TimedTestOutput, time: cpal::S
     (callbacks.samples)(&mut [0.0; 2], Some(callback_at(time, time)));
 }
 
-async fn output_done(peer: &mut Framed, id: u32, samples: usize) {
+async fn output_done(peer: &mut VoicePeer, id: u32, samples: usize) {
     send(
         peer,
         json!({"type":"output_done","operation_id":A,"output_id":id,"final_samples":samples}),
@@ -1417,7 +1411,7 @@ async fn guarded_integration_interruption_cannot_follow_another_operation() {
         send(
             &mut peer,
             json!({"type":"output_audio","operation_id":A,"output_id":1,
-            "start_sample":480,"pcm_base64":encode_pcm(&[8191; 480])}),
+            "start_sample":480,"samples":vec![8191; 480]}),
         )
         .await;
         fixture
@@ -2217,7 +2211,7 @@ async fn guarded_integration_discards_playback_busy_fallback_even_if_authority_w
                 }
                 assert_eq!(frame["type"], "input_audio");
                 assert_eq!(frame["start_sample"], samples.len());
-                samples.extend(decode_pcm(frame["pcm_base64"].as_str().unwrap()).unwrap());
+                samples.extend(decode_pcm(&frame["samples"]).unwrap());
             }
             assert_eq!(samples, [8191; 4_800]);
         }
@@ -2230,7 +2224,7 @@ async fn guarded_integration_discards_playback_busy_fallback_even_if_authority_w
 #[test]
 #[ignore = "subprocess for the keyless handshake diagnostic control"]
 fn keyless_handshake_failure_child() {
-    use std::io::{BufRead, Read};
+    use std::io::Read;
     let Some(endpoint_file) = std::env::var_os("KIKI_TEST_KEYLESS_HANDSHAKE_CHILD") else {
         return;
     };
@@ -2238,10 +2232,8 @@ fn keyless_handshake_failure_child() {
     std::fs::write(endpoint_file, listener.local_addr().unwrap().to_string()).unwrap();
     let (stream, _) = listener.accept().unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
-    let mut hello = String::new();
-    std::io::BufReader::new(&stream)
-        .read_line(&mut hello)
-        .unwrap();
+    let mut ws = tokio_tungstenite::tungstenite::accept(&stream).unwrap();
+    let hello = ws.read().unwrap().into_text().unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&hello).unwrap()["type"],
         "hello"
@@ -2313,8 +2305,8 @@ async fn keyless_handshake_failure_reports_stage_and_child_status() {
         assert_eq!(evidence["handshake"]["endpoint"], endpoint.to_string());
         assert_eq!(evidence["handshake"]["stage"], "hello_response");
         if failure == "eof" {
-            assert_eq!(evidence["handshake"]["error"]["kind"], "Other");
-            assert_eq!(evidence["handshake"]["error"]["message"], "truncated frame");
+            assert_eq!(evidence["handshake"]["error"]["kind"], "InvalidData");
+            assert_eq!(evidence["handshake"]["error"]["message"], "invalid data");
         } else {
             assert_eq!(evidence["handshake"]["error"]["kind"], "deadline");
             assert_eq!(evidence["handshake"]["deadline_ms"], 1000);
@@ -2326,11 +2318,11 @@ async fn keyless_handshake_failure_reports_stage_and_child_status() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keyless_fixture_children_have_independent_listeners() {
-    async fn attach(rio: &mut KeylessPeer) -> Framed {
-        let mut peer = Framed::connect(rio.endpoint()).await.unwrap();
+    async fn attach(rio: &mut KeylessPeer) -> VoicePeer {
+        let mut peer = VoicePeer::connect(rio.endpoint()).await.unwrap();
         send(
             &mut peer,
-            json!({"type":"hello","request_id":1,"version":3}),
+            json!({"type":"hello","request_id":1,"version":4}),
         )
         .await;
         assert_eq!(next(&mut peer).await["type"], "hello_reply");
@@ -2518,10 +2510,7 @@ async fn guarded_integration_radio_release_cannot_consume_direct_capture_termina
         let audio = next(&mut peer).await;
         assert_eq!(audio["type"], "input_audio");
         assert_eq!(audio["utterance_id"], utterance);
-        assert_eq!(
-            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
-            [8191; 480]
-        );
+        assert_eq!(decode_pcm(&audio["samples"]).unwrap(), [8191; 480]);
         handler.on_joystick_button_up(&tx4);
         if with_radio_release {
             let snapshot = wiring.world_model.read().await;

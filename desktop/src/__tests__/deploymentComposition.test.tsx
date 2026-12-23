@@ -371,7 +371,7 @@ describe("deployment composition", () => {
       if (command === "client_connect") {
         snapshot = {
           ...snapshot,
-          endpoint: `tls+v3://${address}`,
+          endpoint: `wss://${address}/voice`,
           service_ready: true,
           authorized: true,
           input_ready: false,
@@ -626,13 +626,13 @@ describe("deployment composition", () => {
     "held on failure",
     "released on failure",
     "released before reservation",
-  ] as const)("settles v3 Connect with PTT %s", async (outcome) => {
+  ] as const)("settles v4 Connect with PTT %s", async (outcome) => {
     const active = {
       ...client,
       endpoint:
         outcome === "held on failure"
-          ? "tls+v3://127.0.0.1:7202"
-          : "tcp+v3://127.0.0.1:7202",
+          ? "wss://127.0.0.1:7202/voice"
+          : "ws://127.0.0.1:7202/voice",
       service_ready: true,
       authorized: true,
       provider_ready: true,
@@ -669,7 +669,7 @@ describe("deployment composition", () => {
           if (args?.request.action !== "reserve") return null;
           return outcome === "released before reservation"
             ? delayedReservation
-            : { token: "v3-press" };
+            : { token: "v4-press" };
         }
         if (command === "client_connect") {
           await detached;
@@ -692,7 +692,7 @@ describe("deployment composition", () => {
     await waitFor(() => expect(ptt).toBeEnabled());
     ptt.focus();
     fireEvent.keyDown(ptt, { key: " " });
-    const begin = { request: { action: "begin", token: "v3-press" } };
+    const begin = { request: { action: "begin", token: "v4-press" } };
     if (outcome === "released before reservation") {
       await waitFor(() =>
         expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
@@ -719,7 +719,7 @@ describe("deployment composition", () => {
     );
     if (outcome !== "held on failure") fireEvent.keyUp(ptt, { key: " " });
     if (outcome === "released before reservation") {
-      await act(async () => finishReservation({ token: "v3-press" }));
+      await act(async () => finishReservation({ token: "v4-press" }));
       expect(invoke).not.toHaveBeenCalledWith("client_owned_effect", begin);
     }
     const cleanups = () =>
@@ -751,7 +751,7 @@ describe("deployment composition", () => {
         expect(cleanups()).toEqual([
           [
             "client_owned_effect",
-            { request: { action: "cleanup", token: "v3-press" } },
+            { request: { action: "cleanup", token: "v4-press" } },
           ],
         ]),
       );
@@ -761,10 +761,10 @@ describe("deployment composition", () => {
     );
   });
 
-  it("releases a rejected v3 Start after a failed Connect", async () => {
+  it("releases a rejected v4 Start after a failed Connect", async () => {
     const idle = {
       ...client,
-      endpoint: "tcp+v3://127.0.0.1:7202",
+      endpoint: "ws://127.0.0.1:7202/voice",
       service_ready: true,
       authorized: true,
       provider_ready: true,
@@ -792,7 +792,7 @@ describe("deployment composition", () => {
         if (command === "client_owned_effect") {
           switch (args?.request.action) {
             case "reserve":
-              return { token: "v3-start" };
+              return { token: "v4-start" };
             case "begin":
               return starting;
             case "cleanup":
@@ -808,7 +808,7 @@ describe("deployment composition", () => {
     fireEvent.click(start);
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
-        request: { action: "begin", token: "v3-start" },
+        request: { action: "begin", token: "v4-start" },
       }),
     );
     const form = screen.getByLabelText("Rio Host").closest("form");
@@ -821,14 +821,14 @@ describe("deployment composition", () => {
     );
     await act(async () => rejectStart(new Error("Rio declined Start")));
     expect(invoke).not.toHaveBeenCalledWith("client_owned_effect", {
-      request: { action: "cleanup", token: "v3-start" },
+      request: { action: "cleanup", token: "v4-start" },
     });
     await act(async () => rejectConnect(new Error("Invalid Rio Host")));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Start" })).toBeEnabled(),
     );
     expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
-      request: { action: "cleanup", token: "v3-start" },
+      request: { action: "cleanup", token: "v4-start" },
     });
   });
 
@@ -971,7 +971,7 @@ describe("deployment composition", () => {
   it.each([
     "Win32",
     "MacIntel",
-  ])("uses native v3 Start for General Rio and keeps its endpoint out of manual Connect (%s)", async (platform) => {
+  ])("uses native v4 Start for General Rio and keeps its endpoint out of manual Connect (%s)", async (platform) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     const general = {
       ...client,
@@ -1023,12 +1023,12 @@ describe("deployment composition", () => {
       }),
     );
     fireEvent.change(endpoint, {
-      target: { value: "tcp+v3://127.0.0.1:7202" },
+      target: { value: "ws://127.0.0.1:7202/voice" },
     });
     fireEvent.submit(form);
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("client_connect", {
-        endpoint: "tcp+v3://127.0.0.1:7202",
+        endpoint: "ws://127.0.0.1:7202/voice",
       }),
     );
   });
@@ -1714,7 +1714,7 @@ describe("deployment composition", () => {
       if (command === "read_native_state") {
         return Promise.resolve({
           ...client,
-          endpoint: "tls+v3://127.0.0.1:7202",
+          endpoint: "wss://127.0.0.1:7202/voice",
           service_ready: true,
           authorized: true,
           input_ready: false,
@@ -1750,7 +1750,7 @@ describe("deployment composition", () => {
       if (command === "read_native_state") {
         return Promise.resolve({
           ...client,
-          endpoint: "tls+v3://127.0.0.1:7202",
+          endpoint: "wss://127.0.0.1:7202/voice",
           service_ready: true,
           authorized: true,
           input_ready: false,
@@ -1805,7 +1805,7 @@ describe("deployment composition", () => {
       if (command === "read_native_state")
         return {
           ...client,
-          endpoint: "tls+v3://127.0.0.1:7202",
+          endpoint: "wss://127.0.0.1:7202/voice",
           service_ready: true,
           authorized: true,
           shared_conversation_id: conversationId,
@@ -2098,7 +2098,7 @@ describe("deployment composition", () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
       const state = {
         ...client,
-        endpoint: "tls+v3://rio:7202",
+        endpoint: "wss://rio:7202/voice",
         service_ready: true,
         authorized: true,
         provider_ready: true,

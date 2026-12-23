@@ -3,10 +3,9 @@
 package voice
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -154,10 +153,14 @@ func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
 					t.Fatal("fixture must isolate the listener fence from enrollment, epoch, and provider")
 				}
 				writerFirst := order == "writer_first" || order == "writer_first_unknown"
+				var client peer
 				if writerFirst {
 					conn := provider.conn
 					writing, resume := make(chan struct{}), make(chan struct{})
 					writer := &savedProgramWriterConn{Conn: conn, write: func(data []byte) (int, error) {
+						if !bytes.Contains(data, []byte("capability_invoke")) {
+							return conn.Write(data)
+						}
 						close(writing)
 						select {
 						case <-resume:
@@ -170,6 +173,7 @@ func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
 						*savedProgramWriterConn
 						protectedAttachment
 					}{writer, conn.(protectedAttachment)}
+					client = deliveryPeer(t, provider, providerClient)
 					close(provider.out)
 					done := make(chan error, 1)
 					go func() { done <- s.writeDelivery(provider) }()
@@ -185,6 +189,7 @@ func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
 						t.Fatal("provider writer did not stop")
 					}
 				} else {
+					client = deliveryPeer(t, provider, providerClient)
 					close(provider.out)
 					if err := s.writeDelivery(provider); err != nil {
 						t.Fatal(err)
@@ -211,7 +216,7 @@ func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
 				if err := providerClient.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 					t.Fatal(err)
 				}
-				wire, err := bufio.NewReader(providerClient).ReadBytes('\n')
+				wire, err := client.readRaw()
 				var frame object
 				if err != nil || json.Unmarshal(wire, &frame) != nil || frame["type"] != "capability_invoke" ||
 					frame["call_id"] != call.id || frame["provider_id"] != provider.capabilityProvider ||
@@ -243,7 +248,7 @@ func TestVoiceSocketProtected(t *testing.T) {
 	client := protectedGeneralProfile(t)
 	f := newRealtimeFixtureWithConfig(t, func(raw net.Listener) net.Listener {
 		return host.Protect(raw, func(admit func() string) string { return admit() })
-	}, nil, useVoiceSocket)
+	}, nil, nil)
 	code, err := host.IssueCode()
 	if err != nil {
 		t.Fatal(err)
@@ -375,8 +380,8 @@ func TestProtectedManagedGeneralAdapters(t *testing.T) {
 			}
 			first.status(op, false, true)
 			audio := first.read("output_audio")
-			if audio["pcm_base64"] != base64.StdEncoding.EncodeToString(output) {
-				t.Fatal("unexpected v3 output PCM over the protected stream")
+			if !bytes.Equal(outputBytes(t, audio), output) {
+				t.Fatal("unexpected Voice v4 output PCM over the protected stream")
 			}
 			f.provider(responsePartDone("fixture-reply"))
 			f.provider(responseTerminal("fixture-reply"))

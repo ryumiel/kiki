@@ -683,7 +683,7 @@ Retain Windows responsibilities until a specific current replacement is accepted
 
 ### Terminal 2: Rio
 
-To run standalone Go Rio v3 in General mode with the deterministic provider, use
+To run standalone Go Rio v4 in General mode with the deterministic provider, use
 the following command. Linux qualification covers shared logic and fixtures.
 
 ```bash
@@ -816,7 +816,7 @@ MSVC environment.
    **Details**. The supervised `kiki-rio.exe` has `--integration-supervised-relay`
    and `-listen 127.0.0.1:0` (an automatically assigned port).
    Changing `CORE_WS_URL` in Rio cannot repair this path.
-4. To confirm [DCS Core relay](ipc/rio-voice-v3.md#dcs-core-relay) publication
+4. To confirm [DCS Core relay](ipc/rio-voice-v4.md#dcs-core-relay) publication
    in a protocol trace, match Integration's `core_relay_publish_v2`
    request to a `core_relay_publish_reply` with the same `request_id` and
    `result: ok`. Rio can accept a publication before mission data is available.
@@ -906,7 +906,7 @@ those checks finish.
 | Rio | Run `go test ./...` in `kiki-rio/`. | Run `npm run test:shared-fixtures` for shared fixtures and IPC peer changes. |
 | Docs or CI policy | `npm run validate:docs` or `npm run test:qualification` | Run the affected platform or workflow when selection, inputs, or artifact handling changes. |
 
-The root fixture suite exercises serialization tooling and the runtime IPC peer. On macOS, the local and protected v3 journeys exercise Go Rio with the Rust Frontend worker.
+The root fixture suite exercises serialization tooling and the runtime IPC peer. On macOS, the local and protected v4 journeys exercise Go Rio with the Rust Frontend worker.
 
 Cargo's development profile uses debug level 1 and optimization level 0.
 Tests inherit those defaults. To enable full debug symbols for the current
@@ -1092,7 +1092,7 @@ include Git 2.45 or newer, or a Git build with `--no-lazy-fetch` support.
 **Grant read access** reads the committed UTF-8 file and rejects NUL bytes.
 **Summarize with Rio**
 sends the committed snapshot to the configured provider through Rio's
-[session-private model feature](ipc/rio-voice-v3.md#session-private-model-tasks).
+[session-private model feature](ipc/rio-voice-v4.md#session-private-model-tasks).
 The summary appears in the inspector for that attachment and conversation.
 
 Update the local branch outside Kiki, then choose **Refresh snapshot** to read

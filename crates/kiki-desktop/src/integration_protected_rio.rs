@@ -116,7 +116,7 @@ pub(super) fn launch_target(args: &[OsString]) -> io::Result<Option<LaunchTarget
     let Some(address) = args
         .get(1)
         .and_then(|endpoint| endpoint.to_str())
-        .filter(|endpoint| endpoint.starts_with("tls+v3://"))
+        .filter(|endpoint| endpoint.starts_with("wss://"))
         .and_then(Endpoint::protected_address)
     else {
         return Err(invalid_launch_target());
@@ -149,7 +149,7 @@ pub(super) fn valid_local_profile(name: &str) -> bool {
 fn invalid_launch_target() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "--protected-rio requires a numeric tls+v3:// address and nonzero port. --local-rio-profile requires a loopback address and valid host profile name.",
+        "--protected-rio requires a numeric wss:// address and nonzero port. --local-rio-profile requires a loopback address and valid host profile name.",
     )
 }
 
@@ -211,7 +211,7 @@ impl IntegrationRioTls {
         let alpn = if shared {
             ProtectedRioAlpn::SharedConversation
         } else {
-            ProtectedRioAlpn::VoiceV3
+            ProtectedRioAlpn::VoiceV4
         };
         let (tls, socket, prefix) = authenticated.into_integration_parts();
         socket.set_nonblocking(true)?;
@@ -228,6 +228,10 @@ impl IntegrationRioTls {
 }
 
 impl ProtectedRioIo for IntegrationRioTls {
+    fn voice_peer_addr(&self) -> io::Result<SocketAddr> {
+        self.socket.as_ref().ok_or(io::ErrorKind::NotConnected)?.peer_addr()
+    }
+
     fn settings_identity(&self) -> Option<String> {
         self.settings_identity.clone()
     }
@@ -366,16 +370,16 @@ mod tests {
         assert_eq!(launch_target(&[]).unwrap(), None);
         assert!(launch_target(&["--protected-rio".into()]).is_err());
         assert!(launch_target(&["--protected-rio".into(), "127.0.0.1:7202".into()]).is_err());
-        assert!(launch_target(&["--protected-rio".into(), "tls+v3://127.0.0.1:0".into()]).is_err());
+        assert!(launch_target(&["--protected-rio".into(), "wss://127.0.0.1:0/voice".into()]).is_err());
         assert_eq!(
-            launch_target(&["--protected-rio".into(), "tls+v3://127.0.0.1:7202".into()]).unwrap(),
+            launch_target(&["--protected-rio".into(), "wss://127.0.0.1:7202/voice".into()]).unwrap(),
             Some(LaunchTarget {
                 address: "127.0.0.1:7202".parse().unwrap(),
                 local_profile: None
             }),
         );
         assert_eq!(
-            launch_target(&["--protected-rio".into(), "tls+v3://192.0.2.1:7202".into()]).unwrap(),
+            launch_target(&["--protected-rio".into(), "wss://192.0.2.1:7202/voice".into()]).unwrap(),
             Some(LaunchTarget {
                 address: "192.0.2.1:7202".parse().unwrap(),
                 local_profile: None
@@ -394,15 +398,15 @@ mod tests {
             ]
         };
         assert_eq!(
-            launch_target(&args("tls+v3://[::1]:7202", "home-rio")).unwrap(),
+            launch_target(&args("wss://[::1]:7202/voice", "home-rio")).unwrap(),
             Some(LaunchTarget {
                 address: "[::1]:7202".parse().unwrap(),
                 local_profile: Some("home-rio".into())
             })
         );
-        assert!(launch_target(&args("tls+v3://192.168.1.10:7202", "home-rio")).is_err());
-        assert!(launch_target(&args("tls+v3://127.0.0.1:0", "home-rio")).is_err());
-        assert!(launch_target(&args("tls+v3://127.0.0.1:7202", "-bad")).is_err());
+        assert!(launch_target(&args("wss://192.168.1.10:7202/voice", "home-rio")).is_err());
+        assert!(launch_target(&args("wss://127.0.0.1:0/voice", "home-rio")).is_err());
+        assert!(launch_target(&args("wss://127.0.0.1:7202/voice", "-bad")).is_err());
         assert!(launch_target(&["--local-rio-profile".into(), "home-rio".into()]).is_err());
     }
 }

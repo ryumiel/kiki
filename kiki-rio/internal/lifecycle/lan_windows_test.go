@@ -7,8 +7,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"net"
 	"os"
@@ -147,7 +147,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 		return profile
 	}
 	type object = map[string]any
-	read := func(reader *json.Decoder, kind string) object {
+	read := func(reader *voicetest.Peer, kind string) object {
 		t.Helper()
 		for {
 			var frame object
@@ -159,7 +159,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 			}
 		}
 	}
-	connect := func(profile pairing.Profile) (net.Conn, *json.Encoder, *json.Decoder) {
+	connect := func(profile pairing.Profile) (net.Conn, *voicetest.Peer, *voicetest.Peer) {
 		t.Helper()
 		conn, err := profile.Connect(ctx)
 		if err != nil {
@@ -169,12 +169,13 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		writer, reader := json.NewEncoder(conn), json.NewDecoder(conn)
-		if err := writer.Encode(object{"type": "hello", "version": 3, "request_id": 1}); err != nil {
+		writer := voicetest.Upgrade(t, conn)
+		reader := writer
+		if err := writer.Encode(object{"type": "hello", "version": 4, "request_id": 1}); err != nil {
 			t.Fatal(err)
 		}
 		if frame := read(reader, "hello_reply"); frame["result"] != "ok" {
-			t.Fatal("v3 hello rejected")
+			t.Fatal("v4 hello rejected")
 		}
 		return conn, writer, reader
 	}
@@ -291,12 +292,14 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	if read(reader, "reply")["result"] != "ok" {
 		t.Fatal("LAN utterance admission rejected")
 	}
-	send(object{"type": "input_audio", "operation_id": op, "utterance_id": id, "start_sample": 0, "pcm_base64": "AQACAA=="})
+	if err := writer.Input(op.(string), int(id.(float64)), 0, []byte{1, 0, 2, 0}); err != nil {
+		t.Fatal(err)
+	}
 	send(object{"type": "utterance_end", "request_id": 4, "operation_id": op, "utterance_id": id, "final_samples": 2})
 	if read(reader, "reply")["result"] != "ok" {
 		t.Fatal("LAN utterance did not finish")
 	}
-	if frame := read(reader, "output_audio"); frame["operation_id"] != op || frame["pcm_base64"] == "" {
+	if frame := read(reader, "output_audio"); frame["operation_id"] != op || frame["sample_count"].(float64) <= 0 {
 		t.Fatal("protected LAN voice did not deliver PCM to the resumed operation")
 	}
 	checkLAN("landisable", "", "disabled")
@@ -363,10 +366,11 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		if err := json.NewEncoder(conn).Encode(object{"type": "hello", "version": 3, "request_id": 1}); err != nil {
+		reader := voicetest.Upgrade(t, conn)
+		if err := reader.Encode(object{"type": "hello", "version": 4, "request_id": 1}); err != nil {
 			t.Fatal(err)
 		}
-		reader := json.NewDecoder(conn)
+
 		if read(reader, "hello_reply")["result"] != "ok" {
 			t.Fatal("shared hello rejected")
 		}

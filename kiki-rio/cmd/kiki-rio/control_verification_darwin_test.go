@@ -169,7 +169,7 @@ func TestDarwinVerificationControl(t *testing.T) {
 			address, err := netip.ParseAddrPort(status.Address)
 			if err != nil || address.Addr() != netip.MustParseAddr("127.0.0.1") || address.Port() == 0 ||
 				status.State != "ready" || status.Instance == "" || status.Provider != "deterministic" ||
-				string(out) != "Kiki Rio v3 listening on "+status.Address+"\n" {
+				string(out) != "Kiki Rio v4 listening on "+status.Address+"\n" {
 				t.Fatalf("launcher and status did not identify the same ready loopback service: %q, %+v", out, status)
 			}
 			for name, kind := range map[string]os.FileMode{

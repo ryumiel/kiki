@@ -2,8 +2,8 @@ package rioapp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"net"
 	"testing"
@@ -41,10 +41,11 @@ func TestSupervisedRelayReconnectAndRetirement(t *testing.T) {
 				if err := conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
 					t.Fatal(err)
 				}
-				if err := json.NewEncoder(conn).Encode(map[string]any{"type": "hello", "request_id": 1, "version": 3}); err != nil {
+				decoder := voicetest.Upgrade(t, conn)
+				if err := decoder.Encode(map[string]any{"type": "hello", "request_id": 1, "version": 4}); err != nil {
 					t.Fatal(err)
 				}
-				decoder := json.NewDecoder(conn)
+
 				for _, want := range []string{"hello_reply", "status", "conversation_snapshot"} {
 					var reply struct{ Type string }
 					if err := decoder.Decode(&reply); err != nil || reply.Type != want {

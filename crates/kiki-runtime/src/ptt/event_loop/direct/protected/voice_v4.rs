@@ -3,7 +3,8 @@
 //! reading (e.g. Pong), but only a permitted flush submits them to the socket.
 use super::*;
 use crate::protected_rio_transport::VerifiedCoreRelay;
-use crate::runtime::rio_v3_attachment::{decode_pcm, encode_pcm};
+#[cfg(test)]
+use crate::runtime::rio_v3_attachment::decode_pcm;
 use kiki_desktop_contracts::rio_voice_pcm::MAX_FRAME_BYTES;
 use kiki_desktop_contracts::rio_voice_v4::{self as wire, Payload};
 use std::io::{Read, Write};
@@ -22,7 +23,7 @@ mod tests;
 
 // The route owner supplies the verified socket and keeps its process handle.
 // An explicit dial is the only route allowed to create a new socket here.
-enum Route {
+pub(in super::super) enum Route {
     Loopback(SocketAddr),
     Managed(super::super::ManagedRioConnector),
     Supervised(TcpStream, RioLaunchRetirement, String),
@@ -30,7 +31,7 @@ enum Route {
 }
 
 impl Route {
-    async fn upgrade(
+    pub(in super::super) async fn upgrade(
         self,
         admission: Arc<DesktopAdmission>,
     ) -> io::Result<(PeerSocket, Option<String>)> {
@@ -74,6 +75,7 @@ impl Route {
         Ok((PeerSocket::Protected(Box::new(framed)), instance))
     }
 
+    #[cfg(test)]
     async fn attach(
         self,
         admission: Arc<DesktopAdmission>,
@@ -131,7 +133,7 @@ impl Loopback {
 
 impl ProtectedRioIo for Loopback {
     fn alpn(&self) -> ProtectedRioAlpn {
-        ProtectedRioAlpn::VoiceV3
+        ProtectedRioAlpn::VoiceV4
     }
     fn validate_shared_server_frame(&self, _: &Value) -> io::Result<()> {
         Err(io::ErrorKind::InvalidData.into())
@@ -304,7 +306,6 @@ fn server_contract(shared: bool) -> io::Result<&'static jsonschema::JSONSchema> 
     use std::sync::OnceLock;
     static SHARED: OnceLock<Option<jsonschema::JSONSchema>> = OnceLock::new();
     static PLAIN: OnceLock<Option<jsonschema::JSONSchema>> = OnceLock::new();
-    const V3: &str = include_str!("../../../../../../../contracts/rio-voice-v3.schema.json");
     const V4: &str = include_str!("../../../../../../../contracts/rio-voice-v4.schema.json");
     const CONVERSATION: &str =
         include_str!("../../../../../../../contracts/rio-shared-conversation-v1.schema.json");
@@ -313,7 +314,7 @@ fn server_contract(shared: bool) -> io::Result<&'static jsonschema::JSONSchema> 
     let cache = if shared { &SHARED } else { &PLAIN };
     cache.get_or_init(|| {
         let mut options = jsonschema::JSONSchema::options();
-        for source in [V3, V4, CONVERSATION, SHARED_V4] {
+        for source in [V4, CONVERSATION, SHARED_V4] {
             let document: Value = serde_json::from_str(source).ok()?;
             options.with_document(document["$id"].as_str()?.to_owned(), document);
         }
@@ -323,7 +324,6 @@ fn server_contract(shared: bool) -> io::Result<&'static jsonschema::JSONSchema> 
             .with_format("kiki-hex-id", |s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
             .with_format("kiki-safe-text", |s| s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.: /-".contains(&b)))
             .with_format("kiki-prompt-utf8", |s| s.len() <= 2048)
-            .with_format("kiki-pcm-base64", |s| decode_pcm(s).is_some())
             .compile(&root).ok()
     }).as_ref().ok_or_else(|| io::Error::other("cannot load Voice v4 server contract"))
 }
@@ -464,7 +464,7 @@ impl Voice {
                 Ok(Some(
                     serde_json::json!({"type":"output_audio","operation_id":frame.operation_id,
                     "output_id":frame.stream_id,"start_sample":frame.start_sample,
-                    "pcm_base64":encode_pcm(&frame.samples)}),
+                    "samples":frame.samples}),
                 ))
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => Ok(None),
@@ -543,7 +543,6 @@ impl ProtectedRioIo for Voice {
         let message = match wire::outgoing(
             serde_json::from_slice(bytes)?,
             self.alpn() == ProtectedRioAlpn::SharedConversation,
-            decode_pcm,
         )? {
             Payload::Text(text) => Message::Text(text),
             Payload::Binary(data) => Message::Binary(data),

@@ -1,6 +1,6 @@
 use super::*;
 use crate::ptt::{JoystickButton, PttBinding};
-use crate::runtime::rio_v3_attachment::{decode_pcm, encode_pcm};
+use crate::runtime::rio_v3_attachment::decode_pcm;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
@@ -40,7 +40,7 @@ async fn rejected_managed_connection_sends_no_hello() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn protected_auth_result_survives_the_v3_handshake_deadline() {
+async fn protected_auth_result_survives_the_v4_handshake_deadline() {
     let connect: ProtectedRioConnector = Arc::new(|_| {
         Box::pin(async {
             tokio::time::sleep(Duration::from_secs(7)).await;
@@ -413,10 +413,7 @@ async fn writer_completes_prior_abort_when_a_different_press_is_retired() {
     assert_eq!(audio["type"], "input_audio");
     assert_eq!(audio["utterance_id"], 3);
     assert_eq!(audio["start_sample"], 0);
-    assert_eq!(
-        decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
-        [401, 402, 403]
-    );
+    assert_eq!(decode_pcm(&audio["samples"]).unwrap(), [401, 402, 403]);
     let end = fixture.read_frame().await;
     assert_eq!(end["type"], "utterance_end");
     assert_eq!(end["utterance_id"], 3);
@@ -436,9 +433,9 @@ async fn writer_closes_before_more_bytes_of_its_retired_partial_media() {
         .peer
         .write_one(&fixture.handler, &fixture.admission)
         .unwrap_err();
-    assert_eq!(error.to_string(), "retired partial v3 frame");
+    assert_eq!(error.to_string(), "retired partial v4 frame");
     let error = fixture.peer.reap(&fixture.epochs).unwrap_err();
-    assert_eq!(error.to_string(), "retired partial v3 frame");
+    assert_eq!(error.to_string(), "retired partial v4 frame");
     // The event loop closes and drops the peer on this reaping error.
     fixture.peer.close();
     drop(fixture.peer);
@@ -473,6 +470,9 @@ struct TlsFixture {
     alpn: ProtectedRioAlpn,
 }
 impl ProtectedRioIo for TlsFixture {
+    fn voice_peer_addr(&self) -> io::Result<std::net::SocketAddr> {
+        Ok("127.0.0.1:7202".parse().unwrap())
+    }
     fn device_clock(&self) -> Option<chrono::DateTime<chrono::FixedOffset>> {
         let state = self.state.lock();
         (!state.clock_unavailable).then(|| {
@@ -573,7 +573,7 @@ async fn protected_rio_writer_discards_pending_tls_on_ptt_retirement() {
         fixture.peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
             state: state.clone(),
             max_queue,
-            alpn: ProtectedRioAlpn::VoiceV3,
+            alpn: ProtectedRioAlpn::VoiceV4,
         }));
         fixture
             .peer
@@ -615,7 +615,7 @@ async fn protected_writer_finishes_pinned_tls_frame_before_processing_output_abo
     for max_queue in [17, usize::MAX] {
         let mut fixture = WriterFixture::connect().await;
         let audio = json!({"type":"output_audio","operation_id":OPERATION,"output_id":1,
-            "start_sample":0,"pcm_base64":encode_pcm(&[321])});
+            "start_sample":0,"samples":[321]});
         fixture
             .peer
             .attachment
@@ -637,7 +637,7 @@ async fn protected_writer_finishes_pinned_tls_frame_before_processing_output_abo
         fixture.peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
             state: state.clone(),
             max_queue,
-            alpn: ProtectedRioAlpn::VoiceV3,
+            alpn: ProtectedRioAlpn::VoiceV4,
         }));
         fixture
             .peer
@@ -687,7 +687,7 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
         let negotiated = offer
             .as_ref()
             .is_some_and(|offer| offer == &json!([device_capabilities::FEATURE]));
-        let mut hello = json!({"type":"hello_reply","request_id":1,"version":3,
+        let mut hello = json!({"type":"hello_reply","request_id":1,"version":4,
             "result":"ok","mode":"general","reason":"version_accepted"});
         if let Some(offer) = offer {
             hello["optional_features"] = offer;
@@ -720,13 +720,20 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
         });
         let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
         let sink = Arc::new(crate::audio::MixerHandle::new(writer));
-        let dial = dial_peer(
-            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
+        let admission = Arc::new(DesktopAdmission::default());
+        let stream = connect(ProtectedRioConnectAdmission::new(admission.clone()))
+            .await
+            .unwrap();
+        let dial = Peer::negotiate(
+            PeerSocket::new_protected(stream),
+            None,
+            Some(admission),
             sink,
             1,
+            &mut HandshakeStage::HelloWrite,
         )
         .await;
-        assert_eq!(dial.peer.is_some(), accepted, "{:?}", dial.diagnostic);
+        assert_eq!(dial.is_ok(), accepted, "{:?}", dial.err());
         let state = state.lock();
         let sent: Vec<Value> = state
             .submitted
@@ -1804,12 +1811,12 @@ async fn protected_shared_playback_requires_status_after_media_admission() {
         "next_utterance_id":1,"reason":"connected","mode":"general"});
     let audio = |id| {
         json!({"type":"output_audio","operation_id":OPERATION,
-        "output_id":id,"start_sample":0,"pcm_base64":encode_pcm(&[100; 64])})
+        "output_id":id,"start_sample":0,"samples":vec![100; 64]})
     };
     let mut observed = Vec::new();
     for during_catchup in [true, false] {
         let mut frames = vec![
-            json!({"type":"hello_reply","request_id":1,"version":3,"result":"ok",
+            json!({"type":"hello_reply","request_id":1,"version":4,"result":"ok",
                 "mode":"general","reason":"version_accepted"}),
             status.clone(),
             json!({"type":"conversation_snapshot","conversation_id":ID,"seq":"0",
@@ -1847,13 +1854,19 @@ async fn protected_shared_playback_requires_status_after_media_admission() {
             Box::pin(async move { Ok(socket) })
         });
         let fixture = WriterFixture::connect().await;
-        let mut peer = dial_peer(
-            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
+        let admission = Arc::new(DesktopAdmission::default());
+        let stream = connect(ProtectedRioConnectAdmission::new(admission.clone()))
+            .await
+            .unwrap();
+        let mut peer = Peer::negotiate(
+            PeerSocket::new_protected(stream),
+            None,
+            Some(admission),
             fixture.peer.sink.clone(),
             1,
+            &mut HandshakeStage::HelloWrite,
         )
         .await
-        .peer
         .unwrap();
         let before_status = peer.attachment.operation().is_some() || peer.sink.pending() != 0;
         let before_status_audio = peer.socket.read().await.unwrap();
@@ -2252,7 +2265,7 @@ async fn writer_finishes_committed_interruption_line_before_reading_output_abort
         let mut fixture = WriterFixture::connect().await;
         let peer = &mut fixture.peer;
         let audio = json!({"type":"output_audio","operation_id":OPERATION,"output_id":1,
-        "start_sample":0,"pcm_base64":encode_pcm(&[321])});
+        "start_sample":0,"samples":[321]});
         peer.attachment
             .receive(peer.sink.as_ref(), 1, &audio)
             .unwrap();
@@ -2379,7 +2392,7 @@ async fn end_closes_a_partial_playback_report_and_retains_the_exact_target() {
     let peer = &mut fixture.peer;
     for frame in [
         json!({"type":"output_audio","operation_id":OPERATION,"output_id":1,
-            "start_sample":0,"pcm_base64":encode_pcm(&[321])}),
+            "start_sample":0,"samples":[321]}),
         json!({"type":"output_done","operation_id":OPERATION,"output_id":1,"final_samples":1}),
     ] {
         peer.attachment
@@ -2405,7 +2418,8 @@ async fn end_closes_a_partial_playback_report_and_retains_the_exact_target() {
 
 #[test]
 fn voice_status_child() {
-    use std::io::{BufRead, Read, Write};
+    use std::io::Read;
+    use tokio_tungstenite::tungstenite::{accept, Message};
     if std::env::var_os("KIKI_TEST_OWNED_VOICE_STATUS_CHILD").is_none() {
         return;
     }
@@ -2417,7 +2431,7 @@ fn voice_status_child() {
     });
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     println!(
-        "Kiki Rio v3 listening on {}",
+        "Kiki Rio v4 listening on {}",
         listener.local_addr().unwrap()
     );
     let mut first_start = true;
@@ -2430,11 +2444,13 @@ fn voice_status_child() {
         }
         frame
     };
-    for (connection, socket) in listener.incoming().enumerate() {
-        let mut socket = socket.unwrap();
-        let reader = std::io::BufReader::new(socket.try_clone().unwrap());
-        'requests: for line in reader.lines() {
-            let Ok(line) = line else { break };
+    // The capture-retirement fixture verifies the launch and drops its TCP
+    // socket before upgrade. Only count established Voice connections.
+    let sessions = listener
+        .incoming()
+        .filter_map(|socket| accept(socket.unwrap()).ok());
+    for (connection, mut socket) in sessions.enumerate() {
+        'requests: while let Ok(Message::Text(line)) = socket.read() {
             let frame: Value = serde_json::from_str(&line).unwrap();
             let request = &frame["request_id"];
             let reply = |result, reason, operation| {
@@ -2444,7 +2460,7 @@ fn voice_status_child() {
             let responses = match frame["type"].as_str() {
                 Some("hello") => vec![
                     json!({"type":"hello_reply","request_id":request,
-                        "version":3,"mode":"dcs","result":"ok","reason":"connected"}),
+                        "version":4,"mode":"dcs","result":"ok","reason":"version_accepted"}),
                     status("connected", (connection == 1).then_some(OPERATION)),
                 ],
                 Some("media_ready") if connection == 1 => vec![
@@ -2468,10 +2484,7 @@ fn voice_status_child() {
                 _ => panic!("unexpected fixture command: {frame}"),
             };
             for response in responses {
-                if socket
-                    .write_all(&Framed::encode_line(&response).unwrap())
-                    .is_err()
-                {
+                if socket.send(Message::Text(response.to_string())).is_err() {
                     break 'requests;
                 }
             }
@@ -3004,9 +3017,21 @@ async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss
             })
         }
     };
+    // A launch-only check must not consume the first Voice session.
+    drop(manager.connect_integration_foreground_rio().await.unwrap());
     let mut peer = open(1).await;
 
     async fn receive(peer: &mut Peer, handler: &PttHandler, admission: &DesktopAdmission) -> Value {
+        // A WebSocket write stages the message before submitting it to the OS.
+        timeout(WAIT, async {
+            while peer.protected_write.is_some() {
+                peer.socket.writable().await.unwrap();
+                peer.apply(handler, admission, SocketStep::Write(Ok(())))
+                    .unwrap();
+            }
+        })
+        .await
+        .expect("voice status fixture did not flush");
         let message = timeout(WAIT, peer.socket.read())
             .await
             .expect("next voice status fixture frame timed out")
@@ -3058,7 +3083,10 @@ async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss
     receive(&mut peer, &handler, &admission).await;
     assert_eq!(state(), Some(RioVoiceState::Ready));
     peer.socket
-        .send_handshake(&json!({"type":"heartbeat","request_id":101}), None)
+        .send_handshake(
+            &json!({"type":"heartbeat","request_id":101}),
+            Some(&admission),
+        )
         .await
         .unwrap();
     let lost = receive(&mut peer, &handler, &admission).await;
@@ -3318,7 +3346,7 @@ async fn delivery_tls_would_block_does_not_restart_stall_deadline() {
     f.peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
         state: state.clone(),
         max_queue: usize::MAX,
-        alpn: ProtectedRioAlpn::VoiceV3,
+        alpn: ProtectedRioAlpn::VoiceV4,
     }));
     state.lock().queue_would_block = true;
     f.peer.write_one(&f.handler, &f.admission).unwrap();
@@ -3342,7 +3370,7 @@ async fn delivery_only_positive_socket_writes_extend_the_deadline() {
     f.peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
         state: state.clone(),
         max_queue: usize::MAX,
-        alpn: ProtectedRioAlpn::VoiceV3,
+        alpn: ProtectedRioAlpn::VoiceV4,
     }));
     state.lock().flush_limit = Some(1);
     f.peer.write_one(&f.handler, &f.admission).unwrap();
@@ -3395,7 +3423,7 @@ async fn delivery_first_valid_audio_ends_wait_even_if_device_is_unavailable() {
         }
         f.peer.last_output_id = 3;
         let mut frame = json!({"type":"output_audio","operation_id":OPERATION,
-            "output_id":3,"start_sample":0,"pcm_base64":encode_pcm(&[10])});
+            "output_id":3,"start_sample":0,"samples":[10]});
         f.peer.observe_first_audio(&frame);
         assert_eq!(f.peer.delivery_notice(Instant::now()), None);
         frame["output_id"] = json!(4);

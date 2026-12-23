@@ -10,9 +10,8 @@ import (
 
 type sharedConversation struct {
 	session.Log[sharedEvent]
-	messageFraming bool
-	state          sharedState
-	promptSets     object
+	state      sharedState
+	promptSets object
 }
 
 type sharedState struct {
@@ -69,13 +68,9 @@ func (c *sharedConversation) snapshot() *sharedRecovery {
 }
 
 // Use the writer's framing for both preflight checks and retained history.
-// Only the line protocol spends a byte on a terminator.
 func (c *sharedConversation) frameSize(message object) (int, bool) {
 	encoded, err := json.Marshal(message)
 	size := len(encoded)
-	if !c.messageFraming {
-		size++
-	}
 	return size, err == nil && size <= maxLine
 }
 

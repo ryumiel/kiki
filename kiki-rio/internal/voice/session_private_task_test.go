@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"maps"
@@ -27,8 +26,8 @@ func attachPrivateTaskFixture(t *testing.T, ln net.Listener, supported bool) *pr
 	}
 	t.Cleanup(func() { conn.Close() })
 	conn.SetDeadline(time.Now().Add(8 * time.Second))
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-	p.send(object{"type": "hello", "version": 3, "request_id": 1, "optional_features": []string{privateTaskFeature}})
+	p := upgradePeer(t, conn)
+	p.send(object{"type": "hello", "version": 4, "request_id": 1, "optional_features": []string{privateTaskFeature}})
 	features, _ := p.read("hello_reply")["optional_features"].([]any)
 	if slices.Contains(features, any(privateTaskFeature)) != supported {
 		t.Fatalf("private task negotiation: %v", features)
@@ -441,8 +440,8 @@ func TestSessionPrivateTaskDropsQueuedRepliesOnRetirement(t *testing.T) {
 			}
 			close(p.out)
 			written := make(chan error, 1)
+			pair := deliveryPeer(t, p, client)
 			go func() { written <- s.writeDelivery(p) }()
-			pair := peer{t, client, bufio.NewReaderSize(client, maxLine)}
 			pair.read("heartbeat")
 			if err := <-written; err != nil {
 				t.Fatal(err)

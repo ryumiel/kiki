@@ -259,8 +259,7 @@ func TestRealtimeInterruptionConfirmsLateWriteAcrossReadiness(t *testing.T) {
 		return &firstWriteListener{
 			Listener: ln, entered: entered, release: release, afterWrite: true,
 			match: func(frame []byte) bool {
-				return bytes.Contains(frame, []byte(`"type":"output_audio"`)) &&
-					bytes.Contains(frame, []byte(`"output_id":1,`))
+				return isOutputFrame(frame, 1, -1)
 			},
 		}
 	}, nil, func(c *serviceConfig) {
@@ -388,10 +387,7 @@ type interruptionTCPWrite struct {
 }
 
 func (w *interruptionTCPWrite) Write(b []byte) (int, error) {
-	// An unmasked, unfragmented 48-sample binary message has a two-byte
-	// WebSocket header. Hold the second write at the same point on both wires.
-	secondBinary := len(b) == 2+25+96 && b[0] == 0x82 && b[2] == 2 && b[2+21] == 48
-	if secondBinary || bytes.Contains(b, []byte(`"type":"output_audio"`)) && bytes.Contains(b, []byte(`"start_sample":48`)) {
+	if isOutputFrame(b, 0, 48) {
 		close(w.entered)
 		<-w.release
 		if w.fail {
@@ -426,14 +422,7 @@ func cancelledAnswer() object {
 }
 
 func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
-	testPhysicalOutputFence(t, false)
-}
 
-func TestVoiceSocketSlowReaderInterruption(t *testing.T) {
-	testPhysicalOutputFence(t, true)
-}
-
-func testPhysicalOutputFence(t *testing.T, socket bool) {
 	for _, mode := range []string{"cancelled", "normal-wins", "terminal-queued-final", "failed-frame", "queued-only"} {
 		t.Run(mode, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -443,9 +432,7 @@ func testPhysicalOutputFence(t *testing.T, socket bool) {
 			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 				return &interruptionTCPListener{Listener: ln, entered: entered, release: release, fail: mode == "failed-frame"}
 			}, nil, func(c *serviceConfig) {
-				if socket {
-					useVoiceSocket(c)
-				}
+
 				c.observeCorrection = func(v correctionObservation) { observations <- v }
 				c.afterVoiceCommand = func(cmd command) {
 					if mode == "queued-only" && cmd.kind == "utterance_start" && cmd.num("request_id") == 6 {
@@ -458,9 +445,6 @@ func testPhysicalOutputFence(t *testing.T, socket bool) {
 			})
 			t.Cleanup(free)
 			connect := realPeer
-			if socket {
-				connect = v4Peer
-			}
 			p := connect(t, f.ln)
 			op := beginOperation(p)
 			f.watch(f.peers)
@@ -515,12 +499,7 @@ func testPhysicalOutputFence(t *testing.T, socket bool) {
 			f.noCreate()
 			free()
 			if mode == "failed-frame" {
-				var err error
-				if socket {
-					_, _, err = p.c.(*socketPeer).ws.Read(f.ctx)
-				} else {
-					_, err = readLine(p.r)
-				}
+				_, err := p.readRaw()
 				if err == nil {
 					t.Fatal("failed physical frame remained deliverable")
 				}
@@ -599,9 +578,6 @@ func testLateHistoryAndFreshHealth(t *testing.T, unavailable bool) {
 	expireProbe := make(chan context.CancelFunc, 3)
 	result := make(chan correctionObservation, 12)
 	f := newRealtimeTransportFixture(t, nil, nil, func(s *serviceConfig) {
-		if unavailable {
-			useVoiceSocket(s)
-		}
 		clock.configure(s)
 		s.probeDeadline = func(parent context.Context, _ time.Time) (context.Context, context.CancelFunc) {
 			ctx, cancel := context.WithCancelCause(parent)
@@ -623,9 +599,7 @@ func testLateHistoryAndFreshHealth(t *testing.T, unavailable bool) {
 		},
 	})
 	connect := realPeer
-	if unavailable {
-		connect = v4Peer
-	}
+
 	p := connect(t, f.ln)
 	op := beginOperation(p)
 	f.watch(f.peers)
@@ -1126,7 +1100,7 @@ func TestRealtimeInterruptionCapsRejectedHealthRequests(t *testing.T) {
 				}
 				p.status(newOp, false, false)
 			default:
-				if _, err := readLine(p.r); mode == "reattach" && err != io.EOF || mode == "failed-write" && err == nil {
+				if _, err := p.readRaw(); mode == "reattach" && err != io.EOF || mode == "failed-write" && err == nil {
 					t.Fatalf("expected the attachment to close without extra frames: %v", err)
 				}
 				observeWriter(t, f, ended, p)
@@ -1501,7 +1475,7 @@ func TestRealtimeInterruptionCancelsExactLateCreateAfterDetach(t *testing.T) {
 	sendTurn(a, op, 4, 1, pcm)
 	token := f.create(pcm)
 	waitSignal(t, f.ctx, entered)
-	if err := a.c.(*net.TCPConn).CloseWrite(); err != nil {
+	if err := a.c.(*socketPeer).Conn.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	b := f.replacementPeer()

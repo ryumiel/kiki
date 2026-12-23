@@ -1,6 +1,6 @@
 use super::*;
 use serde::Deserialize;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Read};
 
 #[derive(Deserialize)]
 struct Request {
@@ -94,28 +94,6 @@ fn pairing_worker() {
         return;
     }
     assert_eq!(request.action, "reconnect");
-    let (tls, socket, ahead) = connected
-        .expect("authenticate with saved desktop pairing")
-        .into_integration_parts();
-    socket
-        .set_nonblocking(false)
-        .expect("blocking fixture socket");
-    socket
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("bound fixture read");
-    socket
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .expect("bound fixture write");
-    let mut stream = rustls::StreamOwned::new(tls, socket);
-    stream
-        .write_all(b"{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n")
-        .expect("send desktop fixture hello");
-    stream.flush().expect("flush desktop fixture hello");
-    let mut line = Vec::new();
-    io::BufReader::new(io::Cursor::new(ahead).chain(stream))
-        .take(4096)
-        .read_until(b'\n', &mut line)
-        .expect("read desktop fixture hello");
-    let reply: serde_json::Value = serde_json::from_slice(&line).expect("valid desktop hello");
-    assert_eq!(reply["type"], "hello_reply");
+    let stream = connected.expect("authenticate with saved desktop pairing");
+    crate::voice_fixture::verify_pairing(stream).expect("verify desktop Voice v4 admission");
 }

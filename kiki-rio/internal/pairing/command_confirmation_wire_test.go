@@ -39,7 +39,7 @@ func TestSharedCommandConfirmationRequiresMutualFeature(t *testing.T) {
 			if err := p.conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			hello := map[string]any{"type": "hello", "request_id": 1, "version": 3}
+			hello := map[string]any{"type": "hello", "request_id": 1, "version": 4}
 			if trial.advertised != nil {
 				hello["optional_features"] = trial.advertised
 			}
@@ -84,7 +84,7 @@ func TestIncompatibleSharedHelloRepliesBeforeJoin(t *testing.T) {
 		return nil, write()
 	}
 	service, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{Admit: admit})
-	for _, version := range []int{2, 4} {
+	for _, version := range []int{2, 3} {
 		p, _, err := connectConversationFixture(t, ctx, service.local, pin, credential, deviceConversationProtocol)
 		if err != nil {
 			t.Fatal(err)
@@ -94,7 +94,7 @@ func TestIncompatibleSharedHelloRepliesBeforeJoin(t *testing.T) {
 		}
 		p.send(map[string]any{"type": "hello", "request_id": 1, "version": version})
 		reply := p.read("hello_reply")
-		if len(reply) != 5 || reply["version"] != float64(3) || reply["result"] != "invalid" ||
+		if len(reply) != 5 || reply["version"] != float64(4) || reply["result"] != "invalid" ||
 			reply["reason"] != "unsupported_version" || reply["request_id"] != float64(1) {
 			t.Fatalf("incompatible version %d returned %v", version, reply)
 		}
@@ -148,7 +148,7 @@ func TestPendingIncompatibleHelloDoesNotReserveSharedMedia(t *testing.T) {
 	}
 	good.read("status")
 
-	bad.send(map[string]any{"type": "hello", "request_id": 1, "version": 4})
+	bad.send(map[string]any{"type": "hello", "request_id": 1, "version": 3})
 	if reply := bad.read("hello_reply"); reply["reason"] != "unsupported_version" {
 		t.Fatalf("invalid version reply: %v", reply)
 	}
@@ -158,7 +158,7 @@ func TestPendingIncompatibleHelloDoesNotReserveSharedMedia(t *testing.T) {
 
 func assertConfirmationStreamClosed(t *testing.T, p protectedConversationPeer) {
 	t.Helper()
-	if line, err := p.reader.ReadBytes('\n'); err == nil {
+	if line, err := p.reader.Message(); err == nil {
 		t.Fatalf("unauthorized or incompatible peer received %s", line)
 	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 		t.Fatal("unauthorized or incompatible peer remained connected")

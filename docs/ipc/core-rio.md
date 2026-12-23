@@ -4,7 +4,7 @@
 
 Integration holds the verified Core attachment and interprets simulator
 bindings. It publishes scoped context and tools to Rio over the
-[voice relay](rio-voice-v3.md#dcs-core-relay). The retired `--connect-core`
+[voice relay](rio-voice-v4.md#dcs-core-relay). The retired `--connect-core`
 flag cannot establish this route. The local HTTP and WebSocket contracts
 below remain available to Core clients and compatibility fixtures. References
 to Rio in direct exchanges identify the protocol peer role.
@@ -122,9 +122,9 @@ carries it in `data`, and the shared relay in `output.data`. The proof stays
 outside that result. The [context endpoint](../../contracts/context.schema.json)
 retains its own query envelope. Upgrade Core and Rio together. Legacy
 `display` responses fail validation. The shared mission clock can also complete from
-[qualified observations](rio-voice-v3.md#mapped-query-completion). The [Activity decision](../adr/activity-capability-and-client-boundaries.md#provider-authority)
+[qualified observations](rio-voice-v4.md#mapped-query-completion). The [Activity decision](../adr/activity-capability-and-client-boundaries.md#provider-authority)
 assigns authority. The [World Model](../specs/world-model-observations.md)
-owns observation semantics. The [relay procedure](rio-voice-v3.md#mapped-query-completion)
+owns observation semantics. The [relay procedure](rio-voice-v4.md#mapped-query-completion)
 owns admission and settlement.
 
 A successful read returns exactly one result object R. For example, with
@@ -270,7 +270,7 @@ evidence of a change.
 
 For shared DCS [condition alerts](../specs/interaction-model.md#condition-alerts),
 Rio evaluates qualified Core observations that Integration forwards through
-the [World Model exchange](rio-voice-v3.md#world-model-exchange). Rio sets
+the [World Model exchange](rio-voice-v4.md#world-model-exchange). Rio sets
 the warning baseline and announces observed transitions to lit. Resolving
 an alternate airfield for an alert leaves steering unchanged.
 
@@ -508,7 +508,7 @@ Integration assigns a fresh scope when mission, generation or player
 revision changes. Rio checks the original scope before admitting pending
 work. It cannot reuse stale context or replay an old action. Already-sent
 outcomes retain their original operation identity. See the
-[scoped relay](rio-voice-v3.md#dcs-core-relay) for ordering and validity.
+[scoped relay](rio-voice-v4.md#dcs-core-relay) for ordering and validity.
 
 ### Mission reference queries
 
@@ -911,7 +911,7 @@ estimate already eligible at drain. It omits the field when no eligible
 marker exists. An explicit zero requires evidence that the played prefix is
 zero. A checkpoint supports partial truncation only. Exact playback
 completion cannot be inferred from a checkpoint or mixer drain.
-Windows Integration's [v3 normal playback completion](rio-voice-v3.md) uses a
+Windows Integration's [v4 normal playback completion](rio-voice-v4.md) uses a
 separate CPAL timing estimate. Core terminal and checkpoint semantics remain as
 defined here.
 
@@ -996,7 +996,7 @@ mirror of current callability state.
 Direct clients that maintain a capability mirror should request a snapshot at
 session start and request another if snapshot or delta sequence numbers become
 invalid. Go Rio receives scoped capabilities and context in Integration's
-[DCS Core publications](rio-voice-v3.md#dcs-core-relay).
+[DCS Core publications](rio-voice-v4.md#dcs-core-relay).
 
 - `capability_request` asks Core to send a fresh snapshot.
 - `capability_snapshot` publishes the full current set of `CallabilityEntry` records.
@@ -1039,7 +1039,7 @@ Newer buffered telemetry can follow it while the snapshot supplies source health
 Go Rio does not open this SSE stream or fetch Core snapshots. After attachment
 loss, Integration authenticates a new connection and publishes freshly verified
 context and capabilities. Recovery never replays invocations. See the
-[DCS Core relay](rio-voice-v3.md#dcs-core-relay) for withdrawal and replacement
+[DCS Core relay](rio-voice-v4.md#dcs-core-relay) for withdrawal and replacement
 on a surviving attachment.
 
 Direct SSE clients use these replay rules with `Last-Event-ID`.
@@ -1180,7 +1180,7 @@ The [supervisor tests](../../crates/kiki-runtime/src/supervisor/process.rs)
 retain `inject_core_network_env` under `#[cfg(test)]` to exercise dial-host
 normalization for compatibility clients. These test URLs are not production
 launch instructions. Supervised Go Rio receives scoped publications from
-Integration over the [verified relay](rio-voice-v3.md#dcs-core-relay).
+Integration over the [verified relay](rio-voice-v4.md#dcs-core-relay).
 Core validates calls against its current binding before execution.
 
 ## Invariants & Edge Cases

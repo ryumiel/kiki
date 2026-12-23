@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bytes"
 	"encoding/json"
 	"net"
 )
@@ -12,7 +11,7 @@ const fixtureTrainingClearance = "Gunfighter One One, Navy Fallon Tower. Wind th
 func fixtureReadUntil(p peer, kind string, accept func(object) bool) object {
 	p.t.Helper()
 	for {
-		line, err := readLine(p.r)
+		line, err := p.readRaw()
 		var message object
 		if err != nil || json.Unmarshal(line, &message) != nil {
 			p.t.Fatalf("waiting for %s: %v (%s)", kind, err, line)
@@ -65,7 +64,7 @@ type reproClaimedPCMConn struct {
 }
 
 func (c *reproClaimedPCMConn) Write(b []byte) (int, error) {
-	if c.gated || !bytes.Contains(b, []byte(`"type":"output_audio"`)) {
+	if c.gated || !isOutputFrame(b, 0, -1) {
 		return c.Conn.Write(b)
 	}
 	c.gated = true

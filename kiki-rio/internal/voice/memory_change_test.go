@@ -364,7 +364,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		}
 		p.read("capability_availability")
 	} else {
-		p, snap = joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+		p, snap = joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 4})
 		expectSharedFrame(p, "conversation_ready", snap, "0")
 	}
 	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})

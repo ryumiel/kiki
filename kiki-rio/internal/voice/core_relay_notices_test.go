@@ -1,11 +1,8 @@
 package voice
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"slices"
@@ -71,35 +68,32 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	var traffic bytes.Buffer
-	p := peer{t, conn, bufio.NewReaderSize(io.TeeReader(conn, &traffic), maxLine)}
+	p := upgradePeer(t, conn)
 	if condition || timer {
-		defer func() {
-			invokes := 0
-			scanner := bufio.NewScanner(&traffic)
-			scanner.Buffer(nil, maxLine)
-			for scanner.Scan() {
-				var frame object
-				if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
-					t.Fatal(err)
-				}
-				if frame["type"] == "core_relay_invoke" {
-					invokes++
-				}
+		invokes := 0
+		p.c.(*socketPeer).observe = func(raw []byte) {
+			var frame object
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				t.Fatal(err)
 			}
+			if frame["type"] == "core_relay_invoke" {
+				invokes++
+			}
+		}
+		defer func() {
 			want := 0
 			if timer {
 				want = 1
 			}
-			if scanner.Err() != nil || invokes != want {
-				t.Errorf("relay invocations %d, scan %v", invokes, scanner.Err())
+			if invokes != want {
+				t.Errorf("relay invocations %d, want %d", invokes, want)
 			}
 		}()
 	}
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature,
 		coreActivityFeature, coreRelayNoticeFeature}
 	features = append(features, coreRelayRecordsFeature, worldFeature, missionTimerFeature)
-	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": features})
+	p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": features})
 	hello := p.read("hello_reply")
 	if features := hello["optional_features"].([]any); !slices.Contains(features, coreRelayNoticeFeature) || !slices.Contains(features, coreRelayRecordsFeature) || !slices.Contains(features, missionTimerFeature) {
 		t.Fatal(hello)
@@ -130,7 +124,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	var op any
 	var scope object
 	for op == nil || scope == nil {
-		raw, err := readLine(p.r)
+		raw, err := p.readRaw()
 		var message object
 		if err != nil || json.Unmarshal(raw, &message) != nil {
 			t.Fatalf("waiting for start and scope: %v (%s)", err, raw)
@@ -295,7 +289,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		}
 		p.send(object{"type": "heartbeat"})
 		for {
-			raw, err := readLine(p.r)
+			raw, err := p.readRaw()
 			var m object
 			if err != nil || json.Unmarshal(raw, &m) != nil {
 				t.Fatal(err)

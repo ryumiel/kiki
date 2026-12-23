@@ -22,7 +22,7 @@ installation. Keep the host key and client credentials in current-user
 platform secret storage through DPAPI on Windows or the local login Keychain
 on macOS. Rio retains only credential verifiers and the state
 needed for enrollment and reconnect. Issuing a code remains a same-user local
-management action. The [protected entry guide](../ipc/rio-voice-v3.md#protected-entry)
+management action. The [protected entry guide](../ipc/rio-voice-v4.md#protected-entry)
 and [lifecycle guide](../ipc/rio-local-lifecycle.md#issue-a-pairing-code) own the
 wire and admission details.
 

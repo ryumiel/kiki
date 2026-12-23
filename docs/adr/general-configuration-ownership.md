@@ -59,7 +59,7 @@ record. Revoking a peer cannot retract information it has already read.
 
 Rio initializes the [record](../arch/rio-boundary.md#general-configuration)
 before the first client attaches. An author can register tools or Restore
-without supplying prompts. The [editing protocol](../ipc/rio-voice-v3.md#shared-general-settings)
+without supplying prompts. The [editing protocol](../ipc/rio-voice-v4.md#shared-general-settings)
 does not control ownership. Clients still publishing instructions must
 update before using realtime General. Existing files remain untouched.
 Keep the [preference retirement gate](../tools/kiki-cli-memory.md#proposed-removal-after-settings-cutover)

@@ -10,7 +10,6 @@ import { validateIntegrationAdminContract } from "./validate-integration-admin-c
 import { validateNativeClientContract } from "./validate-native-client-contract.cjs";
 import { validateRemoteClientContract } from "./validate-remote-client-contract.cjs";
 import { validateRioLocalLifecycleContract } from "./validate-rio-local-lifecycle.cjs";
-import { validateRioVoiceV3Contract } from "./validate-rio-voice-v3.cjs";
 import { validateRioVoiceV4Contract } from "./validate-rio-voice-v4.cjs";
 
 const rootDir = path.resolve(import.meta.dirname, "../..");
@@ -224,7 +223,6 @@ const run = () => {
     throw new Error("Playback checkpoint must be terminal-only");
   }
   validateNativeClientContract();
-  validateRioVoiceV3Contract();
   validateRioVoiceV4Contract();
   validateCharacterAVContract();
   validateFile(

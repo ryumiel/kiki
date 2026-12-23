@@ -4,7 +4,7 @@
 
 This guide covers the retained same-Mac v2 compatibility contract and
 the native WebView commands. For current Go Rio sessions see the
-[v3 voice protocol](rio-voice-v3.md) and [remote client guide](remote-client.md).
+[v4 voice protocol](rio-voice-v4.md) and [remote client guide](remote-client.md).
 The desktop Rust device component has bounded CPAL capture/playback and conservative
 macOS timing. The direct provider adapter has local fake qualification and the
 Rust worker/Rio gateway/Core simulation path has offline actual-peer qualification.
@@ -78,7 +78,7 @@ a boolean `value` and returns the applied value on confirmation. A stale
 attachment cannot change the setting. The WebView reads the current value when
 the settings screen opens and offers a fresh read after an unconfirmed write.
 
-See the [protected conversation protocol](rio-voice-v3.md#command-confirmation-default)
+See the [protected conversation protocol](rio-voice-v4.md#command-confirmation-default)
 for the feature and authorization rules.
 
 ## Shared Rio activities
@@ -90,7 +90,7 @@ revision. A paired observer uses this command while the current voice owner
 keeps microphone input, PTT, and playback. **DCS 활동 종료** returns the shared
 conversation to General without stopping the simulator or Integration.
 
-See [shared activity selection](rio-voice-v3.md#shared-activity-selection)
+See [shared activity selection](rio-voice-v4.md#shared-activity-selection)
 for recovery and revision rules.
 
 ## Conversation mode reporting
@@ -99,7 +99,7 @@ The [native transport decision](../adr/native-client-transport.md) requires one
 supported version shared by Rio and the client. The schema/profile implement v2
 mode reporting for the [General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
 The client projects the accepted mode and preserves explicit voice recovery.
-The [v3 voice protocol](rio-voice-v3.md) defines current Go Rio behavior.
+The [v4 voice protocol](rio-voice-v4.md) defines current Go Rio behavior.
 
 Rio alone selects mode. A successful dedicated `hello_reply` binds that mode to
 the attachment before service authorization or device preparation. Each status
@@ -118,7 +118,7 @@ wire or incompatible handshake closes with guidance to update both peers. No
 old-version support, negotiation, or fallback decoder is provided.
 
 The [Training behavior spec](../specs/radio-training.md) owns drill and timing
-requirements. Current Go Rio uses the [v3 protocol](rio-voice-v3.md).
+requirements. Current Go Rio uses the [v4 protocol](rio-voice-v4.md).
 
 ## Local connection and trust
 
@@ -513,7 +513,7 @@ A General contract representation instead binds General in hello and status:
 ```
 
 These examples describe the v2 contract. The current service uses
-[v3](rio-voice-v3.md).
+[v4](rio-voice-v4.md).
 
 ### Complete input
 

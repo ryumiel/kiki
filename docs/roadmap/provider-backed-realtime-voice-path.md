@@ -21,7 +21,7 @@ The shipped same-Mac composition implements that boundary while retaining existi
 
 ## Migration to the shared client protocol
 
-Both desktop roles use Go Rio v3. Integration publishes scoped Core
+Both desktop roles use Go Rio v4. Integration publishes scoped Core
 capabilities. The [Kiki Rio delivery roadmap](kiki-rio.md) lists the remaining
 live-provider and hardware checks. Keyless loopback verifies transport only.
 
@@ -78,7 +78,7 @@ Remaining DCS and provider qualification proceeds in this order:
 4. Expand the realtime tool catalog only with verified handlers and correlated results;
    full COMMS/Jester parity is outside the initial native-client scope.
 
-The [v3 voice contract](../ipc/rio-voice-v3.md) owns current client
+The [v4 voice contract](../ipc/rio-voice-v4.md) owns current client
 connections and bounded behavior.
 Do not add LAN client discovery, dynamic negotiation, durable history or a native
 worker without a demonstrated requirement. Native WebRTC remains an alternative

@@ -19,7 +19,7 @@ Airbridge is not a delivery or acceptance dependency.
 [Rio boundary](../arch/rio-boundary.md) owns topology and trust boundaries;
 [Rio boundary](../arch/rio-boundary.md) owns internal seams and current limits.
 
-For macOS Frontend v3, see the [Rio voice v3 lifecycle](../ipc/rio-voice-v3.md#provider-and-client-migration-requirements)
+For macOS Frontend v4, see the [Rio voice v4 lifecycle](../ipc/rio-voice-v4.md#provider-and-client-migration-requirements)
 for End, detachment and reconnect behavior by mode.
 
 The initial scope is one same-user client on the same Mac as Rio, one active

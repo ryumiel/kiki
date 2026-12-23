@@ -112,7 +112,7 @@ fn file_audio_frontend_driver() {
     let output = PathBuf::from(std::env::var_os("KIKI_FILE_AUDIO_PCM").expect("owned sink"));
     assert_eq!(output.parent(), Some(root.as_path()));
     file_audio::install(root.join("input.wav"), output).expect("install file devices");
-    let endpoint = Endpoint::ProtectedV3(address, profile);
+    let endpoint = Endpoint::ProtectedV4(address, profile);
     let client = crate::client::ClientState::transport_fixture(endpoint.label());
     let mut initial = client.snapshot();
     initial.selected_input = Some(file_audio::INPUT.into());

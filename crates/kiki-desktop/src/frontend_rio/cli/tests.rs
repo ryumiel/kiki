@@ -145,7 +145,7 @@ async fn cli_preview_cancel_confirm_and_replacement() -> io::Result<()> {
 }
 
 async fn exercise_original(binary: &Path, original: &Ready) -> io::Result<StopPreview> {
-    let voice = attach_fixture_voice(original).await?;
+    let voice = bounded(crate::voice_fixture::attach(original.address)).await?;
     let canceled = fixture_preview(binary, original).await?;
     let roster_displayed =
         canceled.text.contains("Unpaired voice attachment") && canceled.text.contains(IMPACT);
@@ -177,21 +177,4 @@ async fn exercise_original(binary: &Path, original: &Ready) -> io::Result<StopPr
 
 async fn fixture_preview(binary: &Path, expected: &Ready) -> io::Result<StopPreview> {
     StopPreview::open_selected(binary, Some(&expected.instance)).await
-}
-
-async fn attach_fixture_voice(ready: &Ready) -> io::Result<BufReader<tokio::net::TcpStream>> {
-    bounded(async {
-        let mut voice = BufReader::new(tokio::net::TcpStream::connect(ready.address).await?);
-        voice
-            .write_all(b"{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n")
-            .await?;
-        let mut reply = String::new();
-        voice.read_line(&mut reply).await?;
-        let reply: serde_json::Value = serde_json::from_str(&reply)?;
-        if reply["type"] != "hello_reply" {
-            return Err(io::Error::other("Fixture voice client was not admitted"));
-        }
-        Ok(voice)
-    })
-    .await
 }

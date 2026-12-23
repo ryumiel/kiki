@@ -68,7 +68,7 @@ enum Endpoint {
 }
 
 pub(super) fn parse_listener(line: &str) -> Option<SocketAddr> {
-    line.strip_prefix("Kiki Rio v3 listening on ")?
+    line.strip_prefix("Kiki Rio v4 listening on ")?
         .parse::<SocketAddr>()
         .ok()
         .filter(|address| address.ip().is_loopback() && address.port() != 0)
@@ -368,11 +368,11 @@ pub(super) fn retired() -> io::Error {
 #[tokio::test]
 async fn retirement_fences_a_previously_read_address() {
     let launch = ForegroundLaunch::new(None, ForegroundRoute::Voice);
-    launch.observe_stdout("Kiki Rio v3 listening on 127.0.0.1:7202");
+    launch.observe_stdout("Kiki Rio v4 listening on 127.0.0.1:7202");
     let address = launch.address().await.unwrap();
     assert!(launch.while_listening(address, || ()).is_ok());
     launch.retire();
-    launch.observe_stdout("Kiki Rio v3 listening on 127.0.0.1:7202");
+    launch.observe_stdout("Kiki Rio v4 listening on 127.0.0.1:7202");
     assert_eq!(
         launch
             .while_listening(address, || panic!("retired launch dialed"))
@@ -427,7 +427,7 @@ async fn retired_verified_connection_rejects_old_effect() {
     let launch = ForegroundLaunch::new(Some(RioProvider::OpenAi), ForegroundRoute::Voice);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = listener.local_addr().unwrap();
-    launch.observe_stdout(&format!("Kiki Rio v3 listening on {endpoint}"));
+    launch.observe_stdout(&format!("Kiki Rio v4 listening on {endpoint}"));
     let stream = TcpStream::connect(endpoint).await.unwrap();
     let (_, instance, retirement) = launch.connection(stream).unwrap().into_parts();
     assert_eq!(instance, launch.voice().unwrap().status().unwrap().launch);
@@ -470,11 +470,11 @@ fn retirement_drops_lifetime_once_and_rejects_late_writer() {
 #[tokio::test]
 #[ignore = "requires the staged Go sidecar and uses no usable credentials"]
 async fn owned_dcs_reports_local_credentials_on_its_verified_start_reply() {
-    use crate::runtime::rio_v3_attachment::Framed;
+    use crate::runtime::rio_v3_attachment::VoicePeer;
     use serde_json::{json, Value};
     use std::time::Duration;
 
-    async fn reply(peer: &mut Framed, kind: &str, id: u64) -> Value {
+    async fn reply(peer: &mut VoicePeer, kind: &str, id: u64) -> Value {
         loop {
             let message = peer.read().await.unwrap();
             if message["type"] == kind && message["request_id"] == id {
@@ -505,8 +505,8 @@ async fn owned_dcs_reports_local_credentials_on_its_verified_start_reply() {
                 .await
                 .unwrap()
                 .into_parts();
-            let mut peer = Framed::from_owned_stream(stream, retirement);
-            peer.send(&json!({"type":"hello","request_id":1,"version":3,
+            let mut peer = VoicePeer::owned(stream,retirement).await.unwrap();
+            peer.send(&json!({"type":"hello","request_id":1,"version":4,
                 "optional_features":["base-definition/1","general-definition/1","voice-handoff/1"]}))
                 .await
                 .unwrap();
@@ -547,7 +547,7 @@ async fn owned_dcs_reports_local_credentials_on_its_verified_start_reply() {
 #[ignore = "requires a staged Go sidecar and an isolated credential-free startup profile"]
 async fn integration_grok_reads_its_profile_and_rejects_the_retired_direct_route() {
     use crate::configuration::ConfigurationOwner;
-    use crate::runtime::rio_v3_attachment::Framed;
+    use crate::runtime::rio_v3_attachment::VoicePeer;
     use serde_json::json;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -584,7 +584,7 @@ async fn integration_grok_reads_its_profile_and_rejects_the_retired_direct_route
         .replace_rio_preferences(&serde_json::to_vec(&preferences).unwrap())
         .unwrap();
 
-    async fn hello(manager: &super::ProcessManager) -> io::Result<Framed> {
+    async fn hello(manager: &super::ProcessManager) -> io::Result<VoicePeer> {
         let (socket, _, retirement) = manager
             .connect_integration_foreground_rio()
             .await?
@@ -594,8 +594,8 @@ async fn integration_grok_reads_its_profile_and_rejects_the_retired_direct_route
         } else {
             "dcs"
         };
-        let mut peer = Framed::from_owned_stream(socket, retirement);
-        peer.send(&json!({"type":"hello","request_id":1,"version":3}))
+        let mut peer = VoicePeer::owned(socket, retirement).await.unwrap();
+        peer.send(&json!({"type":"hello","request_id":1,"version":4}))
             .await?;
         let response = peer.read().await?;
         assert_eq!(response["type"], "hello_reply");

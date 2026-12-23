@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"net"
@@ -20,8 +19,8 @@ func joinVoiceHandoff(t *testing.T, ln net.Listener, role string) (peer, object)
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{voiceHandoffFeature}})
+	p := upgradePeer(t, conn)
+	p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{voiceHandoffFeature}})
 	h := p.read("hello_reply")
 	features, _ := h["optional_features"].([]any)
 	if len(features) != 1 || !slices.Contains(features, any(voiceHandoffFeature)) {
@@ -94,7 +93,7 @@ func TestSharedVoiceHandoffRequiresCompatibleOwner(t *testing.T) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &sharedFixtureListener{Listener: ln}
 	}, nil, func(*serviceConfig) {})
-	a, ref := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	a, ref := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 4})
 	expectSharedFrame(a, "conversation_ready", ref, "0")
 	b, observed := joinVoiceHandoff(t, f.ln, "observer")
 	b.send(selectVoiceRequest(observed, 2))

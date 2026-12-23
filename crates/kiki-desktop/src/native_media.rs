@@ -2506,7 +2506,7 @@ impl DeviceMedia {
         self.output = Some(PlaybackSession::test_started(operation, output, rate)?);
         Ok(())
     }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn test_drain_output(&mut self, device_frames: usize) {
         let session = self.output.as_mut().expect("test output admitted");
         session

@@ -88,10 +88,18 @@ console.log(
 );
 verify("./internal/voice", [
   "TestDCSNativeFixture",
-  "TestHostedFallonSpokenTransition",
+  // Rio now hosts the Fallon lesson. Exercise its spoken briefing and
+  // playback in both paired and standalone sessions, plus retirement.
+  "TestTrainingProduct",
+  "TestRioTrainingEnd",
+  "TestRioTrainingDispatchRetirement",
+  "TestRioTrainingCanceledBrief",
+  "TestRioTrainingLateSynthesisFailure",
+  "TestRioTrainingDeadline",
   "TestRealtimeNullEndDisposesPendingSetup",
   "TestRealtimeProviderLossAbortsWhileFinalIsQueued",
 ]);
+// Keep the phase identifier consumed by the Apple qualification report.
 console.log(
   "PASS authenticated simulated Core outcomes, hosted Fallon briefing and voice retirement",
 );

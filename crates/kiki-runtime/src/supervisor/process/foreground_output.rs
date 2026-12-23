@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 #[cfg(any(windows, target_os = "macos"))]
-const LISTENING_PREFIX: &str = "Kiki Rio v3 listening on ";
+const LISTENING_PREFIX: &str = "Kiki Rio v4 listening on ";
 
 #[cfg(windows)]
 const FIXTURE_STDERR_WRITTEN: &str = "foreground fixture completed its stderr write";
@@ -40,18 +40,19 @@ fn accepts_only_a_numeric_loopback_listener_with_a_port() {
     let mut child = ForegroundEndpoint::default();
     for line in [
         "hello_reply",
+        "Kiki Rio v3 listening on 127.0.0.1:7202",
         "KIKI_RIO_VOICE unrelated openai ready",
-        "Kiki Rio v3 listening on localhost:7202",
-        "Kiki Rio v3 listening on 0.0.0.0:7202",
-        "Kiki Rio v3 listening on 127.0.0.1:0",
-        "Kiki Rio v3 listening on [::]:7202",
-        "Kiki Rio v3 listening on [::1]:7202 trailing text",
+        "Kiki Rio v4 listening on localhost:7202",
+        "Kiki Rio v4 listening on 0.0.0.0:7202",
+        "Kiki Rio v4 listening on 127.0.0.1:0",
+        "Kiki Rio v4 listening on [::]:7202",
+        "Kiki Rio v4 listening on [::1]:7202 trailing text",
     ] {
         child.observe_stdout(line);
         assert_eq!(child, ForegroundEndpoint::Waiting, "{line}");
     }
 
-    child.observe_stdout("Kiki Rio v3 listening on [::1]:7202");
+    child.observe_stdout("Kiki Rio v4 listening on [::1]:7202");
     assert_eq!(
         child,
         ForegroundEndpoint::Listening("[::1]:7202".parse().unwrap())
@@ -61,7 +62,7 @@ fn accepts_only_a_numeric_loopback_listener_with_a_port() {
 #[test]
 fn duplicate_address_is_idempotent_and_conflicting_address_revokes() {
     let mut child = ForegroundEndpoint::default();
-    let first = "Kiki Rio v3 listening on 127.0.0.1:7202";
+    let first = "Kiki Rio v4 listening on 127.0.0.1:7202";
     child.observe_stdout(first);
     child.observe_stdout(first);
     assert_eq!(
@@ -69,7 +70,7 @@ fn duplicate_address_is_idempotent_and_conflicting_address_revokes() {
         ForegroundEndpoint::Listening("127.0.0.1:7202".parse().unwrap())
     );
 
-    child.observe_stdout("Kiki Rio v3 listening on 127.0.0.1:7203");
+    child.observe_stdout("Kiki Rio v4 listening on 127.0.0.1:7203");
     child.observe_stdout(first);
     assert_eq!(child, ForegroundEndpoint::Revoked);
 }
@@ -80,8 +81,8 @@ fn retired_child_cannot_publish_or_overwrite_its_successor() {
     old_child.revoke();
 
     let mut new_child = ForegroundEndpoint::default();
-    new_child.observe_stdout("Kiki Rio v3 listening on 127.0.0.1:7203");
-    old_child.observe_stdout("Kiki Rio v3 listening on 127.0.0.1:7202");
+    new_child.observe_stdout("Kiki Rio v4 listening on 127.0.0.1:7203");
+    old_child.observe_stdout("Kiki Rio v4 listening on 127.0.0.1:7202");
     assert_eq!(old_child, ForegroundEndpoint::Revoked);
     assert_eq!(
         new_child,
@@ -196,13 +197,13 @@ fn foreground_stdout_child() {
     assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
     writeln!(
         std::io::stderr().lock(),
-        "Kiki Rio v3 listening on 127.0.0.1:7203"
+        "Kiki Rio v4 listening on 127.0.0.1:7203"
     )
     .unwrap();
     writeln!(std::io::stdout().lock(), "{FIXTURE_STDERR_WRITTEN}").unwrap();
     writeln!(
         std::io::stdout().lock(),
-        "Kiki Rio v3 listening on 127.0.0.1:7202"
+        "Kiki Rio v4 listening on 127.0.0.1:7202"
     )
     .unwrap();
 }
@@ -411,7 +412,7 @@ async fn retired_or_exited_child_cannot_dial_a_reused_port() {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{ForegroundEndpoint, LISTENING_PREFIX};
-    use crate::runtime::rio_v3_attachment::Framed;
+    use crate::runtime::rio_v3_attachment::VoicePeer;
     use serde_json::json;
     use std::{
         io::{self, BufRead, BufReader},
@@ -548,9 +549,9 @@ mod macos {
             drop(other_stream);
             other.stop_rio().unwrap();
 
-            let mut wire = Framed::from_stream(stream);
+            let mut wire = VoicePeer::client(stream).await.unwrap();
             tokio::time::timeout(TIMEOUT, async {
-                wire.send(&json!({"type":"hello","request_id":1,"version":3}))
+                wire.send(&json!({"type":"hello","request_id":1,"version":4}))
                     .await
                     .unwrap();
                 assert_eq!(wire.read().await.unwrap()["type"], "hello_reply");

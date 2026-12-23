@@ -2,13 +2,14 @@
 
 ## Purpose
 
-Kiki Desktop streams PTT-gated audio from the pilot's microphone to Rio for voice recognition. Each steady-state PTT session begins with a `ptt_start` JSON frame that carries channel context (radio, frequency, recipient) sourced from the `WorldModel`; subsequent binary audio frames reuse that session context on the Rio side.
+Supervised Integration verifies the Rio child and upgrades its loopback
+connection to `ws://<numeric-loopback>:<port>/voice`. The child reports its
+bound address at launch. [Voice v4](rio-voice-v4.md) orders PTT controls and
+binary PCM on that connection.
 
-The same audio WebSocket is also used by the runtime fallback sender when local Vosk recognition
-fails or is unavailable. That fallback path sends metadata first, then the same binary
-`audio_capture` frames used by the steady-state PTT stream.
-
-This is a **separate WebSocket pathway** from the Core-Rio IPC (port 7200). Kiki Desktop connects directly to Rio's audio server.
+The remaining sections describe legacy Rust senders and playback fixtures.
+The port 8080 table, PTT diagram, fallback and checkpoint procedures do
+not establish a supported Go listener.
 
 ## Contract(s)
 
@@ -18,6 +19,8 @@ This is a **separate WebSocket pathway** from the Core-Rio IPC (port 7200). Kiki
 - **Wire Contract Fixtures**: `contracts/fixtures/` — shared binary `.bin` fixtures + `manifest.json` checked by the Rust codec tests and contract validator (see `contracts/fixtures/README.md`)
 
 ## Transport
+
+Legacy Rust sender configuration:
 
 | Parameter | Value |
 |-----------|-------|
@@ -29,7 +32,7 @@ This is a **separate WebSocket pathway** from the Core-Rio IPC (port 7200). Kiki
 
 The fallback URL includes an explicit `/` before the authentication query.
 Omitting it can produce an invalid WebSocket HTTP request target when the token
-is appended. Rio accepts both the root and `/audio` paths.
+is appended. The two legacy senders target different paths.
 
 The Rust request-line regression runs in the normal suite.
 
@@ -115,6 +118,8 @@ Current resolution behavior in the press path:
 ## Sequences
 
 ### PTT Press -> Audio Stream
+
+This legacy sequence uses the port 8080 sender.
 
 ```
 Joystick ──button press──► PttHandler ──PttEvent::Pressed(slot)──► PTT Event Loop
@@ -217,7 +222,7 @@ matched-route capture and the observations above are still needed.
 
 ## Conversation control boundary
 
-Rio now forwards accepted PCM through the optional media surface of its selected provider
+The legacy design forwards accepted PCM through the optional media surface of its selected provider
 adapter. `ConversationSession` owns first-press/release handling, a bounded held-PTT deadline,
 and interruption requests; the provider adapter owns wire response creation and cancellation.
 Kiki Integration voice retains the fallback/SystemAgent routing.
@@ -231,8 +236,8 @@ class alone supplies no station or radio identity. The
 owns baseline content, bounds and source qualification.
 The [deployment matrix](../arch/rio-boundary.md#deployment-and-resource-matrix)
 describes the local-runtime consumers of this protocol. Kiki Frontend voice
-allocates no listener/output for it or Core audio socket. JSON chunk encoding is
-retained alongside binary audio.
+allocates no listener/output for it or Core audio socket. Voice v4 accepts
+PCM only in binary messages.
 
 The accepted native-client direction puts microphone, playback and client transport
 in Kiki's Rust desktop client layer, presentation in its Tauri frontend, and the

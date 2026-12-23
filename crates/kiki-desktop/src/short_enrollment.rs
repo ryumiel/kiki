@@ -272,7 +272,7 @@ mod tests {
             "2345-abcd",
             "2345-ABCO",
             "2345-ABCD\n",
-            "tls+v3://127.0.0.1:7202/2345-ABCD",
+            "wss://127.0.0.1:7202/voice/2345-ABCD",
         ] {
             assert!(!valid_scan_code(other));
         }

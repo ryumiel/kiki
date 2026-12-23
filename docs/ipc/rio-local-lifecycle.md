@@ -149,7 +149,7 @@ this PowerShell example. Core uses `7202` for its audio WebSocket by default.
 
 ```powershell
 $rioPort = 17202
-.\kiki-integration.exe --protected-rio "tls+v3://127.0.0.1:$rioPort" --local-rio-profile home-rio
+.\kiki-integration.exe --protected-rio "wss://127.0.0.1:$rioPort/voice" --local-rio-profile home-rio
 ```
 
 Selecting **Start or reuse local Rio** reuses the ready instance if its profile
@@ -177,7 +177,7 @@ the saved LAN listener is unavailable. Revocation uses the instance and installa
 ID from the displayed list. A paired remote connection cannot use these
 host-local controls.
 
-The code starts a [protected entry](rio-voice-v3.md#protected-entry). For a
+The code starts a [protected entry](rio-voice-v4.md#protected-entry). For a
 remote client, use the address from `lan-status` with the code from `pair-code`.
 Stop still requires the local authority and sequence above.
 
@@ -191,7 +191,7 @@ instance ID in `command_confirmation_default_get` or
 Only the set operation includes a boolean `value`. Rio replies with
 `command_confirmation_default_reply`, the same instance and version, and
 `result: "ok"` with the current boolean or `result: "unavailable"` with no
-value. See the [conversation wire guide](rio-voice-v3.md#command-confirmation-default)
+value. See the [conversation wire guide](rio-voice-v4.md#command-confirmation-default)
 for the shared setting's behavior.
 
 ## List or revoke a paired installation
@@ -260,7 +260,7 @@ before changing an active binding.
 LAN is off for a new protected profile. Rio restores the selected binding
 when it restarts. If it cannot bind that address, the local listener remains
 available and LAN status reports `unavailable`. A LAN listener accepts only
-[protected pairing and v3 traffic](rio-voice-v3.md#protected-entry).
+[protected pairing and v4 traffic](rio-voice-v4.md#protected-entry).
 Disabling LAN fences new LAN admission and retires its pending and active
 transports before confirming success. Pairings, the local listener, and the
 General conversation survive. A storage error or unconfirmed retirement
@@ -281,7 +281,7 @@ advertisement without `addr`, enter the address manually.
 Selecting a service supplies the endpoint to the manual enrollment flow.
 Rio continues to check invitation
 availability even if a client still sees a cached advertisement. See
-[the client procedure](remote-client.md#iphone-v3-on-a-paired-rio-host).
+[the client procedure](remote-client.md#iphone-v4-on-a-paired-rio-host).
 
 The protected voice service selects one connection for media at a time.
 Other protected shared connections can follow the conversation as observers.

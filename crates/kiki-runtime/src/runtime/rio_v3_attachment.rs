@@ -1,99 +1,35 @@
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 use crate::supervisor::process::VoiceStatusUpdate;
 
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const MAX_FRAME_SAMPLES: usize = 480;
 
-fn encode_bytes(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let a = chunk[0];
-        let b = chunk.get(1).copied().unwrap_or(0);
-        let c = chunk.get(2).copied().unwrap_or(0);
-        out.push(BASE64[(a >> 2) as usize] as char);
-        out.push(BASE64[(((a & 3) << 4) | (b >> 4)) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            BASE64[(((b & 15) << 2) | (c >> 6)) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            BASE64[(c & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-pub(crate) fn encode_pcm(samples: &[i16]) -> String {
-    encode_bytes(
-        &samples
-            .iter()
-            .flat_map(|s| s.to_le_bytes())
-            .collect::<Vec<_>>(),
-    )
-}
-
-pub(crate) fn decode_pcm(encoded: &str) -> Option<Vec<i16>> {
-    if encoded.is_empty()
-        || !encoded.len().is_multiple_of(4)
-        || encoded.len() > 4 * (MAX_FRAME_SAMPLES * 2).div_ceil(3)
-    {
+pub(crate) fn decode_pcm(value: &Value) -> Option<Vec<i16>> {
+    let samples = value.as_array()?;
+    if !(1..=MAX_FRAME_SAMPLES).contains(&samples.len()) {
         return None;
     }
-    let mut bytes = Vec::new();
-    for chunk in encoded.as_bytes().as_chunks::<4>().0.iter() {
-        let value = |b| BASE64.iter().position(|&x| x == b).map(|v| v as u8);
-        let a = value(chunk[0])?;
-        let b = value(chunk[1])?;
-        bytes.push((a << 2) | (b >> 4));
-        if chunk[2] != b'=' {
-            let c = value(chunk[2])?;
-            bytes.push((b << 4) | (c >> 2));
-            if chunk[3] != b'=' {
-                bytes.push((c << 6) | value(chunk[3])?);
-            }
-        } else if chunk[3] != b'=' {
-            return None;
-        }
-    }
-    if bytes.is_empty()
-        || !bytes.len().is_multiple_of(2)
-        || bytes.len() > MAX_FRAME_SAMPLES * 2
-        || encode_bytes(&bytes) != encoded
-    {
-        return None;
-    }
-    Some(
-        bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| i16::from_le_bytes([c[0], c[1]]))
-            .collect(),
-    )
+    samples
+        .iter()
+        .map(|s| i16::try_from(s.as_i64()?).ok())
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn decoder_enforces_wire_frame_sample_limit() {
+    fn internal_pcm_requires_bounded_signed_samples() {
         let frame = vec![123_i16; MAX_FRAME_SAMPLES];
-        assert_eq!(decode_pcm(&encode_pcm(&frame)), Some(frame));
-        assert_eq!(
-            decode_pcm(&encode_pcm(&vec![123_i16; MAX_FRAME_SAMPLES + 1])),
-            None
-        );
-    }
-    #[test]
-    fn pcm_base64_is_canonical_and_rejects_malformed_frames() {
-        assert_eq!(encode_pcm(&[1, -2, 32767]), "AQD+//9/");
-        assert_eq!(decode_pcm("AQD+//9/"), Some(vec![1, -2, 32767]));
-        for invalid in ["", "AQ=", "AQ==", "AQD_/38=", "AQD+/3/="] {
-            assert_eq!(decode_pcm(invalid), None, "{invalid}");
+        assert_eq!(decode_pcm(&json!(frame)), Some(frame));
+        for invalid in [
+            json!([]),
+            json!(vec![0; MAX_FRAME_SAMPLES + 1]),
+            json!([32768]),
+            json!([-32769]),
+            json!([1.5]),
+            json!("AQ=="),
+        ] {
+            assert!(decode_pcm(&invalid).is_none());
         }
     }
 }
@@ -147,7 +83,7 @@ enum EndTarget {
     Idle,
 }
 
-/// Owns v3 operation and utterance state. Authoritative status enables capture.
+/// Owns v4 operation and utterance state. Authoritative status enables capture.
 pub(crate) struct Attachment {
     generation: u64,
     operation: Option<String>,
@@ -547,7 +483,7 @@ impl Attachment {
     fn flush(&mut self) {
         let p = self.pending.as_mut().unwrap();
         for chunk in p.samples[p.sent..].chunks(MAX_FRAME_SAMPLES) {
-            self.outgoing.push(json!({"type":"input_audio","operation_id":p.operation,"utterance_id":p.id,"start_sample":p.sent,"pcm_base64":encode_pcm(chunk)}));
+            self.outgoing.push(json!({"type":"input_audio","operation_id":p.operation,"utterance_id":p.id,"start_sample":p.sent,"samples":chunk}));
             p.sent += chunk.len();
         }
     }
@@ -1140,10 +1076,7 @@ mod admission_tests {
         let media = a.take_outgoing();
         assert_eq!(media.len(), 1);
         assert_eq!(media[0]["start_sample"], 0);
-        assert_eq!(
-            decode_pcm(media[0]["pcm_base64"].as_str().unwrap()),
-            Some(vec![1, 2, 3])
-        );
+        assert_eq!(decode_pcm(&media[0]["samples"]), Some(vec![1, 2, 3]));
         a.release(&first);
         assert!(a.take_outgoing().is_empty());
         a.release(&repress);
@@ -1166,6 +1099,7 @@ mod admission_tests {
     }
 }
 
+#[cfg(test)]
 async fn retired_socket(
     retirement: Option<crate::supervisor::RioLaunchRetirement>,
 ) -> std::io::Error {
@@ -1180,12 +1114,19 @@ async fn retired_socket(
     }
 }
 
+#[cfg(test)]
+mod voice_peer;
+#[cfg(test)]
+pub(crate) use voice_peer::VoicePeer;
+
+#[cfg(test)]
 pub(crate) struct Framed {
     reader: tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
     writer: tokio::net::tcp::OwnedWriteHalf,
     incoming: Vec<u8>,
     retirement: Option<crate::supervisor::RioLaunchRetirement>,
 }
+#[cfg(test)]
 impl Framed {
     pub(crate) async fn connect(addr: std::net::SocketAddr) -> std::io::Result<Self> {
         let stream = tokio::net::TcpStream::connect(addr).await?;
@@ -1200,10 +1141,7 @@ impl Framed {
             retirement: None,
         }
     }
-    #[cfg(all(
-        any(windows, target_os = "macos"),
-        any(test, feature = "audio-hardware")
-    ))]
+    #[cfg(all(target_os = "macos", feature = "audio-hardware"))]
     pub(crate) fn from_owned_stream(
         stream: tokio::net::TcpStream,
         retirement: crate::supervisor::RioLaunchRetirement,
@@ -1358,7 +1296,6 @@ mod transport_tests {
     }
     #[tokio::test]
     async fn lost_start_and_end_replies_settle_from_reconnect_status() {
-        use tokio::io::AsyncBufReadExt;
         let executable = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/debug/kiki-rio-820-fixture.exe");
         if !executable.exists() {
@@ -1378,14 +1315,14 @@ mod transport_tests {
             .unwrap();
         let addr = line
             .trim()
-            .strip_prefix("Kiki Rio v3 listening on ")
+            .strip_prefix("Kiki Rio v4 listening on ")
             .unwrap()
             .parse()
             .unwrap();
         let sink = super::output_tests::Sink::default();
         let mut a = Attachment::new(1);
-        let mut peer = Framed::connect(addr).await.unwrap();
-        peer.send(&json!({"type":"hello","request_id":1,"version":3}))
+        let mut peer = VoicePeer::connect(addr).await.unwrap();
+        peer.send(&json!({"type":"hello","request_id":1,"version":4}))
             .await
             .unwrap();
         assert_eq!(peer.read().await.unwrap()["type"], "hello_reply");
@@ -1398,11 +1335,11 @@ mod transport_tests {
         a.next_request = 3;
         a.start();
         peer.flush(&mut a, &sink).await.unwrap();
-        assert!(!peer.reader.fill_buf().await.unwrap().is_empty());
+        assert!(peer.read().await.is_ok());
         a.detach(&sink);
         drop(peer); // Start reply was never decoded or delivered to Attachment.
-        let mut peer = Framed::connect(addr).await.unwrap();
-        peer.send(&json!({"type":"hello","request_id":3,"version":3}))
+        let mut peer = VoicePeer::connect(addr).await.unwrap();
+        peer.send(&json!({"type":"hello","request_id":3,"version":4}))
             .await
             .unwrap();
         let status = loop {
@@ -1419,11 +1356,11 @@ mod transport_tests {
         assert!(a.take_outgoing().is_empty());
         a.end(&sink);
         peer.flush(&mut a, &sink).await.unwrap();
-        assert!(!peer.reader.fill_buf().await.unwrap().is_empty());
+        assert!(peer.read().await.is_ok());
         a.detach(&sink);
         drop(peer); // End reply was never decoded or delivered to Attachment.
-        let mut peer = Framed::connect(addr).await.unwrap();
-        peer.send(&json!({"type":"hello","request_id":4,"version":3}))
+        let mut peer = VoicePeer::connect(addr).await.unwrap();
+        peer.send(&json!({"type":"hello","request_id":4,"version":4}))
             .await
             .unwrap();
         let status = loop {
@@ -1542,10 +1479,7 @@ mod transport_tests {
         client.flush(&mut a, &sink).await.unwrap();
         let audio = server.read().await.unwrap();
         assert_eq!(audio["start_sample"], 0);
-        assert_eq!(
-            decode_pcm(audio["pcm_base64"].as_str().unwrap()),
-            Some(vec![11, 12])
-        );
+        assert_eq!(decode_pcm(&audio["samples"]), Some(vec![11, 12]));
         assert_eq!(server.read().await.unwrap()["final_samples"], 2);
     }
     #[tokio::test]
@@ -1569,12 +1503,12 @@ mod transport_tests {
             .unwrap();
         let addr = line
             .trim()
-            .strip_prefix("Kiki Rio v3 listening on ")
+            .strip_prefix("Kiki Rio v4 listening on ")
             .unwrap()
             .parse()
             .unwrap();
-        let mut peer = Framed::connect(addr).await.unwrap();
-        peer.send(&json!({"type":"hello","request_id":1,"version":3}))
+        let mut peer = VoicePeer::connect(addr).await.unwrap();
+        peer.send(&json!({"type":"hello","request_id":1,"version":4}))
             .await
             .unwrap();
         assert_eq!(peer.read().await.unwrap()["type"], "hello_reply");
@@ -1657,8 +1591,8 @@ mod transport_tests {
         a.end_after_reconnect = true;
         a.detach(&sink);
         drop(peer);
-        let mut peer = Framed::connect(addr).await.unwrap();
-        peer.send(&json!({"type":"hello","request_id":1,"version":3}))
+        let mut peer = VoicePeer::connect(addr).await.unwrap();
+        peer.send(&json!({"type":"hello","request_id":1,"version":4}))
             .await
             .unwrap();
         peer.settle_reconnect(&mut a, &sink).await.unwrap();
@@ -2397,8 +2331,7 @@ impl Attachment {
                     .ok_or("invalid operation")?;
                 let id = number("output_id")?;
                 let start = number("start_sample")? as usize;
-                let samples = decode_pcm(message["pcm_base64"].as_str().ok_or("invalid audio")?)
-                    .ok_or("invalid audio")?;
+                let samples = decode_pcm(&message["samples"]).ok_or("invalid audio")?;
                 self.output_audio(sink, generation, operation, id, start, &samples);
             }
             "output_done" => {
@@ -2513,9 +2446,10 @@ pub(super) async fn owner_write_next<W: tokio::io::AsyncWrite + Unpin>(
 }
 
 #[cfg(test)]
-impl Framed {
+trait RecoveryPeer {
+    async fn read(&mut self) -> std::io::Result<Value>;
     /// Settle reconnect only from the first authoritative status; never replay old frames.
-    pub(crate) async fn settle_reconnect(
+    async fn settle_reconnect(
         &mut self,
         attachment: &mut Attachment,
         sink: &dyn super::AudioPlaybackSink,
@@ -2569,6 +2503,18 @@ impl Framed {
             }
             return Ok(());
         }
+    }
+}
+#[cfg(test)]
+impl RecoveryPeer for Framed {
+    async fn read(&mut self) -> std::io::Result<Value> {
+        Framed::read(self).await
+    }
+}
+#[cfg(test)]
+impl RecoveryPeer for VoicePeer {
+    async fn read(&mut self) -> std::io::Result<Value> {
+        VoicePeer::read(self).await
     }
 }
 #[cfg(test)]
@@ -2936,7 +2882,7 @@ pub(crate) fn validate_server(m: &Value) -> Result<(), &'static str> {
                 &["type", "request_id", "version", "result", "mode", "reason"],
                 &[],
             ) && number("request_id", 1)
-                && m["version"] == 3
+                && m["version"] == 4
                 && matches!(m["result"].as_str(), Some("ok" | "invalid" | "busy"))
                 && mode()
                 && text("reason")
@@ -3001,13 +2947,13 @@ pub(crate) fn validate_server(m: &Value) -> Result<(), &'static str> {
                     "operation_id",
                     "output_id",
                     "start_sample",
-                    "pcm_base64",
+                    "samples",
                 ],
                 &[],
             ) && op("operation_id")
                 && number("output_id", 1)
                 && number("start_sample", 0)
-                && m["pcm_base64"].as_str().and_then(decode_pcm).is_some()
+                && decode_pcm(&m["samples"]).is_some()
         }
         "output_done" => {
             fields(&["type", "operation_id", "output_id", "final_samples"], &[])
@@ -3280,12 +3226,12 @@ mod review_queued_end_orders {
 
         let (mut new_client, mut new_peer) = pair(&listener).await;
         new_client
-            .send(&json!({"type":"hello","request_id":1,"version":3}))
+            .send(&json!({"type":"hello","request_id":1,"version":4}))
             .await
             .unwrap();
         assert_eq!(new_peer.read().await.unwrap()["type"], "hello");
         new_peer
-            .send(&json!({"type":"hello_reply","request_id":1,"version":3,
+            .send(&json!({"type":"hello_reply","request_id":1,"version":4,
             "result":"ok","mode":"general","reason":"version_accepted"}))
             .await
             .unwrap();

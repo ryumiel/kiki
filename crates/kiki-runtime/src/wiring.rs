@@ -4600,13 +4600,13 @@ mod tests {
 
     #[cfg(all(windows, feature = "audio-hardware"))]
     #[tokio::test]
-    async fn legacy_core_playback_cannot_claim_the_selected_v3_mixer() {
+    async fn legacy_core_playback_cannot_claim_the_selected_v4_mixer() {
         use crate::application::{DirectInputs, ForegroundSelection, ManagedRioConnector};
         use crate::error::PlaybackError;
         use crate::runtime::AudioAbortReason;
 
         let managed: ManagedRioConnector = Arc::new(|| panic!("the fixture must not dial Rio"));
-        let owned_v3 = DirectInputs {
+        let owned_v4 = DirectInputs {
             attachment_owner: None,
             protected: None,
             foreground: ForegroundSelection::Owned,
@@ -4614,17 +4614,17 @@ mod tests {
             managed: None,
             controls: None,
         };
-        let managed_v3 = DirectInputs {
+        let managed_v4 = DirectInputs {
             attachment_owner: None,
             protected: None,
             foreground: ForegroundSelection::OnManagedAbsence,
             managed: Some(managed),
-            ..owned_v3.clone()
+            ..owned_v4.clone()
         };
         for (direct_inputs, allows_legacy) in [
             (None, true),
-            (Some(owned_v3), false),
-            (Some(managed_v3), false),
+            (Some(owned_v4), false),
+            (Some(managed_v4), false),
         ] {
             let resources = HeadlessResources {
                 direct_inputs,
@@ -4639,8 +4639,8 @@ mod tests {
 
             let legacy = core.read().await.audio_playback();
             let legacy_owner = legacy.as_ref().map(|sink| sink.begin().unwrap());
-            let v3 = mixer.estimated_sink();
-            let direct_owner = v3.begin();
+            let voice = mixer.estimated_sink();
+            let direct_owner = voice.begin();
             if allows_legacy {
                 let legacy = legacy.unwrap();
                 let legacy_owner = legacy_owner.unwrap();
@@ -4648,10 +4648,13 @@ mod tests {
                 legacy.abort(legacy_owner, AudioAbortReason::Shutdown);
                 legacy.release(legacy_owner);
             } else {
-                assert!(legacy.is_none(), "a legacy Core peer acquired the v3 mixer");
-                let direct_owner = direct_owner.expect("v3 must own playback");
-                v3.abort(direct_owner, AudioAbortReason::Shutdown);
-                v3.release(direct_owner);
+                assert!(
+                    legacy.is_none(),
+                    "a legacy Core peer acquired the Voice v4 mixer"
+                );
+                let direct_owner = direct_owner.expect("Voice v4 must own playback");
+                voice.abort(direct_owner, AudioAbortReason::Shutdown);
+                voice.release(direct_owner);
             }
         }
     }

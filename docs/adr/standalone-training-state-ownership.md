@@ -35,6 +35,6 @@ Explicit Activity End, conversation restart, loss of required instructions,
 job termination and Rio restart discard the lesson. Temporary model, voice
 or playback failures leave the stage available for retry. Completion retains
 review until End. General and DCS permissions and the generic
-[owner protocol](../ipc/rio-voice-v3.md#activity-owner-tasks-and-playback-facts)
+[owner protocol](../ipc/rio-voice-v4.md#activity-owner-tasks-and-playback-facts)
 remain independent. The operator controls lesson access through the
 [external memory decision](external-markdown-memory-authority.md).

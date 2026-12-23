@@ -5,12 +5,12 @@
 The standalone General service defaults to loopback. A protected deterministic,
 OpenAI, or Grok profile can also accept
 [explicitly enabled LAN connections](../ipc/rio-local-lifecycle.md#manage-protected-lan-access).
-The [protected conversation transport](../ipc/rio-voice-v3.md#protected-shared-conversation)
+The [protected conversation transport](../ipc/rio-voice-v4.md#protected-shared-conversation)
 covers server attachment, recovery, and restart. See the delivery sequence for
 the remaining client and activity work.
 See [User-editable prompts](#user-editable-prompts) for General and Activity prompt ownership.
 
-The [verified Integration relay](../ipc/rio-voice-v3.md#dcs-core-relay)
+The [verified Integration relay](../ipc/rio-voice-v4.md#dcs-core-relay)
 publishes the Core activity definition and tool catalog to protected Rio.
 Core owns simulator state, validation, and execution. OpenAI and Grok use the
 same admitted definition and scoped routing rules.
@@ -100,7 +100,7 @@ Existing installation files remain in place without automatic import.
 | User Profile | “Call me Min. I prefer explanations in Korean.” | “My callsign is Raven. I’m learning F-14 terminology in English.” |
 | AI Persona | “Use a relaxed tone and lead with the main point.” | “Speak like a calm RIO and keep flight status reports short.” |
 
-With [native General authoring](../ipc/rio-voice-v3.md#base-definition-authoring),
+With [native General authoring](../ipc/rio-voice-v4.md#base-definition-authoring),
 the author publishes bindings and an output profile. Voice handoff preserves
 the definition. If the author disconnects, Restore registers a new definition
 without importing any client prompts. Rio retains the selected voice client's
@@ -130,7 +130,7 @@ instructions. A spoken request changes no subsequent default.
 
 Rio [captures the settings](../arch/rio-boundary.md#general-configuration)
 when it grants input. A save confirmed before the next grant applies even
-if voice has changed hands. See the [editing protocol](../ipc/rio-voice-v3.md#shared-general-settings)
+if voice has changed hands. See the [editing protocol](../ipc/rio-voice-v4.md#shared-general-settings)
 for drafts, conflicts and reconnect.
 
 #### Verify a change during speech
@@ -271,7 +271,7 @@ voice on the selected device. If the client carrying voice disconnects, voice pa
 until the pilot selects an available device for voice.
 
 On a configured host the selected desktop Frontend can enable
-[Character playback](../ipc/rio-voice-v3.md#character-audio-and-video)
+[Character playback](../ipc/rio-voice-v4.md#character-audio-and-video)
 during General Conversation. The pilot hears each response on one route.
 With v2, the picture stays connected between turns and during PTT.
 Pressing PTT interrupts that response. If the character connection fails

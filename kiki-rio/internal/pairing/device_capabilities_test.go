@@ -25,7 +25,7 @@ func TestDeviceCapabilitiesRequireDevicePairingAndFollowEnrollment(t *testing.T)
 			t.Fatalf("negotiated %q, want %q", chosen, deviceConversationProtocol)
 		}
 		requireError(t, p.conn.SetDeadline(time.Now().Add(4*time.Second)), nil)
-		message := map[string]any{"type": "hello", "request_id": 1, "version": 3}
+		message := map[string]any{"type": "hello", "request_id": 1, "version": 4}
 		if offer {
 			message["optional_features"] = []string{"device-capabilities/2"}
 		}

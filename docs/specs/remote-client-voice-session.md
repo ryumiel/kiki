@@ -21,7 +21,7 @@ public internet exposure, NAT traversal, relays, or a hosted service.
 
 ## Protocol reuse
 
-Paired clients use [protected Go Rio v3](../ipc/rio-voice-v3.md).
+Paired clients use [protected Go Rio v4](../ipc/rio-voice-v4.md).
 Negotiate features on the authenticated connection. The retained
 [native-client v2 contract](../ipc/native-client.md) describes the separate
 compatibility adapter and its shared message shapes and limits.
@@ -121,7 +121,7 @@ End, unavailable Host, version mismatch, and disconnect followed by explicit
 recovery. Include a Training drill and resumption after voice loss. Define
 what requires Mac protocol conformance, Mac voice verification, simulator tests,
 and physical Mac/iOS qualification as defined above.
-The retained v2 TCP transport is plaintext. Use protected v3 for paired
+The retained v2 TCP transport is plaintext. Use protected v4 for paired
 clients. See the
 [remote guide](../ipc/remote-client.md) for access rules, runnable exchanges,
 rejection evidence and qualification limits.

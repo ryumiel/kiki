@@ -411,7 +411,7 @@ func TestRealtimeAssistantFinalIgnoresDelayedRetiredTerminal(t *testing.T) {
 			f.provider(assistantTerminalText("r1", "Late retired words."))
 			waitSignal(t, f.ctx, received)
 			if kind == "detach" {
-				if err := p.c.(*net.TCPConn).CloseWrite(); err != nil {
+				if err := p.c.(*socketPeer).Conn.(*net.TCPConn).CloseWrite(); err != nil {
 					t.Fatal(err)
 				}
 				b := f.replacementPeer()

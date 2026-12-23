@@ -46,7 +46,7 @@ conflicting environment port independently. The VAICOM frequency-mismatch
 and unsupported `vaicom-live-test --send-intent` cases each own an ephemeral
 loopback receiver and check that a rejected intent emits no datagram.
 
-## Windows Rio v3 Keyless Verification
+## Windows Rio v4 Keyless Verification
 
 Build the keyless Go test executable from a clean source tree containing the
 selected Rio base and the fixture test. Each child binds its own loopback
@@ -70,6 +70,24 @@ On readiness failure the harness reports the connection stage, error or
 deadline, endpoint, and the Rio child's PID and status before cleanup. General
 test runs without an explicit path can use the optional local fixture when it
 exists.
+
+## Managed Voice v4 on Windows
+
+Run both Rust clients in a private management namespace from the repository
+root. Each test owns a deterministic Rio child and uses synthetic media.
+
+```powershell
+$env:KIKI_TEST_MANAGED_RIO_EXE = Join-Path $PWD 'target/debug/managed-voice-test.exe'
+$env:KIKI_RIO_TEST_MANAGEMENT_NAMESPACE = [guid]::NewGuid().ToString('N')
+go -C kiki-rio build -tags kiki_windows_rio_verification -o $env:KIKI_TEST_MANAGED_RIO_EXE ./cmd/kiki-rio
+if ($LASTEXITCODE) { throw 'Could not build managed Rio' }
+cargo test -p kiki-runtime -p kiki-desktop --bin kiki-desktop --lib interrupt_and_recover -- --ignored
+```
+
+Each client holds the 481-sample reply, stops playback on a new press and
+discards the input refused with `busy` / `media_active`. After reconnect,
+the same operation accepts fresh input and the client drains the next reply.
+Deterministic Rio cannot exercise provider history correction.
 
 ## Parked F-14B Taxi Command Bench
 

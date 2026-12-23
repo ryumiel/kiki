@@ -1,10 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"net"
 	"os"
@@ -45,7 +46,7 @@ func launchAddress(t *testing.T, ctx context.Context, output launchAnnouncement)
 	t.Helper()
 	select {
 	case line := <-output:
-		addr, ok := strings.CutPrefix(strings.TrimSpace(line), "Kiki Rio v3 listening on ")
+		addr, ok := strings.CutPrefix(strings.TrimSpace(line), "Kiki Rio v4 listening on ")
 		if !ok {
 			t.Fatalf("unexpected startup output: %q", line)
 		}
@@ -81,21 +82,22 @@ func TestCommandDeterministicDefaultAndExplicit(t *testing.T) {
 			}
 			defer conn.Close()
 			conn.SetDeadline(time.Now().Add(time.Second))
-			reader := bufio.NewReader(conn)
+			reader := voicetest.Upgrade(t, conn)
 			send := func(value string) {
 				t.Helper()
-				if _, err := fmt.Fprintln(conn, value); err != nil {
+				if err := reader.Encode(json.RawMessage(value)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			expect := func(fragment string) {
 				t.Helper()
-				line, err := reader.ReadString('\n')
+				raw, err := reader.Message()
+				line := string(raw)
 				if err != nil || !strings.Contains(line, fragment) {
 					t.Fatalf("expected %q, got %q (%v)", fragment, line, err)
 				}
 			}
-			send(`{"type":"hello","request_id":1,"version":3}`)
+			send(`{"type":"hello","request_id":1,"version":4}`)
 			expect(`"type":"hello_reply"`)
 			expect(`"provider":"unavailable"`)
 			send(`{"type":"media_ready","request_id":2,"ready":true}`)

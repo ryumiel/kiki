@@ -1,6 +1,6 @@
 use super::*;
 use crate::application::{HeadlessRetirement, HeadlessStartup, HeadlessStartupError};
-use crate::runtime::rio_v3_attachment::Framed;
+use crate::runtime::rio_v3_attachment::VoicePeer;
 use crate::supervisor::process::{IntegrationRioPath, ProcessManager};
 use crate::{ProcessError, RuntimeError};
 use kiki_desktop_contracts::rio_voice::{RioPreferences, RioProvider};
@@ -12,7 +12,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires an isolated KIKI_DATA_DIR and an explicit Rio launch fixture"]
-async fn integration_entry_keeps_v3_for_owned_and_managed_rio() {
+async fn integration_entry_keeps_v4_for_owned_and_managed_rio() {
     let preference = std::env::var_os("KIKI_RIO_SUPERVISOR");
     assert!(preference.is_none_or(|value| value == "v2"));
     let fixture_root = PathBuf::from(std::env::var_os("KIKI_DATA_DIR").unwrap());
@@ -54,7 +54,7 @@ async fn integration_entry_keeps_v3_for_owned_and_managed_rio() {
                 async move {
                     if let Some(endpoint) = managed_endpoint {
                         let stream = tokio::net::TcpStream::connect(endpoint).await?;
-                        return Ok((stream, "synthetic-managed-v3".into()));
+                        return Ok((stream, "synthetic-managed-v4".into()));
                     }
                     Err(if bad_identity {
                         io::ErrorKind::InvalidData
@@ -106,14 +106,14 @@ async fn integration_entry_keeps_v3_for_owned_and_managed_rio() {
         if bad_identity {
             assert_eq!(connection.unwrap_err().kind(), io::ErrorKind::InvalidData);
         } else {
-            assert_eq!(connection.unwrap().1, "synthetic-managed-v3");
+            assert_eq!(connection.unwrap().1, "synthetic-managed-v4");
         }
         for result in [
             manager.start_integration_rio(&configuration),
             manager.restart_integration_rio(&configuration),
         ] {
             let Err(RuntimeError::Process(ProcessError::ProcessSpawn { source })) = result else {
-                panic!("managed v3 must refuse supervisor Start/Restart: {result:?}");
+                panic!("managed v4 must refuse supervisor Start/Restart: {result:?}");
             };
             assert_eq!(source.kind(), io::ErrorKind::Unsupported);
         }
@@ -158,9 +158,9 @@ async fn integration_entry_keeps_v3_for_owned_and_managed_rio() {
             .unwrap()
             .unwrap()
             .into_parts();
-    let mut peer = Framed::from_owned_stream(stream, retirement);
+    let mut peer = VoicePeer::owned(stream, retirement).await.unwrap();
     timeout(WAIT, async {
-        peer.send(&json!({"type":"hello", "request_id":1, "version":3}))
+        peer.send(&json!({"type":"hello", "request_id":1, "version":4}))
             .await
             .unwrap();
         let hello = peer.read().await.unwrap();

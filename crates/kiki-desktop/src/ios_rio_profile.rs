@@ -92,7 +92,7 @@ fn load_or_create_device_id(installation: &[u8; 22]) -> Result<[u8; 16], Pairing
 fn remember_address(folder: &Path, address: SocketAddr) -> Result<(), PairingError> {
     let endpoint = folder.join(ENDPOINT);
     let staged = folder.join("rio-protected-endpoint.pending");
-    fs::write(&staged, format!("tls+v3://{address}"))
+    fs::write(&staged, format!("wss://{address}/voice"))
         .and_then(|()| fs::rename(&staged, &endpoint))
         .map_err(|_| PairingError::Storage)
 }
