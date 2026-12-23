@@ -451,11 +451,14 @@ existing Start prompt field carries DCS prompts only.
 ### Character audio and video
 
 A protected General Frontend can offer `character-av/2` and the legacy
-`character-av/1` alongside `voice-handoff/1`. Rio selects only the version
-configured by the operator. A URL ending in `/character-av/2` selects v2.
-Other paths retain v1. An unsupported version leaves Voice Only available.
-Rio discovers one service from the operator's `KIKI_CHARACTER_URL` (WSS with
-a trusted certificate) and `KIKI_CHARACTER_TOKEN` (at least 32 characters).
+`character-av/1` alongside `voice-handoff/1`. Rio prefers the persistent
+`/2` feature, then the single-response `/1` feature. These identify Frontend
+subscription behavior independently of the publisher protocol.
+Rio connects only to `KIKI_CHARACTER_URL` with the exact WSS path
+`/character-av/3` (for example, `wss://character.example/character-av/3`),
+a trusted certificate and `KIKI_CHARACTER_TOKEN` (at least 32 characters).
+Replace old publisher URLs when upgrading the service. Voice Only remains
+available without a compatible publisher.
 Use `KIKI_CHARACTER_CA` for a dedicated PEM trust root. Keep credentials in
 the Rio process environment. Missing or invalid settings disable the feature.
 Only configure a trusted processor. It receives the response audio, final
@@ -466,20 +469,20 @@ defines the additional messages. The current voice owner sends
 `character_subscribe` with the displayed conversation and voice revision and
 a fresh 32-digit lowercase hexadecimal session ID. Rio opens one authenticated
 WebSocket per subscription with the configured bearer token. It sends `open`
-with the negotiated version and that session ID. The service returns `offer`. Rio relays
+with version `3` and that session ID. The service returns `offer`. Rio relays
 `character_offer` and converts the owner's `character_answer` to `answer`.
 Both SDPs include gathered ICE candidates. The service sends `ready` and Rio
 relays `character_ready`. The service sends WebRTC A/V directly to the owner.
 
-The [v2 frame table](../../contracts/character-av-v2.json) defines the
-persistent exchange. Keep the socket, peer and both tracks through idle time,
+The [v3 frame table](../../contracts/character-av-v3.json) defines the publisher
+exchange. For persistent subscriptions keep the socket, peer and both tracks through idle time,
 response completion and PTT interruption. The operation ID remains fixed.
 Each speaking context names a new increasing positive output ID and sample
 offsets restart at zero. Independent `state` updates carry `idle`, `listening`
-or `thinking`. The [legacy exchange](../../contracts/character-av-v1.json)
-retires the subscription on completion or interruption.
+or `thinking`. The single-response feature retires the subscription on
+completion or interruption.
 
-The publisher echoes the operation ID (v2) and positive output ID
+The publisher echoes the operation ID and positive output ID
 in both progress events and the exact original final count in `drained`.
 On transport loss Rio interrupts at the latest owner estimate, or removes
 the unheard item if the position is unavailable. The next PTT waits for
@@ -487,7 +490,9 @@ the correction. Closing the socket also cancels the publisher.
 
 Rio selects a ready session at the first eligible General response frame.
 Other outputs keep Voice Only for their whole lifetime. Rio sends the
-service a speaking `context` and contiguous Voice v3 `output_audio` frames.
+service a text `context` followed by contiguous [Voice v4 output chunks](rio-voice-v4.md#pcm-and-session-state),
+one per binary WebSocket message. All control messages are text JSON.
+Rio closes the subscription if the service sends a binary message.
 The owner receives `character_audio` sample ranges instead of PCM. The
 service receives `output_done` with the original final count and optional
 `transcript`. No semantic intent is inferred from speech. Rio relays
@@ -506,7 +511,7 @@ Speaker-level acoustic measurements and exact one-to-one mapping between
 source and received samples are outside the scope of implementation and
 acceptance testing, including future integration and network trials.
 
-In v2, advancing idle RTP alone
+For persistent subscriptions, advancing idle RTP alone
 cannot start an estimate. The receiver waits for a rise in decoded audio
 energy during the output. Quiet lead-ins can delay the estimate and a fully
 silent response can time out. The first observation includes at most
@@ -522,7 +527,7 @@ A lost publisher or receiver stops the current response. The next response
 uses native PCM unless a fresh subscription is ready. No prefix is replayed.
 Leave, owner loss, operation end and connection loss terminate the session.
 
-In v2, PTT mutes the element and Rio fences queued frames for the interrupted
+For persistent subscriptions, PTT mutes the element and Rio fences queued frames for the interrupted
 output. The publisher acknowledges `cancel` with `cancelled` after clearing
 that output and switching to silence. Rio relays `character_cancelled`.
 The receiver waits for at least 160 ms of quiet decoded audio with advancing

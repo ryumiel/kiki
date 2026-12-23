@@ -135,9 +135,9 @@ Never replay pending input.
 Choose the response route once. Voice Only receives binary output.
 For [Character](rio-voice-v3.md#character-audio-and-video), the owner gets
 `character_audio` ranges and still reports playback over Voice. The
-[independent Character sender change](https://github.com/ryumiel/kiki/issues/1430)
-uses this same output chunk on `character-av/3` WSS. Existing publisher
-versions and WebRTC delivery stay intact until their own transition.
+[Character publisher](../../contracts/character-av-v3.json) uses this same
+output chunk on `character-av/3` WSS. The service delivers WebRTC audio
+and video directly to the owner.
 
 ## Mission timer exchange
 

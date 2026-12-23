@@ -229,13 +229,20 @@ func (s *voiceSocket) writeText(message object, timeout time.Duration) error {
 	return s.ws.Write(ctx, websocket.MessageText, raw)
 }
 
-func (s *voiceSocket) writePCM(audio *deliveryPCM, start int, pcm []byte) error {
+func encodeOutputPCM(audio *deliveryPCM, start int, pcm []byte) ([]byte, error) {
+	if len(pcm)%2 != 0 {
+		return nil, errWire
+	}
 	op, _ := audio.operation.(string)
 	frame := voicepcm.Frame{Kind: voicepcm.Output, OperationID: op, StreamID: uint32(audio.output), StartSample: uint32(start), Samples: make([]int16, len(pcm)/2)}
 	for i := range frame.Samples {
 		frame.Samples[i] = int16(binary.LittleEndian.Uint16(pcm[2*i:]))
 	}
-	raw, err := frame.Encode()
+	return frame.Encode()
+}
+
+func (s *voiceSocket) writePCM(audio *deliveryPCM, start int, pcm []byte) error {
+	raw, err := encodeOutputPCM(audio, start, pcm)
 	if err != nil {
 		return err
 	}

@@ -1024,8 +1024,13 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	if p.shared && cmd.kind == "hello" && !p.hello {
 		s.negotiateVoiceHandoff(p, cmd)
 		offered, _ := cmd.data["optional_features"].([]any)
-		if target := s.config.character; p.voiceHandoff && target != nil && slices.Contains(offered, any(target.feature())) {
-			p.characterFeature = target.feature()
+		if p.voiceHandoff && s.config.character != nil {
+			switch {
+			case slices.Contains(offered, any(persistentCharacter)):
+				p.characterFeature = persistentCharacter
+			case slices.Contains(offered, any(characterFeature)):
+				p.characterFeature = characterFeature
+			}
 		}
 		if s.config.fixtureWire != nil {
 			p.settingsAdvertised = p.settingsAdvertised && slices.Contains(offered, any(confirmationFeature))
@@ -1294,6 +1299,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 			if p.delivery != nil && p.delivery.character != nil {
 				c := p.delivery.character
 				if c.persistent && c.phase == "drained" {
+					c.retired.Store(int64(c.output))
 					c.phase, c.output = "ready", 0
 					p.characterState("idle")
 				} else {

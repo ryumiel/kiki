@@ -4,6 +4,7 @@ import path from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { prepareUnifiedStateFixture } from "../prepare-unified-state-fixture.cjs";
+import { validateCharacterAVContract } from "./validate-character-av-v3.cjs";
 import { validateFrontendActivationContract } from "./validate-frontend-activation-contract.cjs";
 import { validateIntegrationAdminContract } from "./validate-integration-admin-contract.cjs";
 import { validateNativeClientContract } from "./validate-native-client-contract.cjs";
@@ -225,6 +226,7 @@ const run = () => {
   validateNativeClientContract();
   validateRioVoiceV3Contract();
   validateRioVoiceV4Contract();
+  validateCharacterAVContract();
   validateFile(
     "flight-note-transfer-v1.schema.json",
     "fixtures/flight-note-transfer-v1.json",
