@@ -12,8 +12,10 @@ and Core authority.
 ## Local connection and trust
 
 On Windows and macOS, leave `KIKI_RIO_CLIENT_ENDPOINT` unset for managed
-discovery. **Connect / Recover** accepts `managed://local-rio` and the saved
-default local socket path as names for this same target. The client checks
+discovery. Startup and **Connect / Recover** leave any existing
+`rio-endpoint.txt` untouched. The desktop client neither restores a target
+from this file nor creates it. **Connect / Recover** accepts `managed://local-rio`
+and the exact default local socket path as names for this same target. The client checks
 the same-account service through [local management](rio-local-lifecycle.md)
 and attaches only to the verified voice endpoint. The macOS Unix management
 socket carries no voice. If the service is absent, explicitly choose
@@ -22,7 +24,7 @@ socket carries no voice. If the service is absent, explicitly choose
 For standalone macOS loopback or a paired host, follow the
 [remote guide](remote-client.md#run-v4-on-one-mac). A `tcp://` address
 cannot select a Voice v4 route. The client rejects it before replacing
-the current worker or saving a new target.
+the current worker.
 
 ## WebView voice effects
 

@@ -578,6 +578,10 @@ impl ClientTransport {
         let owner = self.join.lock();
         owner.is_none() && !self.cleanup_failed.load(Ordering::Acquire)
     }
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub(crate) fn fail_cleanup_for_test(&self) {
+        self.cleanup_failed.store(true, Ordering::Release);
+    }
     pub(crate) fn stop(&self) {
         self.urgent_end.store(true, Ordering::Release);
         self.stopped.store(true, Ordering::Release);
@@ -7698,7 +7702,7 @@ mod managed_windows_tests {
                     frontend
                         .recover_fixture(&frontend.managed_recovery())
                         .message,
-                    "Cannot create endpoint configuration directory"
+                    "Restart Kiki before reconnecting after a deployment change"
                 );
                 assert!(worker.stopped.load(Ordering::Acquire));
                 assert!(worker.writer.is_empty());
@@ -7789,7 +7793,7 @@ mod managed_windows_tests {
         );
         assert_eq!(
             state.recover_fixture(&state.managed_recovery()).message,
-            "Cannot create endpoint configuration directory"
+            "Restart Kiki before reconnecting after a deployment change"
         );
         assert!(worker.rx.try_recv().is_err());
     }
