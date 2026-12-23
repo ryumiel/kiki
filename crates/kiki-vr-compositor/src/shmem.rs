@@ -22,7 +22,8 @@ use windows::Win32::System::Memory::{
 
 use crate::protocol::{
     frame_sequence, frame_slot_index, pack_frame_ref, AtlasHeader, FrameSlot, LayoutDescriptor,
-    ShmBlock, ATLAS_PIXEL_BYTES, FRAME_SLOT_COUNT, INVALID_FRAME_REF, SHM_MAGIC, SHM_VERSION,
+    ShmBlock, ShmHeader, ATLAS_PIXEL_BYTES, FRAME_SLOT_COUNT, INVALID_FRAME_REF, SHM_MAGIC,
+    SHM_VERSION,
 };
 use crate::publisher::OverlayPublisher;
 
@@ -288,41 +289,41 @@ impl ShmConsumer {
             let handle = OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, &wide_name)
                 .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e.to_string()))?;
 
-            let view = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, size);
-
-            if view.Value.is_null() {
+            // Older producers may have a smaller block. Check the common prefix
+            // before requiring the full v4 view, keeping the same mapping handle.
+            let prefix_size = mem::offset_of!(ShmHeader, flags);
+            let prefix = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, prefix_size);
+            if prefix.Value.is_null() {
                 let err = io::Error::last_os_error();
                 let _ = CloseHandle(handle);
                 return Err(err);
             }
 
-            let ptr = view.Value as *const ShmBlock;
-            let header = &(*ptr).header;
-            if header.magic != SHM_MAGIC {
-                let addr = MEMORY_MAPPED_VIEW_ADDRESS { Value: view.Value };
-                let _ = UnmapViewOfFile(addr);
+            let header = prefix.Value.cast::<ShmHeader>();
+            let (magic, version) = ((*header).magic, (*header).version);
+            let _ = UnmapViewOfFile(prefix);
+            if magic != SHM_MAGIC {
                 let _ = CloseHandle(handle);
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!(
-                        "invalid magic: expected 0x{SHM_MAGIC:08X}, got 0x{:08X}",
-                        header.magic
-                    ),
+                    format!("invalid magic: expected 0x{SHM_MAGIC:08X}, got 0x{magic:08X}"),
                 ));
             }
-            if header.version != SHM_VERSION {
-                let addr = MEMORY_MAPPED_VIEW_ADDRESS { Value: view.Value };
-                let _ = UnmapViewOfFile(addr);
+            if version != SHM_VERSION {
                 let _ = CloseHandle(handle);
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!(
-                        "version mismatch: expected {SHM_VERSION}, got {}",
-                        header.version
-                    ),
+                    format!("version mismatch: expected {SHM_VERSION}, got {version}"),
                 ));
             }
 
+            let view = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, size);
+            if view.Value.is_null() {
+                let err = io::Error::last_os_error();
+                let _ = CloseHandle(handle);
+                return Err(err);
+            }
+            let ptr = view.Value as *const ShmBlock;
             Ok(Self { handle, ptr, role })
         }
     }

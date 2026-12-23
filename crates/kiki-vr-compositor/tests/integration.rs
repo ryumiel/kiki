@@ -5,7 +5,8 @@ mod producer_consumer_roundtrip {
     use kiki_vr_compositor::atlas::Atlas;
     use kiki_vr_compositor::layout::{compute_layout, CylinderConfig, LayoutWidget};
     use kiki_vr_compositor::protocol::{
-        AtlasHeader, LayoutDescriptor, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH,
+        AtlasHeader, LayoutDescriptor, ShmBlock, ShmHeader, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH,
+        SHM_MAGIC, SHM_VERSION,
     };
     use kiki_vr_compositor::shmem::{ShmConsumer, ShmProducer};
     use kiki_vr_compositor::widgets::{
@@ -361,17 +362,85 @@ mod producer_consumer_roundtrip {
         assert_eq!(read.widgets[2].source, 20);
     }
 
+    fn assert_preview_rejects(size: usize, magic: u32, version: u32, diagnostic: &str) {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::{
+            GetLastError, ERROR_ALREADY_EXISTS, INVALID_HANDLE_VALUE,
+        };
+        use windows::Win32::System::Memory::{
+            CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_WRITE, PAGE_READWRITE,
+        };
+
+        let name = unique_shm_name();
+        let header_size = size_of::<ShmHeader>();
+        assert!(size >= header_size);
+        // SAFETY: The fixture owns the new mapping exclusively while initializing
+        // its header. No pointer into the view escapes the initialization block.
+        let fixture = unsafe {
+            let handle = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                None,
+                PAGE_READWRITE,
+                0,
+                size.try_into().unwrap(),
+                &HSTRING::from(name.as_str()),
+            )
+            .expect("create isolated mapping");
+            let owner = OwnedHandle::from_raw_handle(handle.0);
+            assert_ne!(GetLastError(), ERROR_ALREADY_EXISTS);
+            let view = MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, header_size);
+            assert!(!view.Value.is_null());
+            let header = view.Value.cast::<ShmHeader>();
+            (*header).magic = magic;
+            (*header).version = version;
+            UnmapViewOfFile(view).expect("unmap fixture header");
+            owner
+        };
+
+        let error = ShmConsumer::open_preview(&name)
+            .err()
+            .expect("incompatible mapping must be rejected");
+        drop(fixture);
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), diagnostic);
+        assert_mapping_missing(&name);
+    }
+
+    #[test]
+    fn integration_preview_rejects_invalid_magic() {
+        let magic = SHM_MAGIC ^ 1;
+        assert_preview_rejects(
+            size_of::<ShmBlock>(),
+            magic,
+            SHM_VERSION,
+            &format!("invalid magic: expected 0x{SHM_MAGIC:08X}, got 0x{magic:08X}"),
+        );
+    }
+
+    #[test]
+    fn integration_preview_rejects_incompatible_version() {
+        let version = SHM_VERSION - 1;
+        let diagnostic = format!("version mismatch: expected {SHM_VERSION}, got {version}");
+        for size in [size_of::<ShmBlock>(), size_of::<ShmHeader>()] {
+            assert_preview_rejects(size, SHM_MAGIC, version, &diagnostic);
+        }
+    }
+
+    fn assert_mapping_missing(name: &str) {
+        let error = ShmConsumer::open_preview(name)
+            .err()
+            .expect("mapping should have been released");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
     #[test]
     fn integration_consumer_fails_after_producer_dropped() {
         let shm_name = unique_shm_name();
         {
             let _producer = ShmProducer::new(&shm_name).expect("producer create");
         }
-        let result = ShmConsumer::open_preview(&shm_name);
-        assert!(
-            result.is_err(),
-            "consumer should fail after producer is dropped"
-        );
+        assert_mapping_missing(&shm_name);
     }
 
     // ── Helpers ────────────────────────────────────────────────────────
