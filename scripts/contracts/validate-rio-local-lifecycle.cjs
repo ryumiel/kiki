@@ -25,8 +25,26 @@ function validateRioLocalLifecycleContract(ajv) {
   assert.ok(
     !service({ ...report, results: [{ id: "guide", code: "pulled" }] }),
   );
-  assert.ok(!service({ ...report, state: "pending" }));
-  assert.ok(!service({ ...report, state: "more" }));
+  for (const [state, min, max] of [
+    ["pending", 0, 0],
+    ["more", 512, 512],
+    ["complete", 0, 512],
+  ]) {
+    for (const length of [0, 1, 511, 512, 513]) {
+      const page = Array.from({ length }, (_, i) => ({
+        id: `item_${i}`,
+        code: "matches",
+      }));
+      assert.equal(
+        service({ ...report, state, results: page }),
+        length >= min && length <= max,
+        `${state} with ${length} results`,
+      );
+    }
+    for (const invalid of [null, {}, ""]) {
+      assert.equal(service({ ...report, state, results: invalid }), false);
+    }
+  }
   assert.ok(
     !service({ ...report, results: [{ ...results[0], path: "private" }] }),
   );

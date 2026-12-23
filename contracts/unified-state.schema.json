@@ -54,7 +54,13 @@
     "audio": { "$ref": "#/$defs/audioHealthSnapshot" },
     "bios": {
       "type": "object",
-      "additionalProperties": { "type": ["boolean", "number", "string"] }
+      "additionalProperties": {
+        "anyOf": [
+          { "type": "boolean" },
+          { "type": "number" },
+          { "type": "string" }
+        ]
+      }
     },
     "lua": { "$ref": "#/$defs/luaSnapshot" },
     "derived": { "$ref": "#/$defs/derivedState" },
