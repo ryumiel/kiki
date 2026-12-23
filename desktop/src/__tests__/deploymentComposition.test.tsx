@@ -286,7 +286,7 @@ describe("deployment composition", () => {
   it("connects a configured mobile Host idle and never starts on permission or recovery", async () => {
     const idle: ClientSnapshot = {
       ...client,
-      endpoint: "tcp://192.0.2.1:7202",
+      endpoint: "wss://192.0.2.1:7202/voice",
       service_ready: true,
       authorized: true,
       input_ready: true,
@@ -302,6 +302,7 @@ describe("deployment composition", () => {
           config_path: "ios-client-only",
         });
       if (command === "read_native_state") return Promise.resolve(snapshot);
+      if (command === "client_foreground_activity") return Promise.resolve("7");
       if (command === "client_connect") {
         snapshot = idle;
         return Promise.resolve(snapshot);
@@ -316,6 +317,7 @@ describe("deployment composition", () => {
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("client_connect", {
         endpoint: idle.endpoint,
+        foregroundActivity: "7",
       }),
     );
     await waitFor(() =>
@@ -477,85 +479,30 @@ describe("deployment composition", () => {
     );
   });
 
-  it("expires a protected Connect blocked on legacy cleanup across iOS background", async () => {
-    const address = "192.0.2.1:7202";
-    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-    let finishCleanup: () => void = () => {};
-    const cleanup = new Promise<null>((resolve) => {
-      finishCleanup = () => resolve(null);
-    });
-    let active: ClientSnapshot = {
+  it("shows a saved iOS TCP rejection until the user selects a paired host", async () => {
+    const saved = {
       ...client,
       endpoint: "tcp://192.0.2.2:7202",
-      service_ready: true,
-      authorized: true,
-      provider_ready: true,
-      input_ready: true,
-      output_ready: true,
-      conversation_mode: "general",
-      core_applicable: false,
-      operation_active: false,
+      recovery: "Saved tcp:// addresses are no longer supported.",
     };
-    let activity = "7";
-    invoke.mockImplementation(
-      async (command: string, args?: { request: NativeOwnedEffectRequest }) => {
-        if (command === "get_bootstrap")
-          return { ...bootstrap, config_path: "ios-client-only" };
-        if (command === "read_native_state" || command === "client_connect")
-          return active;
-        if (command === "client_foreground_activity") return activity;
-        if (command === "client_owned_effect") {
-          if (args?.request.action === "reserve") return { token: "start-1" };
-          if (args?.request.action === "begin") {
-            active = {
-              ...active,
-              operation_active: true,
-              operation_generation: 1,
-            };
-            return null;
-          }
-          if (args?.request.action === "cleanup") return cleanup;
-        }
-        throw new Error(`unexpected command: ${command}`);
-      },
-    );
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap")
+        return { ...bootstrap, config_path: "ios-client-only" };
+      if (command === "read_native_state") return saved;
+      if (command === "client_foreground_activity") return "9";
+      if (command === "client_connect") return saved;
+      throw new Error(`unexpected command: ${command}`);
+    });
     render(<App />);
-    await screen.findByText(active.recovery);
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-    await screen.findByText("Session active");
-    fireEvent.change(screen.getByLabelText("Rio Host"), {
-      target: { value: address },
-    });
+    await screen.findByText(saved.recovery);
+    const input = screen.getByLabelText("Rio Host");
+    expect(input).toHaveValue(saved.endpoint);
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+      "client_connect",
+    );
+    const address = "192.0.2.1:7202";
+    fireEvent.change(input, { target: { value: address } });
     fireEvent.click(screen.getByRole("button", { name: "Connect / Recover" }));
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
-        request: { action: "cleanup", token: "start-1" },
-      }),
-    );
-    expect(invoke.mock.calls.map(([name]) => name)).toContain(
-      "client_foreground_activity",
-    );
-    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
-      "client_connect",
-    );
-
-    hidden.mockReturnValue(true);
-    fireEvent(document, new Event("visibilitychange"));
-    hidden.mockReturnValue(false);
-    activity = "9";
-    fireEvent(document, new Event("visibilitychange"));
-    await act(async () => finishCleanup());
-    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
-      "client_connect",
-    );
-    const connect = await screen.findByRole("button", {
-      name: "Connect / Recover",
-    });
-    expect(connect).toBeEnabled();
-    fireEvent.change(screen.getByLabelText("Rio Host"), {
-      target: { value: address },
-    });
-    fireEvent.click(connect);
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("client_connect", {
         endpoint: address,
@@ -1143,7 +1090,7 @@ describe("deployment composition", () => {
     });
     render(<App />);
     fireEvent.change(await screen.findByLabelText("Rio Host"), {
-      target: { value: "tcp://192.0.2.1:7202" },
+      target: { value: "ws://127.0.0.1:7202/voice" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Connect / Recover" }));
     expect((await screen.findByRole("alert")).textContent).toContain(

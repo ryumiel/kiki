@@ -37,7 +37,7 @@ current registry so that `git log --follow` can recover prior history (AFDS §8.
 | [ipc-authentication.md](ipc-authentication.md) | Startup-generated auth token for all IPC endpoints with constant-time comparison and per-protocol distribution. |
 | [live-action-feedback.md](live-action-feedback.md) | Each live action response drives feedback once in the client responsible for that input. |
 | [mission-timer-ownership.md](mission-timer-ownership.md) | Rio owns mission timer requests, expiry and pending speech across observation gaps. |
-| [native-client-transport.md](native-client-transport.md) | One private ordered local stream for the first same-Mac client, independently of provider transport. |
+| [native-client-transport.md](native-client-transport.md) | One ordered Voice v4 WebSocket per native attachment, separate from management and provider transport. |
 | [network-configuration-resolution.md](network-configuration-resolution.md) | Single `NetworkConfig` resolve per process, at the edge, threaded inward. |
 | [realtime-provider-transport.md](realtime-provider-transport.md) | Rio-owned direct WebSocket for the first OpenAI adapter; native WebRTC remains evidence-driven. |
 | [remote-client-deployment.md](remote-client-deployment.md) | iOS remains client-only on a user-managed LAN, independently of remote capability transport, with one supported remote protocol version. |

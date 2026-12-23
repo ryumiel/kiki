@@ -502,7 +502,7 @@ export function ClientView({
         if (detach) return;
         await Promise.all([cancelIntent("press"), cancelIntent("start")]);
       },
-      ios && !destination.startsWith("tcp://")
+      ios
         ? {
             captured: pairingActivity,
             isCurrent: () => foregroundIsCurrent(generation),

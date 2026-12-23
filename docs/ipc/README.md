@@ -17,8 +17,8 @@ Use these docs for behavior, sequencing, and integration guidance.
 | [Rio voice v4](rio-voice-v4.md) | WebSocket admission, shared sessions, activity and Core relay, binary PCM and playback receipts. |
 | [Local Integration administration](integration-admin.md) | Local administration adapter, authorization and shared native state handoff. |
 | [Rio local lifecycle](rio-local-lifecycle.md) | same-user standalone Rio status and confirmed Stop. |
-| [Remote client](remote-client.md) | protected iPhone v4 setup, legacy TCP compatibility, and Mac/iOS qualification boundaries. |
-| [Local native client](native-client.md) | Same-Mac native client transport, WebView controls and compatibility profiles. |
+| [Remote client](remote-client.md) | Protected iPhone setup, explicit Mac loopback and qualification boundaries. |
+| [Local native client](native-client.md) | Managed discovery, WebView controls and device behavior. |
 | [Core <-> Rio](core-rio.md) | WebSocket command/control IPC with optional capability snapshots, plus related HTTP/SSE state-stream guidance. |
 | [Desktop -> Rio Audio](desktop-rio-audio.md) | PTT-gated audio streaming with channel context, session metadata, and fallback-audio handoff. |
 | [VAICOM <-> DCS UDP](vaicom-dcs-udp.md) | VAICOM transport ports, wire frames, state chunks, and event flow between Kiki and patched DCS Lua. |

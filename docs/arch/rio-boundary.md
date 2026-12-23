@@ -707,8 +707,8 @@ required instruction for the next turn.
 
 The [remote guide](../ipc/remote-client.md#verification-and-qualification)
 records scoped Mac and iOS results. The iOS client uses native Swift media
-and the Rust worker. Protected Go v4 and the retained plaintext v2 adapter
-have different admission rules. Local socket permissions do not authenticate
+and the Rust worker. Protected Voice v4 authenticates the paired host.
+Local socket permissions do not authenticate
 a network peer. See the [remote deployment decision](../adr/remote-client-deployment.md)
 and [remote spec](../specs/remote-client-voice-session.md#qualification-boundaries)
 for access and physical qualification limits.

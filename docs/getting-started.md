@@ -880,10 +880,10 @@ sudo apt install libasound2-dev pkg-config
 
 ### Remote Mac client
 
-Use the [remote client guide](ipc/remote-client.md#run-on-one-mac) for a separate
-Tauri client and Rio Host over TCP, device setup and explicit Start/PTT/End.
-It records plaintext loopback/LAN access assumptions and scoped Mac and physical
-iOS/LAN qualification with their limits. On macOS the default local target checks
+Use the [remote client guide](ipc/remote-client.md#run-v4-on-one-mac) for a
+standalone Mac loopback listener, paired LAN access and explicit Start/PTT/End.
+It records Mac and physical iOS qualification limits.
+On macOS the default local target checks
 for a verified managed Rio. Use **Run General Rio** to start an app-owned service
 or choose a configured Rio Host.
 

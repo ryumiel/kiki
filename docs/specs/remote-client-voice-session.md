@@ -1,9 +1,7 @@
 # Remote Client Voice Session
 
-**Status:** Accepted joint design and implementation of a minimal Mac remote
-voice path, followed by LAN-only iOS delivery. The Mac TCP adapter, deterministic
-conformance and scoped real-device loopback voice verification are completed.
-The iOS 26+ Tauri client and scoped physical iOS/LAN qualification are complete.
+**Status:** Mac and iOS clients use Voice v4. Earlier Mac loopback and
+physical iOS/LAN observations cover the retired transport.
 The [remote guide](../ipc/remote-client.md#physical-ios-qualification-summary)
 records the tested configuration and limits. Simulator and software conformance
 do not substitute for physical evidence.
@@ -22,15 +20,9 @@ public internet exposure, NAT traversal, relays, or a hosted service.
 ## Protocol reuse
 
 Paired clients use [protected Go Rio v4](../ipc/rio-voice-v4.md).
-Negotiate features on the authenticated connection. The retained
-[native-client v2 contract](../ipc/native-client.md) describes the separate
-compatibility adapter and its shared message shapes and limits.
-
-Unix-socket paths, permissions, and macOS ACL checks are local transport rules.
-They do not authenticate a network peer. The registered
-[remote binding metadata](../../contracts/remote-client-v2.json) references shared
-wire/audio limits while retaining existing Unix settings and behavior. A network-specific IPC guide
-owns only binding/access differences and links to the shared message authority.
+Negotiate features on the authenticated connection. The [remote guide](../ipc/remote-client.md)
+owns access and recovery. A saved plaintext address must be rejected without
+changing the active attachment or silently choosing another destination.
 
 ## First-delivery boundaries
 
@@ -112,17 +104,15 @@ and access assumptions before implementing affected behavior; unresolved
 architecture or access-policy choices are explicit decisions, not silent runtime
 defaults. A separate design-only issue or fully completed wire specification is
 not required. The selected transport determines message authority. Reject incompatible
-peers before operation admission. Do not silently expose
-the private Unix socket endpoint or assume its filesystem trust applies to
-network connections.
+peers before operation admission. Local management socket permissions do not
+authenticate a network connection.
 
 Acceptance examples must cover connection, Start/PTT/playback, interruption,
 End, unavailable Host, version mismatch, and disconnect followed by explicit
 recovery. Include a Training drill and resumption after voice loss. Define
 what requires Mac protocol conformance, Mac voice verification, simulator tests,
 and physical Mac/iOS qualification as defined above.
-The retained v2 TCP transport is plaintext. Use protected v4 for paired
-clients. See the
+Use protected v4 for paired clients. See the
 [remote guide](../ipc/remote-client.md) for access rules, runnable exchanges,
 rejection evidence and qualification limits.
 

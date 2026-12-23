@@ -104,11 +104,7 @@ fn live_desktop_training_driver() {
         }
         Endpoint::ProtectedV4(address, path)
     } else {
-        Endpoint::select(
-            path,
-            std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
-        )
-        .expect("valid explicit test endpoint")
+        Endpoint::select(std::ffi::OsStr::new(&configured)).expect("valid explicit test endpoint")
     };
     let snapshot = Arc::new(SnapshotSource::new(ClientSnapshot {
         endpoint: selected.label(),

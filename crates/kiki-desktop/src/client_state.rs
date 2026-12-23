@@ -130,7 +130,7 @@ impl SnapshotSource {
         }
     }
 
-    #[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
+    #[cfg(any(target_os = "ios", all(test, any(windows, target_os = "macos"))))]
     pub(crate) fn owns_attachment(&self, id: &str) -> bool {
         let source = self.0.lock();
         source.selected.is_some()

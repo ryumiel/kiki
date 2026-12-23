@@ -232,9 +232,6 @@ impl Worker {
         stream: ClientStream,
         deadline: Instant,
     ) -> io::Result<()> {
-        if !self.endpoint.is_v4() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
         let voice = Voice::upgrade(stream, &self.stopped, deadline)?;
         self.attach_socket(ClientStream::Voice(Box::new(voice)));
         Ok(())

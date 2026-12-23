@@ -30,13 +30,9 @@ Integration retains its verified Core attachment for DCS.
 
 Upgrade the authenticated stream in place. A single WebSocket
 keeps control and binary audio ordered across interruption and handoff.
-This preserves pinning, enrollment and relay grants. It leaves the separate
-native v2 deployment and direct Character WebRTC playback unchanged.
-
-The [native-client v2 contract](../ipc/native-client.md) remains a separate
-compatibility path. Its TCP adapter reuses the local NDJSON framing and
-rejects version mismatches. Plaintext v2 TCP provides neither authentication
-nor encryption. Unix filesystem permissions apply only to the local socket.
+This preserves pinning, enrollment and relay grants. Direct Character
+WebRTC playback remains independent. Reject saved plaintext TCP addresses:
+they carry no evidence of pairing or authorization to change destinations.
 The [remote IPC guide](../ipc/remote-client.md) owns transport selection,
 network access and the limits of Mac and iOS qualification.
 
@@ -70,8 +66,8 @@ Keeping iOS client-only reuses the qualified Host experience and avoids
 distributing provider credentials or domain execution. Separating the two
 network boundaries lets iOS proceed without a remote DCS runtime. A LAN scope
 and a shared application contract limit the initial deployment and maintenance
-burden to the concrete paired-client use case. TCP reuses the existing byte-stream
-codecs, bounded writer and Rust worker without introducing another framing layer.
+burden to the concrete paired-client use case. The same worker handles
+bounded device queues and voice framing on local and protected connections.
 
 A single-Mac first implementation isolates protocol and lifecycle failures from
 iOS device integration while preserving the intended process boundary. iOS
@@ -81,9 +77,8 @@ features and missing lifecycle behavior early.
 
 ## Rejected alternatives
 
-- Add WebSocket framing to the original v2 client hop: TCP already fits that
-  gateway and worker. The Go successor needs message boundaries for binary
-  PCM alongside JSON without Base64 expansion.
+- Keep the plaintext adapter: it cannot establish paired identity and
+  requires a separate codec for the same media lifecycle.
 - Define a second remote application protocol by default: duplicates existing
   codecs, lifecycle behavior, and fixtures without a demonstrated need.
 
@@ -104,11 +99,9 @@ features and missing lifecycle behavior early.
 
 ## Consequences
 
-The Mac TCP adapter is implemented with deterministic conformance and scoped
-real-device loopback voice evidence in the
-[remote guide](../ipc/remote-client.md#verification-and-qualification). The iOS
-26+ client implementation reuses that worker and protocol. The guide records
-scoped physical LAN and Bluetooth route-recovery results with their limits.
+The [remote guide](../ipc/remote-client.md#verification-and-qualification)
+distinguishes Voice v4 software verification from the earlier Mac and iOS
+physical trials. The iOS 26+ app shares the desktop voice worker.
 The [remote-client spec](../specs/remote-client-voice-session.md) owns
 behavior and physical qualification, including explicit voice reselection
 for a retained Rio lesson. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)
@@ -116,5 +109,5 @@ owns domain authorization and training truth; network connectivity grants no
 additional authority.
 
 The [Rio boundary](../arch/rio-boundary.md) owns intended topology.
-Local socket transport remains independently owned by
+Local transport remains independently owned by
 [native-client transport](native-client-transport.md).

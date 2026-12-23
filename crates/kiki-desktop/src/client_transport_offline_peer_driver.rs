@@ -58,8 +58,7 @@ fn offline_native_peer_driver() {
         }
         #[cfg(target_os = "macos")]
         Endpoint::select(
-            path,
-            std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
+            &std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").expect("explicit Voice v4 endpoint"),
         )
         .expect("valid explicit test endpoint")
     };
