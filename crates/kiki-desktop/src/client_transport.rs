@@ -220,6 +220,8 @@ pub(crate) enum Command {
     AwaitPlayback(oneshot::Sender<()>),
     #[cfg(all(test, any(windows, target_os = "macos")))]
     DrainOutput(usize),
+    #[cfg(all(test, target_os = "macos"))]
+    FailInput,
     #[cfg(all(test, windows))]
     FailGeneralPlayback {
         native: bool,
@@ -1453,6 +1455,12 @@ impl Worker {
             Command::InjectSamples(samples) => {
                 if let Some(media) = &self.media {
                     media.test_capture_samples(&samples);
+                }
+            }
+            #[cfg(all(test, target_os = "macos"))]
+            Command::FailInput => {
+                if let Some(media) = &self.media {
+                    media.test_fail_input();
                 }
             }
             #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -8633,7 +8641,7 @@ mod tests {
         worker.press_v4().unwrap();
         let press = take_v4_wire(&mut worker).pop().unwrap();
         worker.command(Command::InjectSamples(vec![0.25; 960]));
-        worker.media.as_ref().unwrap().test_fail_input();
+        worker.command(Command::FailInput);
         worker.pump_upload();
         assert!(!worker.snapshot.lock().ptt_pressed);
         worker.receive(json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}));
