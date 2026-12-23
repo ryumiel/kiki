@@ -267,6 +267,59 @@ func TestVoiceSocketHistoryBytes(t *testing.T) {
 	}
 }
 
+func TestVoiceSocketCombinedAvailabilityLimit(t *testing.T) {
+	for _, tc := range []struct {
+		socket bool
+		size   int
+		want   string
+	}{
+		{false, maxLine - 1, "ok"}, {false, maxLine, "invalid"},
+		{true, maxLine, "ok"}, {true, maxLine + 1, "invalid"},
+	} {
+		s := &voiceService{peers: make(map[*voiceAttachment]struct{})}
+		s.shared.messageFraming = tc.socket
+		s.shared.Open()
+		var reply object
+		provider := func() *voiceAttachment {
+			p := &voiceAttachment{
+				attachment: &attachment{hello: true, send: func(m object) error {
+					if m["type"] == "capability_publish_reply" {
+						reply = m
+					}
+					return nil
+				}},
+				capabilityNegotiated: true, capabilityProvider: newConversationID(),
+				capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
+			}
+			s.peers[p] = struct{}{}
+			return p
+		}
+		// Pad an existing provider so that the combined availability frame,
+		// rather than the incoming clock publication, hits the wire limit.
+		other, publisher := provider(), provider()
+		padding := object{"id": "fixture", "description": "한"}
+		other.publication = &capabilityPublication{peer: other, descriptors: []object{padding}}
+		clock := object{"id": deviceClockCapability, "readOnly": true, "tool": deviceClockTool}
+		next := &capabilityPublication{peer: publisher, descriptors: []object{clock}}
+		raw, err := json.Marshal(s.capabilityAvailability(publisher, next, true, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		padding["description"] = "한" + strings.Repeat(" ", tc.size-len(raw))
+		request, err := json.Marshal(object{"type": capabilityPublish, "request_id": 1, "context": object{}, "capabilities": []any{clock}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd, err := decodeShared(request, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.publishCapabilities(publisher, cmd); err != nil || reply["result"] != tc.want {
+			t.Fatalf("socket=%t size=%d: %v %v", tc.socket, tc.size, reply, err)
+		}
+	}
+}
+
 func TestVoiceSocketManagedStop(t *testing.T) {
 	for _, stopFirst := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stop wins", false: "hello wins"}[stopFirst], func(t *testing.T) {

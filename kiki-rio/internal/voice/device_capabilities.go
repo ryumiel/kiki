@@ -456,8 +456,7 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 		return p.send(reply)
 	}
 	next := &capabilityPublication{peer: p, revision: newConversationID(), descriptors: items, context: publicationContext}
-	encoded, err := json.Marshal(s.capabilityAvailability(p, next, true, true))
-	if err != nil || len(encoded)+1 > maxLine {
+	if !s.shared.fitsFrame(s.capabilityAvailability(p, next, true, true)) {
 		return p.send(reply)
 	}
 	var unsent []*capabilityCall
@@ -659,8 +658,7 @@ func (s *voiceService) invokeCapabilityCall(selected capabilitySelection, conver
 		call.frame["definition_revision"] = activity.turn.activity.definition.revision
 		call.frame["scope_revision"] = strconv.FormatUint(activity.turn.serial, 10)
 	}
-	encoded, err := json.Marshal(call.frame)
-	if err != nil || len(encoded)+1 > maxLine || p.enqueue(deliveryItem{capability: call}) != nil {
+	if !s.shared.fitsFrame(call.frame) || p.enqueue(deliveryItem{capability: call}) != nil {
 		return false
 	}
 	if s.capabilityCalls == nil {

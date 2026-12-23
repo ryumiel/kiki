@@ -68,18 +68,31 @@ func (c *sharedConversation) snapshot() *sharedRecovery {
 	}
 }
 
+// Use the writer's framing for both preflight checks and retained history.
+// Only the line protocol spends a byte on a terminator.
+func (c *sharedConversation) frameSize(message object) (int, bool) {
+	encoded, err := json.Marshal(message)
+	size := len(encoded)
+	if !c.messageFraming {
+		size++
+	}
+	return size, err == nil && size <= maxLine
+}
+
+func (c *sharedConversation) fitsFrame(message object) bool {
+	_, ok := c.frameSize(message)
+	return ok
+}
+
 func (c *sharedConversation) append(payload object, m *memoryScope, turn uint64) (sharedEvent, bool) {
 	return c.Append(func(id string, seq uint64) sharedEvent {
 		event := sharedEvent{id: id, seq: seq, payload: payload}
-		encoded, err := json.Marshal(event.wire("conversation_history"))
-		event.wireBytes = len(encoded)
-		if !c.messageFraming {
-			event.wireBytes++ // NDJSON terminator
-		}
-		if err != nil || event.wireBytes > maxLine {
+		size, ok := c.frameSize(event.wire("conversation_history"))
+		if !ok {
 			log.Print("Invalid shared conversation history frame")
 			return sharedEvent{}
 		}
+		event.wireBytes = size
 		event.memory = m
 		if m == nil || m.activity == "" {
 			event.workingTurn = turn

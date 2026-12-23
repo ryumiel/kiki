@@ -343,7 +343,7 @@ func (s *voiceService) characterUpdate(e characterEvent) {
 			return
 		}
 	}
-	if b, err := json.Marshal(next); err != nil || len(b) >= maxLine {
+	if !s.shared.fitsFrame(next) {
 		p.closeCharacter()
 		next = object{"type": "character_closed", "session_id": c.id}
 	}
