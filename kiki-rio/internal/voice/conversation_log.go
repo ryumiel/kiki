@@ -10,8 +10,9 @@ import (
 
 type sharedConversation struct {
 	session.Log[sharedEvent]
-	state      sharedState
-	promptSets object
+	messageFraming bool
+	state          sharedState
+	promptSets     object
 }
 
 type sharedState struct {
@@ -71,11 +72,14 @@ func (c *sharedConversation) append(payload object, m *memoryScope, turn uint64)
 	return c.Append(func(id string, seq uint64) sharedEvent {
 		event := sharedEvent{id: id, seq: seq, payload: payload}
 		encoded, err := json.Marshal(event.wire("conversation_history"))
-		if err != nil || len(encoded)+1 > maxLine {
+		event.wireBytes = len(encoded)
+		if !c.messageFraming {
+			event.wireBytes++ // NDJSON terminator
+		}
+		if err != nil || event.wireBytes > maxLine {
 			log.Print("Invalid shared conversation history frame")
 			return sharedEvent{}
 		}
-		event.wireBytes = len(encoded) + 1
 		event.memory = m
 		if m == nil || m.activity == "" {
 			event.workingTurn = turn

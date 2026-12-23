@@ -199,6 +199,10 @@ func uniqueVoiceFields(line []byte, only ...string) bool {
 
 func (c command) num(k string) int { return int(c.data[k].(float64)) }
 func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, error) {
+	return d.decodeControl(line, shared, wireVersion)
+}
+
+func (d relayPayloadPolicy) decodeControl(line []byte, shared bool, version int) (command, error) {
 	var m object
 	if !utf8.Valid(line) {
 		return command{}, errWire
@@ -249,10 +253,10 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 	case "hello":
 		required = "request_id version"
 		optional = "optional_features"
-		valid = m["version"] == float64(wireVersion) ||
+		valid = m["version"] == float64(version) ||
 			(shared && integer(m["version"], 1, maxID))
 		if v, exists := m["optional_features"]; exists {
-			valid = valid && featureList(v)
+			valid = valid && (shared || version == wireVersion) && featureList(v)
 		}
 	case confirmationGet:
 		required = "request_id"
@@ -338,6 +342,9 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 		required = "request_id operation_id utterance_id final_samples"
 		valid = integer(m["final_samples"], 0, maxUtterance)
 	case "input_audio":
+		if version != wireVersion {
+			return command{}, errWire
+		}
 		required = "operation_id utterance_id start_sample pcm_base64"
 		s, ok := m["pcm_base64"].(string)
 		if !ok || len(s) > 4*((maxFrame*2+2)/3) {

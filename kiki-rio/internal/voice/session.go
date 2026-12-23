@@ -137,7 +137,7 @@ func (a *attachment) handle(c command) error {
 		if mode == "" {
 			mode = "general"
 		}
-		reply := object{"type": "hello_reply", "request_id": m["request_id"], "version": wireVersion, "result": "ok", "mode": mode, "reason": "version_accepted"}
+		reply := object{"type": "hello_reply", "request_id": m["request_id"], "version": m["version"], "result": "ok", "mode": mode, "reason": "version_accepted"}
 		var supported []string
 		if features, _ := m["optional_features"].([]any); a.settingsAdvertised && len(features) != 0 {
 			supported = append(supported, confirmationFeature)

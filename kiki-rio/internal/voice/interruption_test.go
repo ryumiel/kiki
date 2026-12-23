@@ -388,7 +388,10 @@ type interruptionTCPWrite struct {
 }
 
 func (w *interruptionTCPWrite) Write(b []byte) (int, error) {
-	if bytes.Contains(b, []byte(`"type":"output_audio"`)) && bytes.Contains(b, []byte(`"start_sample":48`)) {
+	// An unmasked, unfragmented 48-sample binary message has a two-byte
+	// WebSocket header. Hold the second write at the same point on both wires.
+	secondBinary := len(b) == 2+25+96 && b[0] == 0x82 && b[2] == 2 && b[2+21] == 48
+	if secondBinary || bytes.Contains(b, []byte(`"type":"output_audio"`)) && bytes.Contains(b, []byte(`"start_sample":48`)) {
 		close(w.entered)
 		<-w.release
 		if w.fail {
@@ -423,6 +426,14 @@ func cancelledAnswer() object {
 }
 
 func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
+	testPhysicalOutputFence(t, false)
+}
+
+func TestVoiceSocketSlowReaderInterruption(t *testing.T) {
+	testPhysicalOutputFence(t, true)
+}
+
+func testPhysicalOutputFence(t *testing.T, socket bool) {
 	for _, mode := range []string{"cancelled", "normal-wins", "terminal-queued-final", "failed-frame", "queued-only"} {
 		t.Run(mode, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -432,6 +443,9 @@ func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
 			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 				return &interruptionTCPListener{Listener: ln, entered: entered, release: release, fail: mode == "failed-frame"}
 			}, nil, func(c *serviceConfig) {
+				if socket {
+					useVoiceSocket(c)
+				}
 				c.observeCorrection = func(v correctionObservation) { observations <- v }
 				c.afterVoiceCommand = func(cmd command) {
 					if mode == "queued-only" && cmd.kind == "utterance_start" && cmd.num("request_id") == 6 {
@@ -443,7 +457,11 @@ func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
 				}
 			})
 			t.Cleanup(free)
-			p := realPeer(t, f.ln)
+			connect := realPeer
+			if socket {
+				connect = v4Peer
+			}
+			p := connect(t, f.ln)
 			op := beginOperation(p)
 			f.watch(f.peers)
 			startAnswer(f, p, op)
@@ -497,7 +515,13 @@ func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
 			f.noCreate()
 			free()
 			if mode == "failed-frame" {
-				if _, err := readLine(p.r); err == nil {
+				var err error
+				if socket {
+					_, _, err = p.c.(*socketPeer).ws.Read(f.ctx)
+				} else {
+					_, err = readLine(p.r)
+				}
+				if err == nil {
 					t.Fatal("failed physical frame remained deliverable")
 				}
 				if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "r1" {
@@ -557,6 +581,14 @@ func (c *interruptionClock) expire(notify bool) {
 }
 
 func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
+	testLateHistoryAndFreshHealth(t, false)
+}
+
+func TestVoiceSocketLateDeleteAndFreshHealth(t *testing.T) {
+	testLateHistoryAndFreshHealth(t, true)
+}
+
+func testLateHistoryAndFreshHealth(t *testing.T, unavailable bool) {
 	clock := newInterruptionClock()
 	type probeHold struct {
 		payload string
@@ -567,6 +599,9 @@ func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
 	expireProbe := make(chan context.CancelFunc, 3)
 	result := make(chan correctionObservation, 12)
 	f := newRealtimeTransportFixture(t, nil, nil, func(s *serviceConfig) {
+		if unavailable {
+			useVoiceSocket(s)
+		}
 		clock.configure(s)
 		s.probeDeadline = func(parent context.Context, _ time.Time) (context.Context, context.CancelFunc) {
 			ctx, cancel := context.WithCancelCause(parent)
@@ -587,20 +622,30 @@ func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
 			}
 		},
 	})
-	p := realPeer(t, f.ln)
+	connect := realPeer
+	if unavailable {
+		connect = v4Peer
+	}
+	p := connect(t, f.ln)
 	op := beginOperation(p)
 	f.watch(f.peers)
 	startAnswer(f, p, op)
 	output := sendAnswer(f, p, op, 48, true)
-	stopAndStart(p, op, 6, 2, estimatedStop(output, 48))
+	report, kind := estimatedStop(output, 48), "conversation.item.truncate"
+	if unavailable {
+		report, kind = object{"kind": "position_unavailable", "output_id": output}, "conversation.item.delete"
+	}
+	stopAndStart(p, op, 6, 2, report)
 	p.status(op, false, false)
-	edit := assertEdit(f, "conversation.item.truncate", "assistant-r1", 2)
+	edit := assertEdit(f, kind, "assistant-r1", 2)
 	clock.expire(true)
 	old := awaitTestValue(t, f.ctx, pings)
 	awaitTestValue(t, f.ctx, wirePings)
 	heartbeat(p)
 	awaitTestValue(t, f.ctx, expireProbe)()
-	expectInputReply(p, 6, "busy")
+	if m := p.read("reply"); m["request_id"] != float64(6) || m["result"] != "busy" || m["reason"] != "media_active" {
+		t.Fatal(m)
+	}
 	sendInputFrame(p, op, 2, 0, testPCM(17, 14))
 	f.provider(editACK(edit, "history-late"))
 	awaitCorrection(f, result, func(v correctionObservation) bool { return v.resolved && !v.confirmed && v.confirmedLate })

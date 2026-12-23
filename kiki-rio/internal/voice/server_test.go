@@ -90,12 +90,23 @@ func TestManagedVoicePropagatesShutdownFailures(t *testing.T) {
 func (p peer) send(m object) {
 	m = scopedFixture(m)
 	p.t.Helper()
+	if socket, ok := p.c.(*socketPeer); ok {
+		raw, err := json.Marshal(m)
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		socket.text(p.t, raw)
+		return
+	}
 	if err := encode(p.c, m); err != nil {
 		p.t.Fatal(err)
 	}
 }
 func (p peer) read(kind string) object {
 	p.t.Helper()
+	if socket, ok := p.c.(*socketPeer); ok {
+		return socket.read(p.t, kind)
+	}
 	b, err := readLine(p.r)
 	if err != nil {
 		p.t.Fatal(err)

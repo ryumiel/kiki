@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -72,10 +73,16 @@ func TestCharacterNativeGeneralRoute(t *testing.T) {
 
 func TestCharacterOwnerOutput(t *testing.T) {
 	for _, mode := range []string{"complete", "leave", "lost", "lost-ptt", "malformed", "interrupt", "persistent", "unconfirmed"} {
-		t.Run(mode, func(t *testing.T) { characterOwnerOutput(t, mode) })
+		t.Run(mode, func(t *testing.T) { characterOwnerOutput(t, mode, false) })
 	}
 }
-func characterOwnerOutput(t *testing.T, mode string) {
+func TestVoiceSocketCharacter(t *testing.T) {
+	for _, mode := range []string{"complete", "persistent", "interrupt"} {
+		t.Run(mode, func(t *testing.T) { characterOwnerOutput(t, mode, true) })
+	}
+}
+
+func characterOwnerOutput(t *testing.T, mode string, socket bool) {
 	const sid = "123456789abcdef0123456789abcdef0"
 	const sdp = "v=0\r\na=candidate:1 1 udp 123 127.0.0.1 1 typ host\r\n"
 	output := testPCM(681, 37)
@@ -261,6 +268,9 @@ func characterOwnerOutput(t *testing.T, mode string) {
 	}))
 	t.Cleanup(server.Close)
 	f := newRealtimeFixtureWithConfig(t, func(l net.Listener) net.Listener { return &sharedFixtureListener{Listener: l} }, nil, func(cfg *serviceConfig) {
+		if socket {
+			useVoiceSocket(cfg)
+		}
 		cfg.character = &characterEndpoint{"wss" + strings.TrimPrefix(server.URL, "https") + path, token, server.Client()}
 	})
 	join := func() (peer, object) {
@@ -271,8 +281,15 @@ func characterOwnerOutput(t *testing.T, mode string) {
 		t.Cleanup(func() { conn.Close() })
 		conn.SetDeadline(time.Now().Add(6 * time.Second))
 		p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-		p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{voiceHandoffFeature, feature}})
-		if len(p.read("hello_reply")["optional_features"].([]any)) != 2 {
+		var reply object
+		if socket {
+			p = upgradePeer(t, conn)
+			reply = socketHello(p, voiceHandoffFeature, feature)
+		} else {
+			p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{voiceHandoffFeature, feature}})
+			reply = p.read("hello_reply")
+		}
+		if len(reply["optional_features"].([]any)) != 2 {
 			t.Fatal("missing negotiated feature")
 		}
 		p.read("status")
@@ -399,14 +416,30 @@ func characterOwnerOutput(t *testing.T, mode string) {
 			return
 		}
 		fallback := p.read("output_audio")
-		if fallback["output_id"] == final["output_id"] || fallback["pcm_base64"] != base64.StdEncoding.EncodeToString(original) {
+		same := fallback["pcm_base64"] == base64.StdEncoding.EncodeToString(original)
+		if socket {
+			pcm, err := binary.Append(nil, binary.LittleEndian, fallback["samples"])
+			same = err == nil && bytes.Equal(pcm, original)
+		}
+		if fallback["output_id"] == final["output_id"] || !same {
 			t.Fatal("wrong fallback")
+		}
+		if socket {
+			// A subscription arriving after the first frame cannot take
+			// over this response. Its next provider chunk stays on Voice.
+			p.send(sub)
+			p.read("character_closed")
+			f.provider(responsePCM("r2", original))
+			next := p.read("output_audio")
+			if next["output_id"] != fallback["output_id"] || next["start_sample"] != float64(48) {
+				t.Fatal(next)
+			}
 		}
 		f.provider(responsePartDone("r2"))
 		f.provider(assistantTerminalText("r2", "Voice only."))
-		p.read("output_done")
+		done := p.read("output_done")
 		p.read("conversation_event")
-		p.send(object{"type": "playback", "operation_id": op, "output_id": fallback["output_id"], "state": "complete", "played_samples": 48})
+		p.send(object{"type": "playback", "operation_id": op, "output_id": fallback["output_id"], "state": "complete", "played_samples": done["final_samples"]})
 		p.status(op, false, false)
 		if persistent {
 			select {
