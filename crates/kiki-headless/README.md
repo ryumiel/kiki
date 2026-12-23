@@ -50,8 +50,17 @@ It supervises the control and HTTP server tasks; either task exiting unexpectedl
 shuts down its sibling and returns a startup/runtime error instead of leaving a
 partially available simulation running.
 
-The simulation accepts an IPC test token and an explicit scenario; run
-`cargo run --bin kiki-headless --no-default-features -- --help` for options.
+Export a nonblank `KIKI_IPC_TOKEN` in your shell for the test. Use an IPv4
+loopback address (default `127.0.0.1`) and make sure the control WebSocket
+and HTTP ports (defaults `7200` and `7201`) are free. From the repository
+root, run:
+
+```sh
+cargo run -p kiki-headless --no-default-features -- --simulate ready
+```
+
+Supported scenarios are `ready`, `unavailable`, `stale`, `rejected`, and
+`execution-timeout`.
 
 ## Related Docs
 

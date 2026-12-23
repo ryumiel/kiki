@@ -191,7 +191,17 @@ available entries and validates the binding at invocation.
 
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
 
-[Rio voice v3 schema](rio-voice-v3.schema.json) and [profile](rio-voice-v3.json) define the proposed Kiki Rio v3 wire contract. The [IPC guide](../docs/ipc/rio-voice-v3.md) describes admission and reconnect ordering.
+[Rio voice v3 schema](rio-voice-v3.schema.json) and [profile](rio-voice-v3.json) define the shipped Kiki Rio v3 wire contract. The [IPC guide](../docs/ipc/rio-voice-v3.md) describes admission and reconnect ordering.
+
+The candidate [Voice v4 profile](rio-voice-v4.json) owns WebSocket bounds and
+the binary PCM layout shared with the next Character sender. The
+[non-shared](rio-voice-v4.schema.json) and
+[shared](rio-shared-conversation-voice-v4.schema.json) schemas own text messages
+by direction. They reference unchanged control shapes in the v3 and shared
+conversation v1 schemas. Preserve those definitions when retiring v3 framing.
+The [IPC guide](../docs/ipc/rio-voice-v4.md) defines sequencing and cutover.
+The [contract validator](../scripts/contracts/validate-rio-voice-v4.cjs)
+checks [curated examples](fixtures/rio-voice-v4.json). There are no generated mirrors.
 
 [Persistent Character A/V v2](character-av-v2.json) adds response identity, state and cancellation.
 [Character A/V v1](character-av-v1.json) defines the publisher exchange, required fields and optional extensions.

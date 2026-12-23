@@ -28,6 +28,13 @@ for paired clients. The [voice contract](../ipc/rio-voice-v3.md) owns feature
 negotiation and admission. General, DCS and Fallon use the shared connection.
 Integration retains its verified Core attachment for DCS.
 
+At the coordinated Voice cutover ([VT-05](https://github.com/ryumiel/kiki/issues/1429)),
+the [Voice v4 candidate](../ipc/rio-voice-v4.md) replaces Go v3 framing for
+paired clients. Upgrade the authenticated stream in place. A single WebSocket
+keeps control and binary audio ordered across interruption and handoff.
+This preserves pinning, enrollment and relay grants. It leaves the separate
+native v2 deployment and direct Character WebRTC playback unchanged.
+
 The [native-client v2 contract](../ipc/native-client.md) remains a separate
 compatibility path. Its TCP adapter reuses the local NDJSON framing and
 rejects version mismatches. Plaintext v2 TCP provides neither authentication
@@ -76,8 +83,9 @@ features and missing lifecycle behavior early.
 
 ## Rejected alternatives
 
-- Add WebSocket framing for the first client hop: TCP already fits the existing
-  stream gateway and worker; no first-delivery requirement justifies another adapter.
+- Add WebSocket framing to the original v2 client hop: TCP already fits that
+  gateway and worker. The Go successor needs message boundaries for binary
+  PCM alongside JSON without Base64 expansion.
 - Define a second remote application protocol by default: duplicates existing
   codecs, lifecycle behavior, and fixtures without a demonstrated need.
 

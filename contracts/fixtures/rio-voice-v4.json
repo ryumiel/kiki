@@ -1,0 +1,104 @@
+{
+  "opening": [
+    {
+      "shared": false,
+      "raw": "{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n",
+      "reply": null,
+      "close": "transport"
+    },
+    {
+      "shared": true,
+      "raw": "{\"type\":\"hello\",\"request_id\":2,\"version\":3}\n",
+      "reply": null,
+      "close": "transport"
+    },
+    {
+      "shared": false,
+      "text": { "type": "hello", "request_id": 3, "version": 3 },
+      "reply": null,
+      "close": 1002
+    },
+    {
+      "shared": true,
+      "text": { "type": "hello", "request_id": 4, "version": 3 },
+      "reply": { "type": "hello_reply", "request_id": 4, "version": 4, "result": "invalid", "reason": "unsupported_version" },
+      "close": 1002
+    },
+    {
+      "shared": true,
+      "text": { "type": "hello", "request_id": 0, "version": 5 },
+      "reply": null,
+      "close": 1002
+    },
+    {
+      "shared": false,
+      "text": { "type": "hello", "request_id": 5, "version": 4 },
+      "reply": { "type": "hello_reply", "request_id": 5, "version": 4, "result": "ok", "mode": "general", "reason": "version_accepted" },
+      "close": null
+    },
+    {
+      "shared": true,
+      "text": { "type": "hello", "request_id": 6, "version": 4, "optional_features": ["voice-handoff/1"] },
+      "reply": { "type": "hello_reply", "request_id": 6, "version": 4, "result": "ok", "mode": "general", "reason": "version_accepted", "optional_features": ["voice-handoff/1"] },
+      "close": null
+    }
+  ],
+  "text": [
+    { "from": "client", "valid": true, "message": { "type": "utterance_start", "request_id": 9, "operation_id": "000102030405060708090a0b0c0d0e0f", "utterance_id": 1, "interruption": { "kind": "none" } } },
+    { "from": "client", "valid": true, "message": { "type": "utterance_end", "request_id": 10, "operation_id": "000102030405060708090a0b0c0d0e0f", "utterance_id": 1, "final_samples": 3 } },
+    { "from": "server", "valid": true, "message": { "type": "output_done", "operation_id": "000102030405060708090a0b0c0d0e0f", "output_id": 2, "final_samples": 1 } },
+    { "from": "client", "valid": true, "message": { "type": "playback", "operation_id": "000102030405060708090a0b0c0d0e0f", "output_id": 2, "played_samples": 1, "state": "complete" } },
+    { "from": "client", "valid": false, "message": { "type": "input_audio", "operation_id": "000102030405060708090a0b0c0d0e0f", "utterance_id": 1, "start_sample": 0, "pcm_base64": "AAA=" } },
+    { "from": "server", "valid": false, "message": { "type": "output_audio", "operation_id": "000102030405060708090a0b0c0d0e0f", "output_id": 2, "start_sample": 0, "pcm_base64": "AAA=" } }
+  ],
+  "history": {
+    "type": "conversation_history",
+    "conversation_id": "ffffffffffffffffffffffffffffffff",
+    "seq": "1",
+    "event": {
+      "type": "outcome",
+      "record": { "trace_id": "trace", "operation_id": "000102030405060708090a0b0c0d0e0f", "intent_id": "radio", "result": "queued", "reason": "accepted" }
+    }
+  },
+  "bytes": [
+    { "records": 1, "each": 65536, "extra_last": 0, "total": 65536, "action": "accept" },
+    { "records": 1, "each": 65536, "extra_last": 1, "total": 65537, "action": "reject" },
+    { "records": 4096, "each": 2048, "extra_last": 0, "total": 8388608, "action": "accept" },
+    { "records": 4096, "each": 2048, "extra_last": 1, "total": 8388609, "action": "evict_oldest" }
+  ],
+  "pcm": [
+    {
+      "hex": "01000102030405060708090a0b0c0d0e0f01000000000000000080ffff3412",
+      "kind": "input", "operation_id": "000102030405060708090a0b0c0d0e0f", "stream_id": 1, "start_sample": 0, "samples": [-32768, -1, 4660]
+    },
+    {
+      "hex": "02000102030405060708090a0b0c0d0e0f0200000000000000ff7f",
+      "kind": "output", "operation_id": "000102030405060708090a0b0c0d0e0f", "stream_id": 2, "start_sample": 0, "samples": [32767]
+    },
+    {
+      "hex": "02ffeeddccbbaa99887766554433221100ffffff7f04030201",
+      "append_zero_samples": 480,
+      "kind": "output", "operation_id": "ffeeddccbbaa99887766554433221100", "stream_id": 2147483647, "start_sample": 16909060, "samples": []
+    }
+  ],
+  "invalid_pcm": [
+    { "error": "short_header", "hex": "01000102030405060708090a0b0c0d0e0f01000000000000" },
+    { "error": "empty", "hex": "01000102030405060708090a0b0c0d0e0f0100000000000000" },
+    { "error": "odd", "hex": "01000102030405060708090a0b0c0d0e0f010000000000000000" },
+    { "error": "too_long", "hex": "01000102030405060708090a0b0c0d0e0f0100000000000000", "append_zero_samples": 481 },
+    { "error": "kind", "hex": "03000102030405060708090a0b0c0d0e0f01000000000000000000" },
+    { "error": "stream_id", "hex": "01000102030405060708090a0b0c0d0e0f00000000000000000000" },
+    { "error": "stream_id", "hex": "02000102030405060708090a0b0c0d0e0f00000080000000000000" },
+    { "error": "offset", "hex": "02000102030405060708090a0b0c0d0e0f01000000000000800000" }
+  ],
+  "invalid_operation_ids": ["000102030405060708090A0B0C0D0E0F", "000102030405060708090a0b0c0d0e", "000102030405060708090a0b0c0d0e0g"],
+  "session": [
+    { "hex": "02000102030405060708090a0b0c0d0e0f01000000000000000000", "next": 0, "error": "direction" },
+    { "hex": "01000102030405060708090a0b0c0d0e0e01000000000000000000", "next": 0, "error": "operation" },
+    { "hex": "01000102030405060708090a0b0c0d0e0f02000000000000000000", "next": 0, "error": "lease" },
+    { "hex": "01000102030405060708090a0b0c0d0e0f01000000010000000000", "next": 0, "error": "gap" },
+    { "hex": "01000102030405060708090a0b0c0d0e0f01000000000000000000", "next": 1, "error": "duplicate" },
+    { "hex": "01000102030405060708090a0b0c0d0e0f01000000ff5207000000", "next": 479999, "error": null },
+    { "hex": "01000102030405060708090a0b0c0d0e0f01000000005307000000", "next": 480000, "error": "utterance_limit" }
+  ]
+}

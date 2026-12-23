@@ -55,17 +55,32 @@ Resynchronization obtains a fresh snapshot before further reads.
 
 ### Shared DCS tool contract
 
-Core owns discovery, argument validation, context binding, execution and domain
-results for DCS tools. With the same mission, player, aircraft and authority,
-shared Rio, supervised Rio and kiki-cli obtain identical tool IDs,
-argument schemas, units and domain outcomes. Rio selects a tool from speech
-and renders its answer. The CLI accepts explicit JSON and prints the result.
-Transport envelopes and trace IDs can differ.
+The local CLI discovers Core tools over HTTP. Protected and supervised
+Integration publish tools to Rio through the shared relay with a verified
+Core binding. When Core cannot supply a current catalog, the turn has no
+DCS tools.
 
-The local CLI discovers the catalog over HTTP. Protected and supervised
-Integration publish the same definitions through the shared relay with a
-verified Core binding. Core validates both entry points. When Core cannot
-supply a current catalog, the turn has no DCS tools.
+When both routes offer a tool that Core executes, Core validates arguments
+and context at both entry points. Given the same mission, player, aircraft
+and authority, tool IDs, argument schemas, units and domain outcomes match.
+Rio selects a tool from speech and renders its answer. The CLI accepts
+explicit JSON and prints the result. Transport envelopes and trace IDs can differ.
+
+The route determines who executes `start_mission_timer` and `cancel_mission_timer`:
+
+- **Direct HTTP:** With an active mission binding, Core offers both tools
+  and starts or cancels timers in the current mission generation.
+- **Voice relay:** Integration omits both tools unless both peers support
+  `rio-mission-timers/1`, the World Model is enabled and Integration owns
+  record delivery. Rio accepts only scoped DCS module descriptors with
+  that feature enabled, a tool name matching the ID and `mission.elapsed_s`
+  defined as a clock. Integration checks Core write authority and grants
+  permission for one change. Rio rechecks the scope and owns registration,
+  deadlines, expiry, cancellation and pending speech.
+
+Use the route that started the timer. Neither route can cancel the other’s
+timers or look up their completions. See [Mission timers](../specs/interaction-model.md#mission-timers)
+for Rio’s lifetime rules.
 
 | Tool IDs | Core availability | Behavior |
 | --- | --- | --- |
@@ -240,10 +255,11 @@ retain the existing cockpit/action path; absence does not reinterpret legacy
 payloads as version 1.
 
 The snapshot's `mission_timer_completions` contains up to 128 recently
-completed timer IDs for the current mission generation. Direct clients can
-deduplicate these IDs against live events. [Rio mission timers](rio-voice-v3.md#timer-requests)
-use independent deadlines. Core IDs are unique across Core restarts. Mission replacement
-withdraws the previous generation's completions.
+completed Core timer IDs for the current mission generation. Direct clients
+can deduplicate these IDs against live events. Core IDs are unique across
+Core restarts. Mission replacement withdraws the previous generation's
+completions. [Rio mission timers](../specs/interaction-model.md#mission-timers)
+use independent deadlines and never rely on this history for recovery.
 
 The mission-bound `pilot_alert_observation` includes fuel in pounds,
 pilot warning lamp states and destinations with stable IDs, display labels
