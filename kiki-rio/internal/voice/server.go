@@ -1293,10 +1293,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 		},
 		onDrain: func() {
 			if p.delivery != nil && p.delivery.character != nil {
-				c := p.delivery.character
-				if c.persistent && c.phase == "drained" {
-					c.retired.Store(int64(c.output))
-					c.phase, c.output = "ready", 0
+				if p.delivery.character.finishPlayback() {
 					p.characterState("idle")
 				} else {
 					p.closeCharacter()
@@ -4051,8 +4048,7 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		p.delivery.activityOutput = g.activityOutput
 		if c := p.epoch.character; c != nil && c.phase == "ready" && g.characterEligible() {
 			p.delivery.character = c
-			c.phase = "busy"
-			c.output = p.output
+			c.startPlayback(p.output)
 		}
 		if err := p.status("output_active"); err != nil {
 			return err

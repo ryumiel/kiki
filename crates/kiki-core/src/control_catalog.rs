@@ -2,7 +2,7 @@
 
 /// A catalog that recognizes control identifiers and can read their current values.
 pub trait ControlCatalog: Send + Sync {
-    /// Optional immutable read-only metadata, independent of subscription values.
+    /// Optional immutable read-only metadata, independent of decoded values.
     fn cockpit_metadata(&self) -> Option<std::sync::Arc<crate::cockpit_metadata::CockpitCatalog>> {
         None
     }
@@ -13,7 +13,7 @@ pub trait ControlCatalog: Send + Sync {
     fn read_value(&self, id: &str, memory: &[u8]) -> Option<ControlValue>;
 }
 
-/// Primitive control values supported by subscription deltas.
+/// Primitive control values decoded by catalog implementations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlValue {
     Bool(bool),

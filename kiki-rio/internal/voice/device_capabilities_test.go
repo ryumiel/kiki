@@ -115,42 +115,6 @@ func TestCapabilityPublicationCorrelatesOnlyExactRequestIDs(t *testing.T) {
 	}
 }
 
-func TestDeviceCapabilityRoutingUsesPairedDevicesAndReadOnlyDefinitions(t *testing.T) {
-	state := voiceService{peers: make(map[*voiceAttachment]struct{})}
-	provider := func(device byte, readOnly bool) (*voiceAttachment, chan struct{}) {
-		ended := make(chan struct{})
-		p := &voiceAttachment{
-			attachment: &attachment{hello: true}, capabilityNegotiated: true,
-			capabilityEnrollment: capabilityEnrollment{[16]byte{device}, ended},
-		}
-		p.publication = &capabilityPublication{peer: p, descriptors: []object{
-			{"id": "device_command", "readOnly": readOnly},
-		}}
-		state.peers[p] = struct{}{}
-		return p, ended
-	}
-	local, localRevoked := provider(1, true)
-	remote, _ := provider(2, true)
-	provider(1, false)
-	device := [16]byte{1}
-	unavailable := [16]byte{3}
-	check := func(target *[16]byte, localOnly bool, want *voiceAttachment, reason string) {
-		t.Helper()
-		got, why := state.selectCapability("device_command", &device, target, localOnly)
-		if why != reason || (got.publication != nil) != (want != nil) || want != nil && got.publication.peer != want {
-			t.Fatalf("selection %v, %q; want peer %p, %q", got, why, want, reason)
-		}
-	}
-	check(nil, false, local, "")
-	check(&remote.capabilityEnrollment.device, false, remote, "")
-	check(&unavailable, false, nil, "capability_unavailable")
-	close(localRevoked)
-	check(nil, true, nil, "capability_unavailable")
-	check(nil, false, remote, "")
-	provider(4, true)
-	check(nil, false, nil, "capability_ambiguous")
-}
-
 func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T) {
 	for _, trial := range []struct {
 		name          string

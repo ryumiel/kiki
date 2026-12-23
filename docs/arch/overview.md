@@ -287,9 +287,9 @@ The runtime is a long-lived service boundary shared by the desktop and headless 
 
 `kiki-runtime` feeds telemetry data to `kiki-api::WorldModel`, whose `snapshot_v2` is the single authoritative state for rules, HTTP/SSE publication, and radio-context resolution. `CoreRuntime` does not maintain its own snapshot (see [ADR-018](../adr/bios-telemetry-state-ownership.md)). Rio disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
 
-DCS-BIOS subscription deltas use the Core-owned catalog boundary: runtime supplies
-the loaded DCS adapter, API owns the subscription lifecycle, and the adapter owns
-memory decoding. See [Control Catalog Boundary](../adr/control-catalog-boundary.md).
+The runtime supplies the loaded DCS catalog to the API through the Core-owned
+[Control Catalog Boundary](../adr/control-catalog-boundary.md). The adapter
+owns memory decoding and projects immutable cockpit metadata for HTTP clients.
 
 ---
 

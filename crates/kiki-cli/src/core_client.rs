@@ -754,22 +754,21 @@ fn print_telemetry_update(data: &str) {
     };
 
     let payload = &json["payload"];
-    let kin = &payload["kinematics"];
-    let phase = &payload["phase"];
+    let lua = &payload["lua"];
 
-    let airspeed = kin["indicated_airspeed_kt"]
+    let airspeed = lua["ias_kts"]
         .as_f64()
         .map(|v| format!("{:.0}kt", v))
         .unwrap_or_else(|| "?".into());
-    let altitude = kin["altitude_ft"]
+    let altitude = lua["altitude_ft"]
         .as_f64()
         .map(|v| format!("{:.0}ft", v))
         .unwrap_or_else(|| "?".into());
-    let aoa = kin["angle_of_attack"]
+    let aoa = lua["aoa_deg"]
         .as_f64()
         .map(|v| format!("{:.1}deg", v))
         .unwrap_or_else(|| "?".into());
-    let phase_name = phase["name"].as_str().unwrap_or("?");
+    let phase_name = payload["derived"]["phase"].as_str().unwrap_or("?");
 
     println!(
         "[{}] Airspeed: {} | Alt: {} | AoA: {} | Phase: {}",

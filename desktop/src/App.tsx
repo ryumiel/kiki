@@ -71,12 +71,10 @@ import "./App.css";
 
 function RuntimeApp({
   bootstrap,
-  onBootstrap,
   surfaceVisible,
 }: {
   bootstrap: BootstrapSnapshot;
   surfaceVisible: boolean;
-  onBootstrap: (next: BootstrapSnapshot) => void;
 }) {
   useRioProcessFeed();
   const { initialize: initConnection, coreConnected } = useConnectionStore();
@@ -177,11 +175,7 @@ function RuntimeApp({
       )}
       {activeTab === "settings" && (
         <ErrorBoundary viewName="Settings">
-          <SettingsView
-            active={surfaceVisible}
-            bootstrap={bootstrap}
-            onBootstrap={onBootstrap}
-          />
+          <SettingsView active={surfaceVisible} bootstrap={bootstrap} />
         </ErrorBoundary>
       )}
       {activeTab === "comms" && (
@@ -390,12 +384,10 @@ function LocalIntegrationSelection() {
 
 function NativeConversation({
   bootstrap,
-  onBootstrap,
   visible,
   desktopFrontend,
 }: {
   bootstrap: BootstrapSnapshot;
-  onBootstrap: (next: BootstrapSnapshot) => void;
   visible: boolean;
   desktopFrontend: boolean;
 }) {
@@ -435,7 +427,6 @@ function NativeConversation({
   return (
     <ClientView
       bootstrap={bootstrap}
-      onBootstrap={onBootstrap}
       eligible={eligible}
       surfaceVisible={visible}
       desktopFrontend={desktopFrontend}
@@ -474,11 +465,11 @@ function App({
       active = false;
     };
   }, []);
-  const fixedFrontend = /(^|[\\/])frontend\.json$/.test(
-    bootstrap?.config_path ?? "",
-  );
+  const clientMode = bootstrap?.current_mode === "rio_client";
+  const iosClient = bootstrap?.config_path === "ios-client-only";
+  const desktopFrontend = clientMode && !iosClient && !bootstrap.error;
   useEffect(() => {
-    if (!fixedFrontend) return;
+    if (!desktopFrontend) return;
     let active = true;
     getFrontendPreferences()
       .then((preferences) => {
@@ -490,11 +481,9 @@ function App({
     return () => {
       active = false;
     };
-  }, [fixedFrontend]);
-  const canObserveDcs =
-    fixedFrontend && bootstrap?.current_mode === "rio_client";
+  }, [desktopFrontend]);
   useEffect(() => {
-    if (!canObserveDcs) return;
+    if (!desktopFrontend) return;
     window.addEventListener(integrationTargetChanged, refreshDcsTarget);
     window.addEventListener("pagehide", retireDcsDocument);
     return () => {
@@ -502,7 +491,7 @@ function App({
       window.removeEventListener("pagehide", retireDcsDocument);
       retireDcsDocument();
     };
-  }, [canObserveDcs]);
+  }, [desktopFrontend]);
   if (loadError)
     return (
       <main role="alert">
@@ -510,7 +499,7 @@ function App({
         configuration and restart Kiki.
       </main>
     );
-  if (!bootstrap || (fixedFrontend && frontendView === undefined))
+  if (!bootstrap || (desktopFrontend && frontendView === undefined))
     return <main>Loading desktop configuration…</main>;
   if (bootstrap.error || !bootstrap.current_mode)
     return (
@@ -523,12 +512,10 @@ function App({
         </p>
       </main>
     );
-  const clientMode = bootstrap.current_mode === "rio_client";
   const appleClient =
-    bootstrap.config_path === "ios-client-only" ||
-    /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform);
+    iosClient || /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform);
   const windowsClient = /^Win/.test(navigator.platform);
-  const nativeClient = appleClient || (windowsClient && fixedFrontend);
+  const nativeClient = appleClient || windowsClient;
   const native =
     clientMode && nativeClient
       ? { kind: "configured" as const }
@@ -541,7 +528,7 @@ function App({
               : "Native conversation is unavailable on this platform.",
         };
   let observation: ReactNode;
-  if (canObserveDcs) {
+  if (desktopFrontend) {
     observation = windowsClient ? (
       <LocalIntegrationSelection />
     ) : (
@@ -553,18 +540,17 @@ function App({
       native={native}
       observation={observation}
       initialView={frontendView ?? undefined}
-      onViewChange={fixedFrontend ? saveFrontendView : undefined}
+      onViewChange={desktopFrontend ? saveFrontendView : undefined}
       conversation={(visible) => (
         <NativeConversation
           bootstrap={bootstrap}
-          onBootstrap={setBootstrap}
           visible={visible}
-          desktopFrontend={fixedFrontend}
+          desktopFrontend={desktopFrontend}
         />
       )}
       unavailableSettings={
         clientMode && !nativeClient ? (
-          <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
+          <DeploymentSettings bootstrap={bootstrap} />
         ) : undefined
       }
       runtimeTools={
@@ -585,11 +571,7 @@ function App({
                     : null
                 }
               >
-                <RuntimeApp
-                  bootstrap={bootstrap}
-                  onBootstrap={setBootstrap}
-                  surfaceVisible={visible}
-                />
+                <RuntimeApp bootstrap={bootstrap} surfaceVisible={visible} />
               </SettingsNavigation.Provider>
             )
       }

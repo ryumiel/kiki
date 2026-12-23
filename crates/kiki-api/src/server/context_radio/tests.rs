@@ -1,6 +1,6 @@
 use super::*;
 use kiki_core::transcript::radio::{Communicator, RadioCapture};
-use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
+use kiki_dcs::dcs_bios::DcsControlCatalog;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct ReadOnly;
@@ -82,11 +82,7 @@ async fn production_radio_routes_auth_budget_schema_paging_and_lifecycle() {
         capture(&mut model, &"text must not be shortened".repeat(300));
     }
     let original = world.read().await.context.lifecycle.binding();
-    let stream = StreamBroadcaster::new(
-        Box::new(DcsBiosParser::new()),
-        "F-14B".into(),
-        Box::new(DcsControlCatalog::new(Default::default())),
-    );
+    let stream = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(Default::default())));
     let (shutdown, stop) = broadcast::channel(1);
     let task = tokio::spawn(serve_http_listener(
         listener,

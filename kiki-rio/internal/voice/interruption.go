@@ -314,8 +314,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	if session := p.epoch.character; session != nil && session.persistent {
 		keep, p.epoch.character = session, nil
 		if delivery.character == keep {
-			keep.retired.Store(int64(p.output))
-			keep.phase = "cancelling"
+			keep.interruptPlayback(p.output)
 			keep.submit(object{"type": "cancel", "operation_id": p.id(), "output_id": p.output})
 		}
 	}

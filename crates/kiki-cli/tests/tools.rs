@@ -41,6 +41,46 @@ fn reply(stream: &mut TcpStream, body: &str) {
 }
 
 #[test]
+fn monitor_displays_stream_telemetry() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let (headers, _) = read_request(&mut stream);
+        assert!(headers.starts_with("GET /v1/stream?subscribe=telemetry "));
+        assert!(headers
+            .to_lowercase()
+            .contains("authorization: bearer test-token"));
+        let frame: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../contracts/fixtures/stream-frame-telemetry.json"
+        ))
+        .unwrap();
+        let body = format!(
+            "event: telemetry\ndata: {frame}\n\nevent: telemetry\ndata: {{\"payload\":{{}}}}\n\n"
+        );
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_kiki-cli"))
+        .env("KIKI_IPC_TOKEN", "test-token")
+        .env("NO_PROXY", "127.0.0.1")
+        .args(["--port", &port.to_string(), "monitor"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    server.join().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("Airspeed: 350kt | Alt: 15000ft | AoA: 8.5deg | Phase: Enroute"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Airspeed: ? | Alt: ? | AoA: ? | Phase: ?"));
+}
+
+#[test]
 fn cli_lists_and_calls_tools_from_running_core() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

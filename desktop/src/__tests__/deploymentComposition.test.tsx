@@ -13,7 +13,8 @@ import App from "../App";
 import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
 import type { NativeStateIdentity } from "../contracts/NativeStateIdentity";
 import type { Request as CharacterRequest } from "../core/characterReceiver";
-import type { ClientSnapshot } from "../core/deploymentApi";
+import { retireDcsDocument } from "../core/dcsObservation";
+import type { ClientSnapshot, FrontendView } from "../core/deploymentApi";
 
 vi.mock("@ionic/react", () => import("./ionicMock"));
 beforeEach(() => {
@@ -27,6 +28,10 @@ beforeEach(() => {
 });
 
 const invoke = vi.hoisted(() => vi.fn());
+const frontendSelection = vi.fn<() => { last_view: FrontendView | null }>(
+  () => ({ last_view: null }),
+);
+const openFrontendSettings = vi.fn(() => "selection-grant");
 const observationCalls: Array<[string, Record<string, unknown> | undefined]> =
   [];
 let identity: NativeStateIdentity | undefined;
@@ -66,6 +71,11 @@ vi.mock("@tauri-apps/api/core", () => ({
     constructor(readonly onmessage: (message: null) => void) {}
   },
   invoke: async (command: string, args?: Record<string, unknown>) => {
+    if (command === "get_frontend_selection") return frontendSelection();
+    if (command === "get_settings_presentation_visibility")
+      return { visible: true, revision: 0 };
+    if (command === "open_frontend_settings") return openFrontendSettings();
+    if (command === "retire_settings_view") return;
     if (
       [
         "subscribe_native_state",
@@ -116,6 +126,8 @@ afterEach(async () => {
   cleanup();
   await new Promise((resolve) => setTimeout(resolve, 0));
   invoke.mockReset();
+  frontendSelection.mockReset();
+  openFrontendSettings.mockClear();
   holdUnsubscribe = undefined;
   attachmentEpoch = 1;
   attachmentId = "attachment";
@@ -128,7 +140,7 @@ const bootstrap = {
   pending_restart_mode: null,
   restart_required: false,
   error: null,
-  config_path: "/tmp/kiki/config/desktop-client.json",
+  config_path: "/tmp/kiki/config/frontend.json",
 };
 const client = {
   endpoint: "/tmp/kiki/runtime/rio-client/control.sock",
@@ -154,6 +166,31 @@ const client = {
     "Rio unavailable; start the separately configured native Rio service",
   restart_required: false,
 };
+
+const v4Client = { ...client, endpoint: "managed://local-rio" };
+const v4Ready = {
+  ...v4Client,
+  service_ready: true,
+  authorized: true,
+  input_ready: true,
+  output_ready: true,
+  conversation_mode: "general",
+  core_applicable: false,
+  recovery: "Rio media ready; Start is available",
+} satisfies ClientSnapshot;
+const v4Active = {
+  ...v4Ready,
+  provider_ready: true,
+  operation_active: true,
+  operation_generation: 1,
+  recovery: "Voice operation ready",
+};
+
+function voiceCalls() {
+  return invoke.mock.calls
+    .filter(([name]) => name === "client_owned_effect" || name === "client_end")
+    .map(([name, args]) => (name === "client_end" ? name : args.request));
+}
 
 describe("deployment composition", () => {
   it("observes a visible iOS document at launch and after foregrounding without focus", async () => {
@@ -512,17 +549,7 @@ describe("deployment composition", () => {
   });
 
   it("settles held PTT when Connect fails without replacing the attachment", async () => {
-    let active = {
-      ...client,
-      service_ready: true,
-      authorized: true,
-      provider_ready: true,
-      input_ready: true,
-      output_ready: true,
-      conversation_mode: "general",
-      core_applicable: false,
-      operation_active: true,
-    };
+    let active = v4Active;
     invoke.mockImplementation(
       (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
@@ -784,17 +811,7 @@ describe("deployment composition", () => {
     const connectOutcome = new Promise<never>((_, reject) => {
       rejectConnect = reject;
     });
-    const active = {
-      ...client,
-      service_ready: true,
-      authorized: true,
-      provider_ready: true,
-      input_ready: true,
-      output_ready: true,
-      conversation_mode: "general",
-      core_applicable: false,
-      operation_active: true,
-    };
+    const active = v4Active;
     invoke.mockImplementation(async (command, args) => {
       if (command === "get_bootstrap") return bootstrap;
       if (command === "read_native_state") return active;
@@ -859,33 +876,42 @@ describe("deployment composition", () => {
     ).toHaveLength(1);
   });
 
-  it("leaves native voice untouched while browsing passive DCS on Windows", async () => {
+  it("restores passive DCS and saves the switch to native on a renamed Windows Frontend", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
-    invoke.mockResolvedValueOnce(bootstrap);
+    frontendSelection.mockReturnValueOnce({ last_view: "observation" });
+    invoke.mockImplementation(async (command) => {
+      switch (command) {
+        case "get_bootstrap":
+          return { ...bootstrap, config_path: "C:/test/desktop-client.json" };
+        case "observe_frontend_dcs":
+          throw "Select local Integration in Settings.";
+        case "stop_frontend_dcs":
+        case "save_frontend_view":
+          return;
+        case "read_native_state":
+          return client;
+        default:
+          throw new Error(`unexpected command: ${command}`);
+      }
+    });
     render(<App />);
     expect(
-      await screen.findByRole("heading", { name: "DCS observation" }),
-    ).toBeDefined();
+      await screen.findByRole("button", { name: "Choose observation source" }),
+    ).toBeVisible();
+    expect(observationCalls).toHaveLength(0);
+    expect(frontendSelection).toHaveBeenCalledOnce();
     fireEvent.click(
       screen.getByRole("button", { name: "Native conversation" }),
     );
-    expect(
-      await screen.findByRole("heading", {
-        name: "Native conversation unavailable",
-      }),
-    ).toBeDefined();
-    expect(
-      screen.getByText(
-        /Integration handles capture, push-to-talk and playback/,
-      ),
-    ).toHaveTextContent("Settings → AI provider");
-    fireEvent.click(screen.getByRole("button", { name: "DCS observation" }));
-    expect(observationCalls).toHaveLength(0);
-    expect(invoke.mock.calls).toEqual([["get_bootstrap", undefined]]);
+    expect(await screen.findByText(/Rio unavailable/)).toBeVisible();
+    expect(invoke).toHaveBeenCalledWith("save_frontend_view", {
+      view: "native",
+    });
   });
 
   it("shows the managed native conversation in the Windows Frontend", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    frontendSelection.mockReturnValueOnce({ last_view: "native" });
     const managed = {
       ...client,
       endpoint: "managed://local-rio",
@@ -898,7 +924,6 @@ describe("deployment composition", () => {
       if (command === "get_bootstrap") {
         return { ...bootstrap, config_path: "C:/test/config/frontend.json" };
       }
-      if (command === "get_frontend_selection") return { last_view: "native" };
       if (command === "read_native_state") return managed;
       throw new Error(`unexpected command: ${command}`);
     });
@@ -920,6 +945,7 @@ describe("deployment composition", () => {
     "MacIntel",
   ])("uses native v4 Start for General Rio and keeps its endpoint out of manual Connect (%s)", async (platform) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    frontendSelection.mockReturnValueOnce({ last_view: "native" });
     const general = {
       ...client,
       endpoint: "owned://general-rio",
@@ -936,8 +962,6 @@ describe("deployment composition", () => {
       async (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap")
           return { ...bootstrap, config_path: "C:/test/config/frontend.json" };
-        if (command === "get_frontend_selection")
-          return { last_view: "native" };
         if (command === "read_native_state") return general;
         if (command === "client_owned_effect") {
           return args?.request.action === "reserve"
@@ -982,6 +1006,7 @@ describe("deployment composition", () => {
 
   it("routes Windows no-selection to source selection and a selected disconnect to Retry", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    frontendSelection.mockReturnValueOnce({ last_view: "observation" });
     let emit = () => {};
     let selected = false;
     let disconnected = false;
@@ -999,10 +1024,6 @@ describe("deployment composition", () => {
       switch (command) {
         case "get_bootstrap":
           return { ...bootstrap, config_path: "C:/test/config/frontend.json" };
-        case "get_frontend_selection":
-          return { last_view: "observation" };
-        case "get_settings_presentation_visibility":
-          return { visible: true, revision: 0 };
         case "observe_frontend_dcs":
           if (!selected) throw "Select local Integration in Settings.";
           emit = () => args.channel.onmessage(null);
@@ -1019,14 +1040,11 @@ describe("deployment composition", () => {
                 }
               : projection,
           ];
-        case "open_frontend_settings":
-          return "selection-grant";
         case "select_local_integration_target":
           selected = true;
           return { selected: true, changed: true };
         case "stop_frontend_dcs":
         case "save_frontend_view":
-        case "retire_settings_view":
           return undefined;
         default:
           throw new Error(`unexpected command: ${command}`);
@@ -1160,16 +1178,8 @@ describe("deployment composition", () => {
       switch (command) {
         case "get_bootstrap":
           return { ...bootstrap, config_path: "/test/config/frontend.json" };
-        case "get_frontend_selection":
-          return { last_view: null };
         case "read_native_state":
           return initial;
-        case "get_settings_presentation_visibility":
-          return { visible: true, revision: 0 };
-        case "open_frontend_settings":
-          return "fixture-session";
-        case "retire_settings_view":
-          return;
         default:
           throw new Error(`unexpected command: ${command}`);
       }
@@ -1296,16 +1306,7 @@ describe("deployment composition", () => {
   });
 
   it("runs General voice controls and recovers only through explicit fresh Start", async () => {
-    let current: ClientSnapshot = {
-      ...client,
-      service_ready: true,
-      authorized: true,
-      input_ready: true,
-      output_ready: true,
-      conversation_mode: "general",
-      core_applicable: false,
-      recovery: "Rio media ready; Start is available",
-    };
+    let current: ClientSnapshot = v4Ready;
     invoke.mockImplementation(
       (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
@@ -1497,6 +1498,7 @@ describe("deployment composition", () => {
       screen.getByText(/iOS manages the microphone and playback route/),
     ).toBeVisible();
     expect(screen.queryByLabelText("Mode after restart")).toBeNull();
+    expect(frontendSelection).not.toHaveBeenCalled();
   });
 
   it("shows invalid bootstrap without Core hydration", async () => {
@@ -1515,45 +1517,43 @@ describe("deployment composition", () => {
     ).toBeVisible();
     expect(screen.queryByLabelText("Mode after restart")).toBeNull();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual(["get_bootstrap"]);
+    expect(frontendSelection).not.toHaveBeenCalled();
   });
 
-  it("retains running mode and restart notice after mode save", async () => {
-    invoke.mockImplementation((command: string) => {
-      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "read_native_state") return Promise.resolve(client);
-      if (command === "save_deployment_mode")
-        return Promise.resolve({
+  it.each([
+    "frontend.json",
+    "desktop-client.json",
+  ])("keeps Frontend settings fixed with %s", async (basename) => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap")
+        return {
           ...bootstrap,
+          config_path: `/test/${basename}`,
           pending_restart_mode: "local_runtime",
           restart_required: true,
-        });
+        };
+      if (command === "read_native_state") return client;
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-    fireEvent.change(await screen.findByLabelText("Mode after restart"), {
-      target: { value: "local_runtime" },
-    });
     await waitFor(() =>
       expect(
-        screen.getAllByText(/Restart Kiki to apply/).length,
-      ).toBeGreaterThan(0),
+        screen.getByRole("button", { name: "Select local Integration" }),
+      ).toBeEnabled(),
     );
-    expect(screen.getByText("Running: Rio client")).toBeVisible();
-    expect(
-      screen.getByText("Restart Kiki to apply the saved mode, Local runtime."),
-    ).toBeVisible();
-    expect(invoke.mock.calls.map(([name]) => name)).toEqual([
-      "get_bootstrap",
-      "read_native_state",
+    expect(openFrontendSettings).toHaveBeenCalledOnce();
+    expect(screen.queryByLabelText("Mode after restart")).toBeNull();
+    expect(screen.queryByText(/Restart Kiki to apply the saved/)).toBeNull();
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
       "save_deployment_mode",
-    ]);
+    );
   });
 
   it("permits initial Start before provider readiness and keeps a delayed rejection visible", async () => {
     let rejectStart: (reason: Error) => void = () => {};
     const ready = {
-      ...client,
+      ...v4Client,
       service_ready: true,
       authorized: true,
       conversation_mode: "dcs",
@@ -1593,6 +1593,176 @@ describe("deployment composition", () => {
     );
   });
 
+  it.each([
+    "press",
+    "start",
+  ] as const)("leaves v4 %s intact on unmount and isolates a late rejection from the replacement", async (effect) => {
+    let rejectBegin!: (cause: Error) => void;
+    let snapshot: ClientSnapshot = effect === "press" ? v4Active : v4Ready;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return snapshot;
+      if (command === "client_owned_effect") {
+        const request: NativeOwnedEffectRequest = args.request;
+        if (request.action === "reserve") return { token: attachmentId };
+        if (request.action === "begin" && request.token === "attachment") {
+          if (effect === "press") {
+            snapshot = { ...v4Active, ptt_pressed: true };
+            invalidate();
+          }
+          return new Promise((_resolve, reject) => {
+            rejectBegin = reject;
+          });
+        }
+        if (request.token === "replacement")
+          snapshot = { ...v4Active, ptt_pressed: request.action === "begin" };
+        return null;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    const first = render(<App />);
+    const button = await screen.findByRole("button", {
+      name: effect === "press" ? "PTT" : "Start",
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    if (effect === "press") {
+      fireEvent.pointerDown(button);
+      await waitFor(() =>
+        expect(button).toHaveAttribute("aria-pressed", "true"),
+      );
+    } else {
+      fireEvent.click(button);
+    }
+    const outgoing = [
+      { action: "reserve", effect },
+      { action: "begin", token: "attachment" },
+    ];
+    await waitFor(() => expect(voiceCalls()).toEqual(outgoing));
+    first.unmount();
+    await waitFor(() => expect(identity).toBeUndefined());
+    expect(voiceCalls()).toEqual(outgoing);
+
+    attachmentId = "replacement";
+    attachmentEpoch++;
+    snapshot = v4Active;
+    render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt).toBeEnabled());
+    fireEvent.pointerDown(ptt);
+    await waitFor(() => expect(ptt).toHaveAttribute("aria-pressed", "true"));
+    const replaced = [
+      ...outgoing,
+      { action: "reserve", effect: "press" },
+      { action: "begin", token: "replacement" },
+    ];
+    expect(voiceCalls()).toEqual(replaced);
+    await act(async () => rejectBegin(new Error("Outgoing Begin failed")));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(ptt).toHaveAttribute("aria-pressed", "true");
+    expect(voiceCalls()).toEqual([
+      ...replaced,
+      { action: "cleanup", token: "attachment" },
+    ]);
+    fireEvent.pointerUp(ptt);
+    await waitFor(() => expect(ptt).toHaveAttribute("aria-pressed", "false"));
+  });
+
+  it.each([
+    "reserve",
+    "begin",
+  ] as const)("cancels only an unsubmitted v4 Start when End arrives during %s", async (pending) => {
+    let finish!: () => void;
+    const reply = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return v4Ready;
+      if (command === "client_end") return v4Ready;
+      if (command === "client_owned_effect") {
+        if (args.request.action === pending) await reply;
+        return args.request.action === "reserve" ? { token: "start" } : null;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    const start = await screen.findByRole("button", { name: "Start" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await act(async () => {
+      fireEvent.click(start);
+    });
+    const beforeEnd: NativeOwnedEffectRequest[] = [
+      { action: "reserve", effect: "start" },
+    ];
+    if (pending === "begin")
+      beforeEnd.push({ action: "begin", token: "start" });
+    expect(voiceCalls()).toEqual(beforeEnd);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "End" }));
+    });
+    expect(voiceCalls()).toEqual([...beforeEnd, "client_end"]);
+    if (pending === "reserve") expect(start).toBeEnabled();
+    else
+      expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled();
+    // The post-acknowledgement snapshot confirms retirement for a submitted Start.
+    await act(async () => finish());
+    await waitFor(() =>
+      expect(voiceCalls()).toEqual([
+        ...beforeEnd,
+        "client_end",
+        { action: "cleanup", token: "start" },
+      ]),
+    );
+  });
+
+  it.each([
+    "pointerUp",
+    "blur",
+    "pointerLeave",
+  ] as const)("keeps v4 PTT held until %s while End is pending", async (release) => {
+    let rejectEnd!: (cause: Error) => void;
+    let snapshot = v4Active;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return snapshot;
+      if (command === "client_end")
+        return new Promise((_resolve, reject) => {
+          rejectEnd = reject;
+        });
+      if (command === "client_owned_effect") {
+        const { action } = args.request;
+        if (action === "reserve") return { token: "held" };
+        snapshot = { ...v4Active, ptt_pressed: action === "begin" };
+        return null;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt).toBeEnabled());
+    fireEvent.pointerDown(ptt);
+    await waitFor(() => expect(ptt).toHaveAttribute("aria-pressed", "true"));
+    // Isolate the End handler from focus and pointer transitions.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "End" }));
+    });
+    const held = [
+      { action: "reserve", effect: "press" },
+      { action: "begin", token: "held" },
+      "client_end",
+    ];
+    expect(voiceCalls()).toEqual(held);
+    fireEvent[release](ptt);
+    await waitFor(() => expect(ptt).toHaveAttribute("aria-pressed", "false"));
+    const released = [...held, { action: "cleanup", token: "held" }];
+    expect(voiceCalls()).toEqual(released);
+    rejectEnd(new Error("Rio cleanup unconfirmed"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Rio cleanup unconfirmed",
+    );
+    expect(voiceCalls()).toEqual(released);
+  });
+
   it("waits for the explicit End reply without racing a scoped Start cleanup", async () => {
     let active = false;
     let rejectEnd: (reason: Error) => void = () => {};
@@ -1601,14 +1771,8 @@ describe("deployment composition", () => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
         if (command === "read_native_state") {
           return Promise.resolve({
-            ...client,
-            service_ready: true,
-            authorized: true,
+            ...v4Ready,
             provider_ready: active,
-            conversation_mode: "general",
-            core_applicable: false,
-            input_ready: true,
-            output_ready: true,
             operation_generation: Number(active),
             operation_active: active,
           });
@@ -1633,24 +1797,28 @@ describe("deployment composition", () => {
     await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
     fireEvent.click(start);
     await screen.findByText("Session active");
-    fireEvent.click(screen.getByRole("button", { name: "End" }));
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("client_end", undefined),
-    );
-    expect(invoke).not.toHaveBeenCalledWith("client_owned_effect", {
-      request: { action: "cleanup", token: "admitted-start" },
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "End" }));
     });
+    const submitted = [
+      { action: "reserve", effect: "start" },
+      { action: "begin", token: "admitted-start" },
+      "client_end",
+    ];
+    expect(voiceCalls()).toEqual(submitted);
     rejectEnd(new Error("Rio cleanup unconfirmed"));
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",
       "Rio cleanup unconfirmed",
     );
+    expect(voiceCalls()).toEqual(submitted);
     active = false;
     invalidate();
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
-        request: { action: "cleanup", token: "admitted-start" },
-      }),
+      expect(voiceCalls()).toEqual([
+        ...submitted,
+        { action: "cleanup", token: "admitted-start" },
+      ]),
     );
   });
 
@@ -1912,13 +2080,7 @@ describe("deployment composition", () => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
         if (command === "read_native_state") {
           return Promise.resolve({
-            ...client,
-            service_ready: true,
-            authorized: true,
-            conversation_mode: "general",
-            core_applicable: false,
-            input_ready: true,
-            output_ready: true,
+            ...v4Ready,
             operation_generation: generation,
             operation_active: false,
           });
@@ -1950,7 +2112,7 @@ describe("deployment composition", () => {
 
   it("releases a pending press on pointer cancel", async () => {
     const active = {
-      ...client,
+      ...v4Client,
       service_ready: true,
       authorized: true,
       conversation_mode: "dcs",
@@ -1991,7 +2153,7 @@ describe("deployment composition", () => {
 
   it("releases keyboard PTT when focus leaves its button before keyup", async () => {
     const active = {
-      ...client,
+      ...v4Client,
       service_ready: true,
       authorized: true,
       conversation_mode: "dcs",
@@ -2109,11 +2271,10 @@ describe("deployment composition", () => {
       };
       const requests: CharacterRequest[] = [];
       const effects: NativeOwnedEffectRequest[] = [];
+      frontendSelection.mockReturnValueOnce({ last_view: "native" });
       invoke.mockImplementation(async (command, args) => {
         if (command === "get_bootstrap")
           return { ...bootstrap, config_path: "C:/test/frontend.json" };
-        if (command === "get_frontend_selection")
-          return { last_view: "native" };
         if (command === "read_native_state") return { ...state };
         if (command === "client_owned_effect") {
           effects.push(args.request);
@@ -2255,7 +2416,7 @@ describe("deployment composition", () => {
     let rejectOldCleanup: (cause: Error) => void = () => {};
     let token = 0;
     const active = {
-      ...client,
+      ...v4Client,
       service_ready: true,
       authorized: true,
       provider_ready: true,
@@ -2324,16 +2485,10 @@ describe("deployment composition", () => {
       if (command === "read_native_state") {
         if (failRead) throw new Error("Temporary state read failure");
         return {
-          ...client,
-          service_ready: true,
-          authorized: true,
-          input_ready: true,
-          output_ready: true,
+          ...v4Ready,
           provider_ready: active,
           operation_active: active,
           operation_generation: Number(active),
-          conversation_mode: "general",
-          core_applicable: false,
           recovery: `Source epoch ${attachmentEpoch}`,
         };
       }
@@ -2396,7 +2551,7 @@ describe("deployment composition", () => {
   it("cleans the outgoing press and hides its delayed error when the attachment epoch changes", async () => {
     let rejectCleanup: (cause: Error) => void = () => {};
     const active = {
-      ...client,
+      ...v4Client,
       service_ready: true,
       authorized: true,
       provider_ready: true,
@@ -2467,7 +2622,7 @@ describe("deployment composition", () => {
       if (command === "get_bootstrap") return bootstrap;
       if (command === "read_native_state") {
         if (failRead) throw new Error("Temporary state read failure");
-        return { ...client, recovery: `Source epoch ${attachmentEpoch}` };
+        return { ...v4Client, recovery: `Source epoch ${attachmentEpoch}` };
       }
       if (command === "client_end")
         return new Promise((_resolve, reject) => {
@@ -2518,7 +2673,7 @@ describe("deployment composition", () => {
       if (command === "read_native_state") {
         if (failRead) throw new Error("Temporary state read failure");
         await recoveryRead;
-        return client;
+        return v4Client;
       }
       if (command === "client_end")
         return new Promise((_resolve, reject) => {
@@ -2527,7 +2682,7 @@ describe("deployment composition", () => {
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
-    await screen.findByText(client.recovery);
+    await screen.findByText(v4Client.recovery);
 
     failRead = true;
     invalidate();
@@ -2545,7 +2700,7 @@ describe("deployment composition", () => {
     await screen.findByText("Checking client state…");
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     await act(async () => finishRecovery());
-    await screen.findByText(client.recovery);
+    await screen.findByText(v4Client.recovery);
 
     await act(async () => rejectEnd(new Error("Rio cleanup unconfirmed")));
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -2560,7 +2715,7 @@ describe("deployment composition", () => {
       if (command === "get_bootstrap") return bootstrap;
       if (command === "read_native_state")
         return {
-          ...client,
+          ...v4Client,
           recovery: `Source epoch ${attachmentEpoch}`,
         };
       if (command === "client_end")
@@ -2593,7 +2748,7 @@ describe("deployment composition", () => {
   it("does not report transmission before PTT admission and clears a rejected request", async () => {
     let rejectPress: (reason: Error) => void = () => {};
     const active = {
-      ...client,
+      ...v4Client,
       service_ready: true,
       authorized: true,
       provider_ready: true,
@@ -2820,9 +2975,10 @@ it("joins old cleanup across module re-evaluation before admitting a successor",
   }
   render(<RefreshedConsumer />);
   nextRecovery = "Fresh successor projection";
-  expect(add.mock.calls.filter(([name]) => name === "pagehide")).toHaveLength(
-    0,
-  );
+  expect(add.mock.calls.filter(([name]) => name === "pagehide")).toEqual([
+    ["pagehide", retireDcsDocument],
+  ]);
+  expect(remove).toHaveBeenCalledWith("pagehide", retireDcsDocument);
   await observeWithTestClock(20, () =>
     reloaded.nativeStateObservation.setEligible(true),
   );

@@ -600,6 +600,9 @@ jobs:
           KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
         run: npm run validate:contracts
 
+      - name: Test intent contract validator
+        run: npm run test:intent-contracts
+
       - name: Validate intent contract drift
         run: node scripts/validate-intent-contracts.mjs
 

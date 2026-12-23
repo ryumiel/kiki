@@ -42,9 +42,7 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 	s.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{})
 	s.events = make(chan any, 16)
 	s.fences = make(map[*deliveryEpoch]*voiceAttachment)
-	p.validateDrain = func(n int) bool { return p.delivery.validDrain(n) }
-	p.deferDrain = func() bool { return p.delivery.deferDrain() }
-	p.onDrain = func() { s.clientActivityDrained(p) }
+	bindLessonDrain(s, p)
 	card, err := os.ReadFile("../../../docs/specs/radio-training-fallon-departure.md")
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +92,13 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 		}
 	})
 	return f
+}
+
+func bindLessonDrain(s *voiceService, p *voiceAttachment) {
+	p.validateDrain = func(n int) bool { return p.delivery.validDrain(n) }
+	p.deferDrain = func() bool { return p.delivery.deferDrain() }
+	p.onDrain = func() { s.clientActivityDrained(p) }
+	p.afterDrain = func() { s.resumeActivityOutput(p) }
 }
 
 func (f *lessonFixture) turn(answer string, result object, review bool) {
@@ -224,6 +229,54 @@ func TestRioTrainingProgress(t *testing.T) {
 	f.stage(training.Complete)
 }
 
+func TestRioTrainingAfterDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		statusErr error
+		wantCalls int
+	}{
+		{"delivered", nil, 1},
+		{"failed", errors.New("status delivery failed"), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLessonFixture(t)
+			f.turn("begin", object{"action": "brief", "line": "Call the tower."}, false)
+			f.audio()
+			p := f.current
+			id := p.output
+			var delivered bool
+			var drains, calls int
+			afterDrain := p.afterDrain
+			p.afterDrain = func() {
+				drains++
+				afterDrain()
+			}
+			p.delivery.activityOutput.local.afterPlayback = func() {
+				calls++
+				if !delivered || p.output != 0 || p.outputSamples != 0 || p.played != 0 {
+					t.Fatal("continuation ran before output reset and status delivery")
+				}
+			}
+			if err := f.receipt(id, 1, "playing"); err != nil || drains != 0 || calls != 0 {
+				t.Fatalf("partial receipt: err=%v drains=%d calls=%d", err, drains, calls)
+			}
+			p.send = func(m object) error {
+				if m["type"] != "status" || m["reason"] != "playback_progress" || m["output_active"] != false {
+					t.Fatalf("unexpected completion status: %v", m)
+				}
+				delivered = tc.statusErr == nil
+				return tc.statusErr
+			}
+			if err := f.receipt(id, 2, "complete"); err != tc.statusErr || drains != tc.wantCalls || calls != tc.wantCalls {
+				t.Fatalf("completion: err=%v drains=%d calls=%d", err, drains, calls)
+			}
+			if err := f.receipt(id, 2, "complete"); err == nil || drains != tc.wantCalls || calls != tc.wantCalls {
+				t.Fatalf("duplicate: err=%v drains=%d calls=%d", err, drains, calls)
+			}
+		})
+	}
+}
+
 func TestRioTrainingRetry(t *testing.T) {
 	f := newLessonFixture(t)
 	for _, result := range []object{nil, {"action": "clear", "line": "wrong"}, {"action": "brief", "line": "begin", "extra": true}} {
@@ -272,9 +325,7 @@ func checkLessonHandoff(t *testing.T, f *lessonFixture) {
 	_, next := requestFixture(t)
 	next.session = &f.operation.state
 	next.voiceHandoff = true
-	next.validateDrain = func(n int) bool { return next.delivery.validDrain(n) }
-	next.deferDrain = func() bool { return next.delivery.deferDrain() }
-	next.onDrain = func() { f.clientActivityDrained(next) }
+	bindLessonDrain(f.voiceService, next)
 	f.peers[next] = struct{}{}
 	err := f.selectVoice(next, command{data: object{"request_id": float64(1), "conversation_id": f.shared.ID(), "voice_revision": strconv.FormatUint(f.voiceRevision, 10)}})
 	if err != nil || f.current != next || next.output != 0 {
@@ -333,9 +384,7 @@ func TestRioTrainingDeadline(t *testing.T) {
 	f.operation.cancel = func() {}
 	f.current = p
 	f.peers[p] = struct{}{}
-	p.onDrain = func() { f.clientActivityDrained(p) }
-	p.validateDrain = func(n int) bool { return p.delivery.validDrain(n) }
-	p.deferDrain = func() bool { return p.delivery.deferDrain() }
+	bindLessonDrain(f.voiceService, p)
 	f.turn("repeat", nil, false)
 	f.audio()
 	f.heard()

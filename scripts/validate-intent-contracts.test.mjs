@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import Ajv from "ajv";
 import {
   approvedPhaseGatedIntentPhases,
   collectPhaseGatingViolationsForDocs,
@@ -31,6 +32,45 @@ const makeDoc = (intentOverrides = {}) => ({
       ...intentOverrides,
     },
   ],
+});
+
+test("schema and catalog validator enforce u32 cooldowns and command IDs", () => {
+  const ajv = new Ajv({ strict: true });
+  // Ajv registers draft-07 under HTTP; this contract uses its HTTPS alias.
+  ajv.addMetaSchema(
+    ajv.getSchema("http://json-schema.org/draft-07/schema").schema,
+    "https://json-schema.org/draft-07/schema",
+  );
+  const validateSchema = ajv.compile(schema);
+  const check = (overrides, expected) => {
+    const doc = makeDoc(overrides);
+    const label = JSON.stringify(overrides);
+    assert.equal(validateSchema(doc), expected, `schema: ${label}`);
+    assert.equal(validate(doc).length === 0, expected, `validator: ${label}`);
+  };
+  check({}, true);
+  check({ cooldown_seconds: 86401 }, true);
+  check(JSON.parse('{"cooldown_seconds":18446744073709551615}'), false);
+  for (const field of [
+    "cooldown_seconds",
+    "vaicom_message_id",
+    "device",
+    "command",
+  ]) {
+    const intent = (value) =>
+      field === "device" || field === "command"
+        ? {
+            direct_command: {
+              device: 1,
+              command: 2,
+              value: -1.5,
+              [field]: value,
+            },
+          }
+        : { [field]: value };
+    for (const value of [0, 4294967295]) check(intent(value), true);
+    for (const value of [-1, 0.5, 4294967296]) check(intent(value), false);
+  }
 });
 
 test("intent-definition validation accepts every canonical allowed phase", () => {

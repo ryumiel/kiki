@@ -25,9 +25,7 @@ decouple `kiki-api` from protocol-specific crates:
 - **Comms types**: `CommsRecipient`, `TransmissionEvent`, `VaicomSnapshot`,
   `MissionContext`, `PlayerInfo`, `CommsRadio`, and `ChannelPreset` model
   the VAICOM domain without protocol coupling.
-- **`BiosMemorySource` trait**: Abstracts DCS-BIOS memory access for
-  delta-streaming in `kiki-api`. `DcsBiosParser` in `kiki-dcs` implements
-  this trait; the API layer depends only on the trait.
+- **`BiosMemorySource` trait**: Abstracts DCS-BIOS memory access and packet processing. `DcsBiosParser` in `kiki-dcs` implements this trait.
 
 ## Data Flow
 

@@ -76,15 +76,7 @@ function groupAlive(pid) {
   }
 }
 
-export async function nativeSmoke({
-  name,
-  executable,
-  args = [],
-  diagnostics,
-  workspace,
-  appTerminator,
-  timeoutMs = 30_000,
-}) {
+export function validateRuntimeResources(workspace) {
   assert(
     typeof workspace === "string" && isAbsolute(workspace),
     "An explicit absolute checkout workspace is required",
@@ -119,8 +111,7 @@ export async function nativeSmoke({
     const recipientClasses = new Set(schema.properties.recipient_class.enum);
     for (const resource of resources) {
       resourceContext = resource;
-      // Preserve numeric lexemes: JSON.parse otherwise rounds u64 boundaries and
-      // erases the integer/float distinction required by serde's unsigned types.
+      // Preserve the integer/float distinction required by serde's unsigned types.
       const numericSources = new WeakMap();
       const doc = JSON.parse(
         readFileSync(join(workspace, "contracts/intents", resource), "utf8"),
@@ -199,12 +190,9 @@ export async function nativeSmoke({
           );
         };
         for (const intent of doc.intents) {
-          for (const [field, maximum] of [
-            ["cooldown_seconds", 0xffffffffffffffffn],
-            ["vaicom_message_id", 0xffffffffn],
-          ])
+          for (const field of ["cooldown_seconds", "vaicom_message_id"])
             if (Object.hasOwn(intent, field))
-              requireUnsigned(intent, field, maximum);
+              requireUnsigned(intent, field, 0xffffffffn);
           if (intent.direct_command)
             for (const field of ["device", "command"])
               requireUnsigned(intent.direct_command, field, 0xffffffffn);
@@ -222,6 +210,18 @@ export async function nativeSmoke({
       },
     );
   }
+}
+
+export async function nativeSmoke({
+  name,
+  executable,
+  args = [],
+  diagnostics,
+  workspace,
+  appTerminator,
+  timeoutMs = 30_000,
+}) {
+  validateRuntimeResources(workspace);
   const allocation = mkdtempSync(join(tmpdir(), "kiki-apple-smoke-"));
   const data = join(allocation, "data");
   mkdirSync(data);

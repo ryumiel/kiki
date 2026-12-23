@@ -1,11 +1,8 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
-
-#[cfg(test)]
-use std::sync::atomic::AtomicBool;
 
 use axum::response::sse::{Event, KeepAlive};
 use axum::response::Sse;
@@ -14,18 +11,14 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
 use thiserror::Error;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 
-use crate::subscriptions::{
-    DcsBiosDeltaPayload, DeltaEngine, DeltaMeta, SubscriptionError, SubscriptionManager,
-    SubscriptionUpdateResult, DELTA_COALESCE_MS,
-};
 use crate::world_model::{
     SourceStatus, SourceStatusMap, WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA,
     SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
 };
 use kiki_core::context_v2::ContextSnapshotV2;
-use kiki_core::contracts::{DELTA_SCHEMA_VERSION, STREAM_SCHEMA_VERSION};
+use kiki_core::contracts::STREAM_SCHEMA_VERSION;
 use kiki_core::control_catalog::ControlCatalog;
 
 pub const TELEMETRY_COALESCE_MS: u64 = 250;
@@ -33,7 +26,6 @@ pub const MAX_SSE_CLIENTS: usize = 8;
 pub const MAX_RING_BUFFER_EVENTS: usize = 1024;
 const MAX_RING_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 const STATE_KIND_COMMS: &str = "comms";
-const STATE_KIND_DCS_BIOS_DELTA: &str = "dcs_bios_delta";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StreamFrame {
@@ -64,13 +56,6 @@ struct PendingTelemetry {
     payload: Value,
 }
 
-#[derive(Clone)]
-struct PendingStateDelta {
-    snapshot_seq: Option<u64>,
-    observed_at: Option<String>,
-    source_epoch: StreamSourceEpoch,
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 struct SourceSignal {
     connected: bool,
@@ -97,35 +82,14 @@ pub enum ReplayPlan {
     ResyncRequired,
 }
 
-struct SubscriptionRuntime {
-    manager: SubscriptionManager,
-    engine: DeltaEngine,
-}
-
-impl SubscriptionRuntime {
-    fn new(
-        source: Box<dyn kiki_core::comms::BiosMemorySource>,
-        aircraft: String,
-        catalog: Box<dyn ControlCatalog>,
-    ) -> Self {
-        Self {
-            manager: SubscriptionManager::from_catalog(aircraft, catalog),
-            engine: DeltaEngine::new(source),
-        }
-    }
-}
-
-struct StreamClientRegistration {
-    guard: StreamClientGuard,
-    delta_rx: mpsc::UnboundedReceiver<DcsBiosDeltaPayload>,
-}
-
 #[derive(Debug, Error)]
 pub enum StreamRegistrationError {
     #[error("maximum SSE clients reached")]
     MaxClientsReached,
-    #[error(transparent)]
-    RegistrationFailed(#[from] SubscriptionError),
+    #[error("duplicate SSE client ID: {0}")]
+    DuplicateClient(String),
+    #[error("subscribe must be context or telemetry")]
+    InvalidSelector,
 }
 
 pub struct StreamBroadcaster {
@@ -139,27 +103,16 @@ pub struct StreamBroadcaster {
     client_seq: AtomicU64,
     ring_buffer: RwLock<RingBuffer>,
     pending_telemetry: Mutex<Option<PendingTelemetry>>,
-    pending_state_delta: Mutex<Option<PendingStateDelta>>,
     last_telemetry_emit: Mutex<Instant>,
     last_alert_emit: Mutex<Instant>,
-    last_state_emit: Mutex<Instant>,
     last_status: Mutex<HashMap<&'static str, SourceSignal>>,
-    subscriptions: Arc<Mutex<SubscriptionRuntime>>,
-    active_clients: Arc<AtomicUsize>,
+    active_clients: Arc<Mutex<HashSet<String>>>,
 }
 
 impl StreamBroadcaster {
-    pub fn new(
-        source: Box<dyn kiki_core::comms::BiosMemorySource>,
-        aircraft: String,
-        catalog: Box<dyn ControlCatalog>,
-    ) -> Arc<Self> {
+    pub fn new(catalog: Box<dyn ControlCatalog>) -> Arc<Self> {
         let cockpit_metadata = catalog.cockpit_metadata();
         let (tx, _) = broadcast::channel::<StreamFrame>(64);
-        let subscriptions = Arc::new(Mutex::new(SubscriptionRuntime::new(
-            source, aircraft, catalog,
-        )));
-
         let broadcaster = Arc::new(Self {
             publication: Mutex::new(()),
             current_binding: Mutex::new(None),
@@ -171,23 +124,19 @@ impl StreamBroadcaster {
             client_seq: AtomicU64::new(1),
             ring_buffer: RwLock::new(RingBuffer::default()),
             pending_telemetry: Mutex::new(None),
-            pending_state_delta: Mutex::new(None),
             last_telemetry_emit: Mutex::new(
                 Instant::now() - Duration::from_millis(TELEMETRY_COALESCE_MS),
             ),
             last_alert_emit: Mutex::new(Instant::now() - Duration::from_secs(1)),
-            last_state_emit: Mutex::new(Instant::now() - Duration::from_millis(DELTA_COALESCE_MS)),
             last_status: Mutex::new(HashMap::new()),
-            subscriptions,
-            active_clients: Arc::new(AtomicUsize::new(0)),
+            active_clients: Default::default(),
         });
 
         broadcaster.spawn_telemetry_flush_task();
-        broadcaster.spawn_state_flush_task();
         broadcaster
     }
 
-    /// Immutable projection, independent of live subscription state.
+    /// Immutable projection for the read-only cockpit catalog.
     pub fn cockpit_metadata(&self) -> Option<Arc<kiki_core::cockpit_metadata::CockpitCatalog>> {
         self.cockpit_metadata.clone()
     }
@@ -208,10 +157,6 @@ impl StreamBroadcaster {
             self.pending_telemetry
                 .lock()
                 .expect("pending telemetry")
-                .take();
-            self.pending_state_delta
-                .lock()
-                .expect("pending state")
                 .take();
             *current = Some(binding);
         }
@@ -277,8 +222,7 @@ impl StreamBroadcaster {
 
     /// Returns the current number of active SSE clients.
     pub fn client_count(&self) -> usize {
-        self.active_clients
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.active_clients.lock().expect("SSE clients").len()
     }
 
     pub fn replay_since(&self, last_event_id: Option<u64>) -> ReplayPlan {
@@ -328,93 +272,22 @@ impl StreamBroadcaster {
     fn try_register_client(
         &self,
         requested_client_id: Option<String>,
-        initial_subscriptions: Vec<String>,
-    ) -> Result<StreamClientRegistration, StreamRegistrationError> {
-        let mut current = self.active_clients.load(Ordering::SeqCst);
-        loop {
-            if current >= MAX_SSE_CLIENTS {
-                return Err(StreamRegistrationError::MaxClientsReached);
-            }
-            match self.active_clients.compare_exchange(
-                current,
-                current + 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => {
-                    let client_id = requested_client_id
-                        .map(|value| value.trim().to_string())
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| {
-                            format!("sse-{}", self.client_seq.fetch_add(1, Ordering::SeqCst))
-                        });
-
-                    let (delta_tx, delta_rx) = mpsc::unbounded_channel();
-
-                    let register_result = if let Ok(mut subscriptions) = self.subscriptions.lock() {
-                        subscriptions.manager.register_client(
-                            client_id.clone(),
-                            delta_tx,
-                            &initial_subscriptions,
-                        )
-                    } else {
-                        Err(SubscriptionError::Internal(
-                            "subscription state lock poisoned".to_string(),
-                        ))
-                    };
-
-                    if let Err(error) = register_result {
-                        self.active_clients.fetch_sub(1, Ordering::SeqCst);
-                        return Err(StreamRegistrationError::RegistrationFailed(error));
-                    }
-
-                    return Ok(StreamClientRegistration {
-                        guard: StreamClientGuard {
-                            active_clients: self.active_clients.clone(),
-                            subscriptions: self.subscriptions.clone(),
-                            client_id,
-                        },
-                        delta_rx,
-                    });
-                }
-                Err(actual) => current = actual,
-            }
+    ) -> Result<StreamClientGuard, StreamRegistrationError> {
+        let mut clients = self.active_clients.lock().expect("SSE clients");
+        if clients.len() >= MAX_SSE_CLIENTS {
+            return Err(StreamRegistrationError::MaxClientsReached);
         }
-    }
-
-    pub fn update_subscriptions(
-        &self,
-        client_id: &str,
-        subscribe: Vec<String>,
-        unsubscribe: Vec<String>,
-    ) -> Result<SubscriptionUpdateResult, SubscriptionError> {
-        if let Ok(mut subscriptions) = self.subscriptions.lock() {
-            subscriptions
-                .manager
-                .update_client(client_id, &subscribe, &unsubscribe)
-        } else {
-            Err(SubscriptionError::Internal(
-                "subscription state lock poisoned".to_string(),
-            ))
+        let client_id = requested_client_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| format!("sse-{}", self.client_seq.fetch_add(1, Ordering::SeqCst)));
+        if !clients.insert(client_id.clone()) {
+            return Err(StreamRegistrationError::DuplicateClient(client_id));
         }
-    }
-
-    pub fn ingest_dcs_bios_packet(&self, packet: &[u8], world_model: &WorldModel) {
-        if let Ok(mut subscriptions) = self.subscriptions.lock() {
-            subscriptions.engine.process_packet(packet);
-        }
-
-        let pending = PendingStateDelta {
-            snapshot_seq: Some(world_model.revision),
-            observed_at: None,
-            source_epoch: source_epoch_from_sources(&world_model.sources),
-        };
-
-        if let Ok(mut slot) = self.pending_state_delta.lock() {
-            *slot = Some(pending);
-        }
-
-        self.flush_state_if_due();
+        Ok(StreamClientGuard {
+            active_clients: self.active_clients.clone(),
+            client_id,
+        })
     }
 
     pub fn emit_telemetry(&self, world_model: &WorldModel) {
@@ -547,18 +420,6 @@ impl StreamBroadcaster {
         });
     }
 
-    fn spawn_state_flush_task(self: &Arc<Self>) {
-        let this = Arc::clone(self);
-        tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_millis(DELTA_COALESCE_MS));
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticker.tick().await;
-                this.flush_state_if_due();
-            }
-        });
-    }
-
     fn flush_telemetry_if_due(&self) {
         let _publication = self.publication.lock().expect("context publication");
         let elapsed = if let Ok(last_emit) = self.last_telemetry_emit.lock() {
@@ -590,46 +451,6 @@ impl StreamBroadcaster {
                 pending.payload,
             );
             self.broadcast_frame(frame);
-        }
-    }
-
-    fn flush_state_if_due(&self) {
-        let _publication = self.publication.lock().expect("context publication");
-        let elapsed = if let Ok(last_emit) = self.last_state_emit.lock() {
-            last_emit.elapsed()
-        } else {
-            Duration::from_millis(DELTA_COALESCE_MS)
-        };
-
-        if elapsed < Duration::from_millis(DELTA_COALESCE_MS) {
-            return;
-        }
-
-        let pending = if let Ok(mut slot) = self.pending_state_delta.lock() {
-            slot.take()
-        } else {
-            None
-        };
-
-        let Some(pending) = pending else {
-            return;
-        };
-
-        if let Ok(mut last_emit) = self.last_state_emit.lock() {
-            *last_emit = Instant::now();
-        }
-
-        if let Ok(mut subscriptions) = self.subscriptions.lock() {
-            let runtime = &mut *subscriptions;
-            let deltas = runtime.engine.collect_deltas(
-                &mut runtime.manager,
-                DeltaMeta {
-                    snapshot_seq: pending.snapshot_seq,
-                    observed_at: pending.observed_at,
-                    epoch: pending.source_epoch.dcs_bios,
-                },
-            );
-            runtime.manager.dispatch_deltas(deltas);
         }
     }
 
@@ -699,17 +520,16 @@ impl StreamBroadcaster {
 }
 
 pub struct StreamClientGuard {
-    active_clients: Arc<AtomicUsize>,
-    subscriptions: Arc<Mutex<SubscriptionRuntime>>,
+    active_clients: Arc<Mutex<HashSet<String>>>,
     client_id: String,
 }
 
 impl Drop for StreamClientGuard {
     fn drop(&mut self) {
-        if let Ok(mut subscriptions) = self.subscriptions.lock() {
-            subscriptions.manager.unregister_client(&self.client_id);
-        }
-        self.active_clients.fetch_sub(1, Ordering::SeqCst);
+        self.active_clients
+            .lock()
+            .expect("SSE clients")
+            .remove(&self.client_id);
     }
 }
 
@@ -717,23 +537,7 @@ pub fn sse_response(
     broadcaster: Arc<StreamBroadcaster>,
     last_event_id: Option<&str>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
-    sse_response_internal(broadcaster, None, None, last_event_id, None, false)
-}
-
-pub fn sse_response_with_subscriptions(
-    broadcaster: Arc<StreamBroadcaster>,
-    subscribe: Option<String>,
-    requested_client_id: Option<String>,
-    last_event_id: Option<&str>,
-) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
-    sse_response_internal(
-        broadcaster,
-        subscribe,
-        requested_client_id,
-        last_event_id,
-        None,
-        false,
-    )
+    sse_response_internal(broadcaster, None, last_event_id, None, false)
 }
 
 pub fn sse_response_with_initial_context(
@@ -743,10 +547,13 @@ pub fn sse_response_with_initial_context(
     last_event_id: Option<&str>,
     snapshot: kiki_core::mission_context::ContextSnapshot,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
-    let context_only = subscribe.as_deref() == Some("context");
+    let context_only = match subscribe.as_deref() {
+        Some("context") => true,
+        None | Some("telemetry") => false,
+        Some(_) => return Err(StreamRegistrationError::InvalidSelector),
+    };
     sse_response_internal(
         broadcaster,
-        subscribe.filter(|_| !context_only),
         requested_client_id,
         last_event_id,
         Some(snapshot),
@@ -759,29 +566,17 @@ pub(crate) fn sse_response_for_owned_context(
     last_event_id: Option<&str>,
     snapshot: kiki_core::mission_context::ContextSnapshot,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
-    sse_response_internal(broadcaster, None, None, last_event_id, Some(snapshot), true)
-}
-
-#[allow(dead_code)]
-pub fn parse_subscribe_query(subscribe: Option<&str>) -> Vec<String> {
-    parse_subscriptions(subscribe)
+    sse_response_internal(broadcaster, None, last_event_id, Some(snapshot), true)
 }
 
 fn sse_response_internal(
     broadcaster: Arc<StreamBroadcaster>,
-    subscribe: Option<String>,
     requested_client_id: Option<String>,
     last_event_id: Option<&str>,
     initial_context: Option<kiki_core::mission_context::ContextSnapshot>,
     context_only: bool,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
-    let initial_subscriptions = parse_subscriptions(subscribe.as_deref());
-
-    let registration =
-        broadcaster.try_register_client(requested_client_id, initial_subscriptions)?;
-
-    let StreamClientRegistration { guard, delta_rx } = registration;
-
+    let guard = broadcaster.try_register_client(requested_client_id)?;
     let rx = broadcaster.subscribe();
     let parsed_last_event_id = last_event_id.and_then(|value| value.trim().parse::<u64>().ok());
     let replay_plan = broadcaster.replay_since(parsed_last_event_id);
@@ -824,56 +619,9 @@ fn sse_response_internal(
             .map(Ok),
     );
     let live_stream = stream::unfold(
-        (
-            rx,
-            (!context_only).then_some(delta_rx),
-            broadcaster.clone(),
-            guard,
-            replay_max_seq,
-        ),
-        move |(mut rx, mut delta_rx, broadcaster, guard, replay_max_seq)| async move {
+        (rx, broadcaster.clone(), guard, replay_max_seq),
+        move |(mut rx, broadcaster, guard, replay_max_seq)| async move {
             loop {
-                if let Some(client_delta_rx) = delta_rx.as_mut() {
-                    tokio::select! {
-                        recv_result = rx.recv() => {
-                            match recv_result {
-                                Ok(frame) => {
-                                    if replay_max_seq.map(|seq| frame.seq <= seq).unwrap_or(false) {
-                                        continue;
-                                    }
-                                    return Some((
-                                        Ok(frame_to_event(frame)),
-                                        (rx, delta_rx, broadcaster, guard, replay_max_seq),
-                                    ));
-                                }
-                                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                                    let frame = broadcaster.make_resync_frame(format!("lagged by {} frames", skipped));
-                                    return Some((
-                                        Ok(frame_to_event(frame)),
-                                        (rx, delta_rx, broadcaster, guard, replay_max_seq),
-                                    ));
-                                }
-                                Err(broadcast::error::RecvError::Closed) => return None,
-                            }
-                        }
-                        maybe_delta = client_delta_rx.recv() => {
-                            match maybe_delta {
-                                Some(delta_payload) => {
-                                    let frame = delta_payload_to_frame(&broadcaster, delta_payload);
-                                    return Some((
-                                        Ok(frame_to_event(frame)),
-                                        (rx, delta_rx, broadcaster, guard, replay_max_seq),
-                                    ));
-                                }
-                                None => {
-                                    delta_rx = None;
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                }
-
                 match rx.recv().await {
                     Ok(frame) => {
                         if (context_only && !owned_context_event(&frame))
@@ -883,7 +631,7 @@ fn sse_response_internal(
                         }
                         return Some((
                             Ok(frame_to_event(frame)),
-                            (rx, delta_rx, broadcaster, guard, replay_max_seq),
+                            (rx, broadcaster, guard, replay_max_seq),
                         ));
                     }
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -891,7 +639,7 @@ fn sse_response_internal(
                             broadcaster.make_resync_frame(format!("lagged by {} frames", skipped));
                         return Some((
                             Ok(frame_to_event(frame)),
-                            (rx, delta_rx, broadcaster, guard, replay_max_seq),
+                            (rx, broadcaster, guard, replay_max_seq),
                         ));
                     }
                     Err(broadcast::error::RecvError::Closed) => return None,
@@ -915,74 +663,6 @@ fn owned_context_event(frame: &StreamFrame) -> bool {
         Some("context_event" | "resync_required")
     )
 }
-
-fn parse_subscriptions(raw: Option<&str>) -> Vec<String> {
-    raw.map(|value| {
-        value
-            .split(',')
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_string)
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
-fn delta_payload_to_frame(
-    broadcaster: &StreamBroadcaster,
-    mut payload: DcsBiosDeltaPayload,
-) -> StreamFrame {
-    let snapshot_seq = payload.snapshot_seq;
-    let observed_at = payload.observed_at.clone();
-    let source_epoch = StreamSourceEpoch {
-        dcs_bios: payload.epoch,
-        vaicom: 0,
-        dcs_lua: 0,
-    };
-
-    payload.kind = Some(STATE_KIND_DCS_BIOS_DELTA.to_string());
-    let payload_json = match serialize_delta_payload(payload) {
-        Ok(json) => json,
-        Err(error) => {
-            log::warn!(
-                "Failed to serialize delta payload, emitting fallback frame: {}",
-                error
-            );
-            return broadcaster.new_frame(
-                "state",
-                snapshot_seq,
-                observed_at,
-                source_epoch,
-                json!({ "kind": STATE_KIND_DCS_BIOS_DELTA, "version": DELTA_SCHEMA_VERSION, "aircraft": "", "seq": 0, "snapshot_seq": null, "epoch": 0, "observed_at": null, "ops": [], "checksum": null }),
-            );
-        }
-    };
-    let mut frame = broadcaster.new_frame(
-        "state",
-        snapshot_seq,
-        observed_at,
-        source_epoch,
-        payload_json,
-    );
-    // Raw subscription deltas have no producer/player association. The bound
-    // context path uses the receipt-qualified atomic telemetry snapshot instead.
-    frame.binding = None;
-    frame
-}
-
-fn serialize_delta_payload(payload: DcsBiosDeltaPayload) -> serde_json::Result<Value> {
-    #[cfg(test)]
-    if FORCE_DELTA_SERIALIZATION_FAILURE.swap(false, Ordering::SeqCst) {
-        return Err(serde_json::Error::io(std::io::Error::other(
-            "forced delta serialization failure",
-        )));
-    }
-
-    serde_json::to_value(payload)
-}
-
-#[cfg(test)]
-static FORCE_DELTA_SERIALIZATION_FAILURE: AtomicBool = AtomicBool::new(false);
 
 fn frame_to_event(frame: StreamFrame) -> Event {
     let id = frame.seq.to_string();
@@ -1095,7 +775,7 @@ mod tests {
     use super::*;
     use crate::world_model::{CommsRadio, CommsState, MissionContext, PlayerInfo};
     use kiki_core::comms::CommsRecipient;
-    use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
+    use kiki_dcs::dcs_bios::DcsControlCatalog;
     use serde_json::Value;
 
     const HISTORY_BUDGET: usize = 8 * 1024 * 1024;
@@ -1263,11 +943,7 @@ mod tests {
     }
 
     fn history_broadcaster() -> Arc<StreamBroadcaster> {
-        StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            String::new(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        )
+        StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())))
     }
 
     fn history_frame(broadcaster: &StreamBroadcaster, payload: Value) -> StreamFrame {
@@ -1523,22 +1199,18 @@ mod tests {
 
     #[tokio::test]
     async fn ninth_client_is_rejected_after_max_sse_clients() {
-        let broadcaster = StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            String::new(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        );
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
         let mut registrations = Vec::new();
 
         for _ in 0..MAX_SSE_CLIENTS {
             registrations.push(
                 broadcaster
-                    .try_register_client(None, Vec::new())
+                    .try_register_client(None)
                     .expect("registration should succeed up to max"),
             );
         }
 
-        let result = broadcaster.try_register_client(None, Vec::new());
+        let result = broadcaster.try_register_client(None);
         assert!(matches!(
             result,
             Err(StreamRegistrationError::MaxClientsReached)
@@ -1547,38 +1219,30 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_client_guard_frees_capacity_for_new_client() {
-        let broadcaster = StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            String::new(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        );
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
         let mut registrations = Vec::new();
 
         for _ in 0..MAX_SSE_CLIENTS {
             registrations.push(
                 broadcaster
-                    .try_register_client(None, Vec::new())
+                    .try_register_client(None)
                     .expect("registration should succeed up to max"),
             );
         }
 
         assert!(matches!(
-            broadcaster.try_register_client(None, Vec::new()),
+            broadcaster.try_register_client(None),
             Err(StreamRegistrationError::MaxClientsReached)
         ));
 
         drop(registrations.pop());
 
-        assert!(broadcaster.try_register_client(None, Vec::new()).is_ok());
+        assert!(broadcaster.try_register_client(None).is_ok());
     }
 
     #[tokio::test]
     async fn emit_event_injects_kind_into_payload() {
-        let broadcaster = StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            String::new(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        );
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
         let world_model = WorldModel::default();
         let mut rx = broadcaster.subscribe();
 
@@ -1603,11 +1267,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_outer_frame_family_uses_the_stream_schema_version() {
-        let broadcaster = StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            String::new(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        );
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
 
         for lane in ["telemetry", "state", "event", "status"] {
             let frame =
@@ -1617,47 +1277,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delta_serialization_failure_uses_delta_version_and_preserves_outer_metadata() {
-        let broadcaster = StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            String::new(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        );
-        FORCE_DELTA_SERIALIZATION_FAILURE.store(true, Ordering::SeqCst);
-
-        let frame = delta_payload_to_frame(
-            &broadcaster,
-            DcsBiosDeltaPayload {
-                version: DELTA_SCHEMA_VERSION.to_string(),
-                aircraft: "F-14B".to_string(),
-                seq: 7,
-                snapshot_seq: Some(42),
-                epoch: 9,
-                observed_at: Some("2026-02-15T00:00:00Z".to_string()),
-                ops: vec![],
-                checksum: None,
-                kind: None,
-            },
-        );
-
-        assert_eq!(frame.lane_type, "state");
-        assert_eq!(frame.schema_version, STREAM_SCHEMA_VERSION);
-        assert_eq!(frame.snapshot_seq, Some(42));
-        assert_eq!(frame.observed_at.as_deref(), Some("2026-02-15T00:00:00Z"));
-        assert_eq!(frame.source_epoch.dcs_bios, 9);
-        assert_eq!(frame.payload["kind"], STATE_KIND_DCS_BIOS_DELTA);
-        assert_eq!(frame.payload["version"], DELTA_SCHEMA_VERSION);
-        assert_eq!(frame.payload["ops"], serde_json::json!([]));
-        assert!(frame.payload["checksum"].is_null());
-    }
-
-    #[tokio::test]
     async fn emit_state_wraps_normalized_comms_payload() {
-        let broadcaster = StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            String::new(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        );
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
         let mut world_model = WorldModel::default();
         let mut rx = broadcaster.subscribe();
 
@@ -1713,24 +1334,23 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_requested_client_id_returns_typed_registration_error() {
-        let broadcaster = StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            String::new(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        );
+        let broadcaster = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
 
-        let _first = broadcaster
-            .try_register_client(Some("client-1".to_string()), Vec::new())
+        let first = broadcaster
+            .try_register_client(Some("client-1".to_string()))
             .expect("first registration should succeed");
 
-        let result = broadcaster.try_register_client(Some("client-1".to_string()), Vec::new());
+        let result = broadcaster.try_register_client(Some("client-1".to_string()));
 
         assert!(matches!(
             result,
-            Err(StreamRegistrationError::RegistrationFailed(
-                SubscriptionError::DuplicateClient(ref client_id)
-            )) if client_id == "client-1"
+            Err(StreamRegistrationError::DuplicateClient(ref client_id)) if client_id == "client-1"
         ));
+        assert_eq!(broadcaster.client_count(), 1);
+        drop(first);
+        assert!(broadcaster
+            .try_register_client(Some("client-1".to_string()))
+            .is_ok());
     }
 
     // --- Schema validation helpers (pattern from ws.rs) ---
@@ -1749,8 +1369,6 @@ mod tests {
     fn compile_stream_frame_schema() -> jsonschema::JSONSchema {
         let telemetry_sub = load_contract_schema("schemas/telemetry-payload.schema.json");
         let comms_sub = load_contract_schema("schemas/state-comms-payload.schema.json");
-        let delta_sub = load_contract_schema("schemas/state-delta-payload.schema.json");
-        let dcs_bios_delta = load_contract_schema("dcs-bios-delta.schema.json");
         let stream_frame = load_contract_schema("stream-frame.schema.json");
 
         jsonschema::JSONSchema::options()
@@ -1764,8 +1382,6 @@ mod tests {
             )
             .with_document("urn:kiki:telemetry-payload".to_string(), telemetry_sub)
             .with_document("urn:kiki:state-comms-payload".to_string(), comms_sub)
-            .with_document("urn:kiki:state-delta-payload".to_string(), delta_sub)
-            .with_document("urn:kiki:dcs-bios-delta".to_string(), dcs_bios_delta)
             .should_validate_formats(true)
             .compile(&stream_frame)
             .unwrap_or_else(|e| panic!("Failed to compile stream-frame schema: {e}"))
@@ -1863,29 +1479,6 @@ mod tests {
     }
 
     #[test]
-    fn test_state_delta_frame_matches_stream_frame_schema() {
-        let compiled = compile_stream_frame_schema();
-        let delta = DcsBiosDeltaPayload {
-            version: "1.0.0".to_string(),
-            aircraft: "F-14B".to_string(),
-            seq: 0,
-            snapshot_seq: Some(1),
-            epoch: 1,
-            observed_at: Some("2026-02-15T00:00:00Z".to_string()),
-            ops: vec![crate::subscriptions::DcsBiosDeltaOp::Upsert {
-                id: "ALT_FEET".to_string(),
-                value: Value::Number(serde_json::Number::from(15000)),
-            }],
-            checksum: None,
-            kind: Some("dcs_bios_delta".to_string()),
-        };
-
-        let payload = serde_json::to_value(delta).unwrap();
-        let frame = make_envelope("state", payload);
-        assert_schema_valid(&compiled, &frame);
-    }
-
-    #[test]
     fn test_status_frame_matches_stream_frame_schema() {
         let compiled = compile_stream_frame_schema();
         for kind in &[
@@ -1928,24 +1521,6 @@ mod tests {
     fn test_state_frame_rejects_unknown_kind() {
         let compiled = compile_stream_frame_schema();
         let payload = json!({ "kind": "unknown_type", "comms": null });
-        let frame = make_envelope("state", payload);
-        assert_schema_invalid(&compiled, &frame);
-    }
-
-    #[test]
-    fn test_state_frame_rejects_delta_without_kind() {
-        let compiled = compile_stream_frame_schema();
-        // Delta-shaped payload (version, aircraft, ops) but no kind discriminator
-        let payload = json!({
-            "version": "1.0.0",
-            "aircraft": "F-14B",
-            "seq": 0,
-            "snapshot_seq": 1,
-            "epoch": 1,
-            "observed_at": "2026-02-15T00:00:00Z",
-            "ops": [{ "op": "upsert", "id": "ALT_FEET", "value": 15000 }],
-            "checksum": null
-        });
         let frame = make_envelope("state", payload);
         assert_schema_invalid(&compiled, &frame);
     }

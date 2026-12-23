@@ -55,6 +55,28 @@ func TestCharacterRetiredPackets(t *testing.T) {
 	}
 }
 
+func TestCharacterPlaybackReset(t *testing.T) {
+	c := characterSession{persistent: true, phase: "drained", output: 1}
+	if !c.finishPlayback() || c.phase != "ready" || c.output != 0 || c.retired.Load() != 1 {
+		t.Fatal("completed drain must retire and clear the output")
+	}
+	c.startPlayback(2)
+	c.interruptPlayback(2)
+	c.resumePlayback(2)
+	if c.phase != "cancelling" || c.output != 2 || c.retired.Load() != 2 {
+		t.Fatal("early resume must wait for cancellation acknowledgement")
+	}
+	c.updatePlayback(object{"type": "cancelled", "output_id": float64(2)}, 0, object{})
+	c.resumePlayback(1)
+	if c.phase != "muted" || c.output != 2 {
+		t.Fatal("stale resume must leave the interrupted output muted")
+	}
+	c.resumePlayback(2)
+	if c.phase != "ready" || c.output != 0 || c.retired.Load() != 2 {
+		t.Fatal("matching resume must clear the output and preserve retirement")
+	}
+}
+
 func TestCharacterBusyUpgrade(t *testing.T) {
 	for _, tc := range []struct{ status, limit, want int }{{503, 2, 3}, {503, 9, 4}, {401, 1, 1}} {
 		var calls atomic.Int32

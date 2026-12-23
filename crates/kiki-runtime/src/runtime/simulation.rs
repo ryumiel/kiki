@@ -167,11 +167,9 @@ pub async fn run_simulation(
     core.context_fence = Some(simulated_world.context.dispatch_fence.clone());
     let runtime = Arc::new(RwLock::new(core));
     let world = Arc::new(RwLock::new(simulated_world));
-    let broadcaster = StreamBroadcaster::new(
-        Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
-        "F-14B".into(),
-        Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(HashMap::new())),
-    );
+    let broadcaster = StreamBroadcaster::new(Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(
+        HashMap::new(),
+    )));
     let connected = Arc::new(AtomicBool::new(false));
     let network = Arc::new(network);
     let token: Option<Arc<str>> = Some(Arc::from(token));
@@ -292,11 +290,9 @@ mod tests {
                     Duration::from_secs(1),
                     supervise_simulation(
                         Arc::new(RwLock::new(simulated_world(SimulationScenario::Ready))),
-                        StreamBroadcaster::new(
-                            Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
-                            "F-14B".into(),
-                            Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(HashMap::new())),
-                        ),
+                        StreamBroadcaster::new(Box::new(
+                            kiki_dcs::dcs_bios::DcsControlCatalog::new(HashMap::new()),
+                        )),
                         SimulationScenario::Ready,
                         shutdown,
                         tasks,
@@ -328,11 +324,9 @@ mod tests {
         let handles: Vec<_> = tasks.iter().map(|task| task.abort_handle()).collect();
         let result = supervise_simulation(
             Arc::new(RwLock::new(simulated_world(SimulationScenario::Ready))),
-            StreamBroadcaster::new(
-                Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
-                "F-14B".into(),
-                Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(HashMap::new())),
-            ),
+            StreamBroadcaster::new(Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(
+                HashMap::new(),
+            ))),
             SimulationScenario::Ready,
             shutdown,
             tasks,

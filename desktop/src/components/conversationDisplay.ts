@@ -78,7 +78,7 @@ export function conversationDisplay(
   } else if (canTalk) {
     controlHint = "Hold the button while speaking";
   } else if (restartRequired) {
-    controlHint = "Restart Kiki to apply the saved deployment mode.";
+    controlHint = "Restart Kiki to use Start and PTT.";
   } else if (connecting) {
     controlHint = "Wait for the Rio connection.";
   } else if (observation === "paused") {

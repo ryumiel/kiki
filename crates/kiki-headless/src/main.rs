@@ -4,6 +4,9 @@ use kiki_runtime::application::{HeadlessApplication, HeadlessRetirement, Headles
 use kiki_runtime::configuration::ConfigurationOwner;
 use kiki_runtime::runtime::simulation::SimulationScenario;
 
+#[cfg(all(test, windows))]
+mod windows_interrupt;
+
 #[derive(Debug)]
 enum RunOutcome {
     Finished,
@@ -64,7 +67,20 @@ where
 }
 
 async fn run_normal() -> anyhow::Result<RunOutcome> {
-    let mut stop = std::pin::pin!(tokio::signal::ctrl_c());
+    // Windows falls back to process termination if a repeat Ctrl+C finds no
+    // subscriber. Keep the receiver in this scope through the entire Quit wait.
+    #[cfg(windows)]
+    let mut interrupts = tokio::signal::windows::ctrl_c()?;
+    #[cfg(windows)]
+    let stop = async {
+        interrupts
+            .recv()
+            .await
+            .ok_or_else(|| std::io::Error::other("Ctrl+C stream closed"))
+    };
+    #[cfg(not(windows))]
+    let stop = tokio::signal::ctrl_c();
+    let mut stop = std::pin::pin!(stop);
     // Install the handler before acquiring process configuration custody.
     if let std::task::Poll::Ready(result) =
         std::future::poll_fn(|cx| std::task::Poll::Ready(stop.as_mut().poll(cx))).await

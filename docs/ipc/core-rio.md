@@ -286,8 +286,7 @@ The authenticated SSE stream starts with a `context_event` snapshot before repla
 or live delivery. Later context snapshots carry their own Core-instance/event
 sequence. Sequence gaps require resnapshot; old-binding replay or coalesced
 telemetry cannot restore withdrawn facts. Bound telemetry/state frames carry the
-captured Binding. Raw BIOS subscription deltas remain an unassociated compatibility
-surface, not a source of version-1 current facts.
+captured Binding.
 
 Core issues an ordinary mission UUID for an observed producer session, never a
 mission title. Same-title stop/start gets a different ID; a duplicate verified
@@ -594,9 +593,7 @@ Examples in this document are illustrative and non-authoritative; schema files i
 
 The [tool contract](../../contracts/tool-contract.json) owns the
 handshake and tool-envelope version. SSE outer `schema_version` comes from
-[Stream Frame](../../contracts/stream-frame.schema.json), while a nested
-DCS-BIOS delta `version` comes independently from
-[DCS-BIOS Delta](../../contracts/dcs-bios-delta.schema.json). Unified-state
+[Stream Frame](../../contracts/stream-frame.schema.json). Unified-state
 defaults use [Unified State](../../contracts/unified-state.schema.json).
 Matching version strings do not make these fields interchangeable.
 
@@ -963,30 +960,28 @@ The Core provides a high-efficiency state and telemetry stream using Server-Sent
 
 ### SSE Endpoint: `GET /v1/stream`
 
-Direct Core clients can subscribe to **lanes** (SSE `event` types). Each event contains a JSON [StreamFrame](../../contracts/stream-frame.schema.json).
-Every outer frame uses that schema's shared `schemaVersion` definition; nested
-DCS-BIOS delta payloads use their own schema's `version` default.
+Each SSE event carries a JSON [StreamFrame](../../contracts/stream-frame.schema.json). The event type identifies the lane.
 
 `GET /v1/stream` also accepts optional query parameters:
-- `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery. The exact value `context` selects the context-only stream. It delivers a bootstrap snapshot, context events (snapshots, captured radio records and mission timer completions), and resync notices. On disconnect, a sequence gap or a resync notice, a direct context client should fetch a fresh snapshot from `GET /v1/state` and reconnect. This restores current context. Recovering missed radio records requires the separate radio history replay protocol.
+- `subscribe`: omit for the shared stream. The CLI uses `telemetry` for the same stream and displays only telemetry events. The exact value `context` selects the context-only stream. It delivers a bootstrap snapshot, context events (snapshots, captured radio records and mission timer completions), and resync notices. On disconnect, a sequence gap or a resync notice, a direct context client should fetch a fresh snapshot from `GET /v1/state` and reconnect. This restores current context. Recovering missed radio records requires the separate radio history replay protocol.
 - `client_id`: caller-supplied SSE client identifier. If omitted, the Core generates one.
 
-Use the same `client_id` when calling `POST /v1/subscriptions` for incremental updates.
+A connected `client_id` cannot be reused until disconnect. Reconnect with `Last-Event-ID` for bounded replay.
 
 #### Lanes
 - **telemetry**: High-frequency (4Hz) kinematic and flight phase updates. Payload is a flat `ContextSnapshotV2` serialization (`bios` / `gauges` / `lua` / `derived`); the `derived` object carries `phase` (PascalCase `FlightPhaseName`), `phase_confidence`, and `power_state`. Constrained by `urn:kiki:telemetry-payload`. `gauges` carries source-bound cockpit indications separately from physical Lua telemetry, including raw outputs, units, provenance and explicit unavailable states. Optional `categorical_state` carries named display states; `reading_bracket` carries adjacent painted marks in reading units. Expiry or disconnect clears both alongside numeric readings. Clients must replace this batch on updates and clear it when a legacy payload omits it. Clients that build prompt context should use qualified primary fuel-total (`lb`) and IAS (`knots IAS`) readings only when the batch source matches, DCS-BIOS is connected and non-stale, and the batch and output are available. Preserve cockpit-indication and supported estimate qualifications, with Lua IAS taking precedence as physical telemetry. Missing or invalid readings omit that contribution; managed raw BIOS numerics do not provide a fallback. The literal BINGO warning boolean remains independent.
-- **state**: Differential updates to the cockpit state or communications context. Each payload carries a `kind` discriminator:
+- **state**: Communications updates:
   - `kind: "comms"` — VAICOM communications context update (schema: `urn:kiki:state-comms-payload`). Optional `roster_observed` is true when the current VAICOM snapshot contains a recipient field, even an empty map; absence from an older producer means unknown. Source or mission replacement clears the observation. Strict older consumers must update their schema to accept the new field.
-  - `kind: "dcs_bios_delta"` — per-client DCS-BIOS subscription delta (schema: `urn:kiki:state-delta-payload`)
 - **event**: Discrete system or game events (e.g., mission start, landing detected).
 - **status**: Source connection health and epoch changes.
 
-### Subscription Updates: `POST /v1/subscriptions`
+### Breaking change for control-ID clients
 
-Clients can update their subscribed DCS-BIOS control IDs without reconnecting the SSE stream.
-`GET /v1/stream` handles initial registration, while
-`POST /v1/subscriptions?client_id=<id>` applies incremental `subscribe` /
-`unsubscribe` changes for that same connected SSE client.
+Core no longer emits `dcs_bios_delta` frames. Remove calls to `POST /v1/subscriptions`
+(404) and control IDs from `subscribe` (400 before SSE opens). There is no
+per-ID replacement. Use the shared telemetry lane for published readings or
+[the cockpit catalog](#qualified-read-only-cockpit-catalog) for metadata.
+The remaining frame versions are unchanged.
 
 ## Capability Stream
 

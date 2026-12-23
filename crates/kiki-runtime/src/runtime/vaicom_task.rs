@@ -278,11 +278,9 @@ impl LegacyIngestion {
             VaicomStateUpdate::Lifecycle(event) => {
                 publish_legacy_boundary(event, &mut model, stream);
                 self.explicit_start_pending = event == MissionLifecycleEvent::MissionStart;
-                if event == MissionLifecycleEvent::MissionEnd {
-                    self.identity = None;
-                    self.current = None;
-                    self.ready_room = true;
-                }
+                self.identity = None;
+                self.current = None;
+                self.ready_room = true;
             }
             VaicomStateUpdate::Snapshot(state) => {
                 if !self.explicit_start_pending
@@ -438,7 +436,7 @@ mod legacy_radio_tests {
     use super::*;
     use kiki_api::world_model::{CommsState, SOURCE_VAICOM_EVENTS};
     use kiki_dcs::{
-        dcs_bios::{DcsBiosParser, DcsControlCatalog},
+        dcs_bios::DcsControlCatalog,
         producer::{OwnerHandshake, PeerWelcome, ProducerEvent},
     };
     use serde_json::json;
@@ -449,11 +447,7 @@ mod legacy_radio_tests {
     }
 
     fn stream() -> Arc<StreamBroadcaster> {
-        StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            "F-14B".into(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        )
+        StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())))
     }
 
     #[tokio::test]
@@ -600,6 +594,129 @@ mod legacy_radio_tests {
         .expect("passive ingestion did not finish");
     }
 
+    #[tokio::test]
+    async fn start_retires_fresh_command_state_without_an_end() {
+        verify_start_without_end(false).await;
+    }
+
+    #[tokio::test]
+    async fn refresh_drain_retires_snapshot_followed_by_start() {
+        verify_start_without_end(true).await;
+    }
+
+    async fn verify_start_without_end(during_refresh: bool) {
+        use kiki_dcs::{dcs_lua::DcsCommandBuilder, vaicom::protocol::VaicomCommand};
+        use tokio::net::UdpSocket;
+
+        fn snapshot(title: &str, unit: u64, freq: f64) -> VaicomState {
+            let mut state: VaicomState = serde_json::from_value(json!({
+                "chunk2": {"radios":[{"name":"UHF","freq":freq}], "playerunitid":unit - 1},
+                "chunk3": {"missiontitle":title},
+                "chunk4": {"availablerecipients":{"Flight":[
+                    {"id_":unit,"callsign":"Enfield12","freq":freq}
+                ]}}
+            }))
+            .unwrap();
+            state.last_update = Some(std::time::Instant::now());
+            state
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let capture = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let client = VaicomClient::with_target(capture.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (command, command_rx) = mpsc::channel(1);
+            let (updates, state_rx) = mpsc::channel(2);
+            let (_events, event_rx) = mpsc::channel(1);
+            let (radio_tx, _radio) = mpsc::channel(1);
+            let (shutdown, shutdown_rx) = broadcast::channel(1);
+            let stream = stream();
+            let mut frames = stream.subscribe();
+            let manager = run_vaicom_manager(VaicomManagerContext {
+                catalog: Arc::new(IntentCatalog::load_default().unwrap()),
+                vaicom_client: Arc::new(client),
+                command_rx,
+                state_rx,
+                event_rx,
+                world_model: Arc::new(RwLock::new(WorldModel::default())),
+                stream_broadcaster: stream,
+                radio_tx,
+                shutdown: shutdown_rx,
+            });
+            let check = || {
+                DcsCommandBuilder::comm_send_intent("COMMS.FLIGHT_RADIO_CHECK", Some("Enfield12"))
+            };
+            let verify = async {
+                if during_refresh {
+                    command.send(check()).await.unwrap();
+                    // With no state the worker must enter refresh before A is queued.
+                    drop(command.reserve().await.unwrap());
+                }
+                let a = snapshot("A", 12, 251.0);
+                updates
+                    .send(VaicomStateUpdate::Snapshot(Box::new(a.clone())))
+                    .await
+                    .unwrap();
+                updates
+                    .send(VaicomStateUpdate::Lifecycle(
+                        MissionLifecycleEvent::MissionStart,
+                    ))
+                    .await
+                    .unwrap();
+                // A itself infers a start. Wait for the subsequent explicit one.
+                while frames.recv().await.unwrap().payload["kind"] != "comms" {}
+                while frames.recv().await.unwrap().payload["kind"] != "mission_start" {}
+                if !during_refresh {
+                    command.send(check()).await.unwrap();
+                }
+                // The single-slot FIFO marker is consumed after the check finishes.
+                command
+                    .send(DcsCommand::Ping {
+                        id: "marker".into(),
+                    })
+                    .await
+                    .unwrap();
+                drop(command.reserve().await.unwrap());
+                assert!(a.is_fresh());
+                let next_action = async || loop {
+                    let mut buf = [0; 8192];
+                    let n = capture.recv(&mut buf).await.unwrap();
+                    let packet = serde_json::from_slice::<VaicomCommand>(&buf[..n]).unwrap();
+                    if !matches!(packet, VaicomCommand::RequestUpdate { .. }) {
+                        break packet;
+                    }
+                };
+                if let Ok(packet) =
+                    tokio::time::timeout(Duration::from_millis(40), next_action()).await
+                {
+                    panic!("command crossed mission start: {packet:?}");
+                }
+                updates
+                    .send(VaicomStateUpdate::Snapshot(Box::new(snapshot(
+                        "B", 22, 265.0,
+                    ))))
+                    .await
+                    .unwrap();
+                loop {
+                    let frame = frames.recv().await.unwrap().payload;
+                    assert_ne!(frame["kind"], "mission_start");
+                    if frame["kind"] == "comms" && frame["comms"]["mission"]["title"] == "B" {
+                        break;
+                    }
+                }
+                command.send(check()).await.unwrap();
+                assert!(matches!(next_action().await, VaicomCommand::AiComms {
+                    command: 4021, selectunit: 22, selectrecipient, ..
+                } if selectrecipient == "Enfield12"));
+                shutdown.send(()).unwrap();
+            };
+            tokio::join!(manager, verify);
+        })
+        .await
+        .expect("mission start routing did not finish");
+    }
+
     fn connect_producer(model: &mut WorldModel) {
         let mut handshake = OwnerHandshake::new();
         let welcome: PeerWelcome = serde_json::from_value(json!({"protocol":1,"challenge":handshake.hello().challenge,"registration_id":"core-peer","phase":"active","epoch":"E1","player_epoch":"pilot","lifecycle_sequence":1,"owner_snapshot":{"owner_control_sequence":0,"epoch":"E1","player_epoch":"pilot","registrations":[{"registration_id":"radio-registration","producer_id":"vaicom","stream_id":"E1:radio","epoch":"E1","player_epoch":"pilot"}]}})).unwrap();
@@ -610,6 +727,7 @@ mod legacy_radio_tests {
     #[tokio::test]
     async fn producer_takeover_precedes_queued_legacy_roster_writes() {
         for update in [
+            VaicomStateUpdate::Lifecycle(MissionLifecycleEvent::MissionStart),
             VaicomStateUpdate::Lifecycle(MissionLifecycleEvent::MissionEnd),
             VaicomStateUpdate::Snapshot(Box::default()),
         ] {
