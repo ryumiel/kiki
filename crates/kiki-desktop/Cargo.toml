@@ -101,9 +101,11 @@ windows = { version = "0.58", features = [
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+kiki-runtime = { path = "../kiki-runtime", features = ["desktop-lifecycle-test"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 tauri = { version = "=2.12.0", features = ["test"] }
-kiki-runtime = { path = "../kiki-runtime", features = ["desktop-lifecycle-test"] }
 windows = { version = "0.58", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [target.'cfg(target_os = "ios")'.dev-dependencies]
