@@ -10,7 +10,11 @@
       "type": "object",
       "description": "Flat map of all DCS-BIOS values, denormalized via gauge LUT. Keys are control IDs, values are bool/number/string.",
       "additionalProperties": {
-        "type": ["boolean", "number", "string"]
+        "anyOf": [
+          { "type": "boolean" },
+          { "type": "number" },
+          { "type": "string" }
+        ]
       }
     },
     "lua": { "$ref": "#/$defs/luaSnapshot" },
@@ -102,7 +106,11 @@
                 "type": "object"
               },
               "raw": {
-                "type": ["integer", "string", "null"]
+                "anyOf": [
+                  { "type": "integer" },
+                  { "type": "string" },
+                  { "type": "null" }
+                ]
               },
               "export_fraction": {
                 "type": ["number", "null"]
