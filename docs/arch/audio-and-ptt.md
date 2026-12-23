@@ -3,9 +3,8 @@
 ## Overview
 
 The audio subsystem captures pilot voice via a CPAL input stream, resamples to 24 kHz mono
-PCM16, and streams to Rio over a WebSocket audio bridge. Rio
-forwards audio to the xAI Grok Realtime API and streams the spoken response back as binary
-PCM16 frames. A lane-based `AudioMixer` (`crates/kiki-runtime/src/audio/mixer.rs`) routes three
+PCM16 and routes eligible input through [Voice v4](../ipc/rio-voice-v4.md#voice-stream).
+A lane-based `AudioMixer` (`crates/kiki-runtime/src/audio/mixer.rs`) routes three
 concurrent audio sources — Rio voice, SFX, and system samples — through a single CPAL output
 stream. PTT (push-to-talk) is handled by a multi-channel `PttHandler` polled by a gilrs
 joystick listener.
@@ -128,14 +127,7 @@ bounded publication path; the narrow overflow exception is described in the
 
 ### 4. xAI Audio Pipeline and PTT Lifecycle
 
-The PTT press-hold-release cycle drives the xAI buffer lifecycle:
-
-1. **First chunk** (`!pttActive && !isLast`): call `updateChannelContext(channel)` exactly once
-   per press (deduplication via `pttActive` flag).
-2. **Every chunk**: call `sendAudio()` to append to xAI input buffer.
-3. **Final chunk** (`isLast === true`): call `commitAndRespond()` which sends
-   `input_audio_buffer.commit` then `response.create` in order.
-4. Reset `pttActive = false` on release to enable the next press.
+Integration supplies press-time channel context and submits admitted input on release as described in [Desktop PTT](../ipc/desktop-rio-audio.md). Rio owns provider input commit and response creation.
 
 - `input_audio_buffer.clear` is **not supported** by the xAI Realtime API — sending it causes
   WebSocket disconnection. Do not call it.
@@ -148,29 +140,12 @@ The PTT press-hold-release cycle drives the xAI buffer lifecycle:
 - xAI-native session config: `audio.input.format: {type: "audio/pcm", rate: 24000}`,
   `turn_detection: {type: null}` (disables VAD for PTT mode). Voice: `"Sal"`.
 
-### 5. Writer-Actor Pattern for BridgeClient
+### 5. PTT capture ownership
 
-The original `BridgeClient` held `Arc<TokioMutex<WebSocketStream>>`, causing the PTT event
-loop to hold the Mutex across async WS operations — a deadlock risk. The fix uses a persistent
-writer actor:
-
-- `BridgeClient` fields become channel-driven: `control_tx`, `audio_tx`, `writer_handle`,
-  `session_counter`.
-- The writer loop uses `tokio::select! { biased; }` — control channel (`FinalFrame`) has
-  priority over the audio channel.
-- Session-based stale-frame filtering: chunks with a `session_id` that does not match the
-  active session are discarded.
-- WS operations are wrapped with timeouts: 10s for connect, 5s per `send()`. Timeout/send
-  failures close the WS and terminate the writer task (lazy reconnect on next press).
-  The xAI Realtime WebSocket uses automatic exponential backoff reconnection (3 s base,
-  1.5× multiplier, 30 s cap) with pilot-facing synthetic transcript feedback.
-- `stop_audio_streaming()` is now synchronous and lock-safe: `control_tx.try_send(FinalFrame)`,
-  no `.await`, no direct WS I/O.
-- PTT press flow: call `audio_capture.on_ptt_press()` before any world-model lock; update
-  `active_tx` via watch channel (no world-model write lock in the handler).
-- Stale-event coalescing: drain the PTT event queue with `try_recv()` (last-wins) before
-  processing one final event.
-- Code: `crates/kiki-runtime/src/bridge/stream.rs`, `crates/kiki-runtime/src/wiring.rs`
+The [PTT event loop](../../crates/kiki-runtime/src/ptt/event_loop.rs) returns the
+local capture receiver when a press ends or the runtime retires. Selected
+[direct input](../../crates/kiki-runtime/src/ptt/event_loop/direct.rs) tags samples
+by press and binds radio fallback to the original voice operation.
 
 ### 6. PttHandler: Multi-Channel and Race Conditions
 
@@ -245,9 +220,7 @@ writer side (before the intermediate `VecDeque` push), not inside the CPAL callb
    TypeScript JSON payloads must use `is_final`, `sample_rate`, `trace_id`. TypeScript
    internal variable names can stay camelCase. Mismatch causes silent deserialization failure.
 
-4. **Mutex held across async WS send** — the pre-refactor pattern of locking `BridgeClient`
-   and then awaiting a WS send inside the lock deadlocks under concurrent PTT presses. Use the
-   writer-actor pattern instead.
+4. **Late fallback** — discard a busy or stale radio handoff. Retrying after a new operation starts would associate speech with the wrong press.
 
 5. **PTT binding capture race** — gating `poll_captured_binding()` behind `is_listening` loses
    bindings captured in the microseconds between button press and state clear. Always poll

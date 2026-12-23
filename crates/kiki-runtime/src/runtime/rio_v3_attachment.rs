@@ -2131,6 +2131,7 @@ pub(crate) mod output_tests {
             ))
         );
         for (reason, state) in [
+            ("media_not_ready", RioVoiceState::WaitingForAudio),
             ("openai_auth_required", RioVoiceState::OpenAiAuthRequired),
             ("grok_key_required", RioVoiceState::GrokKeyRequired),
         ] {

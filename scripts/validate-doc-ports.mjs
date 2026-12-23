@@ -95,13 +95,6 @@ function extractPorts() {
     },
   ]);
 
-  extract("crates/kiki-runtime/src/rio_audio_sender.rs", [
-    {
-      re: /DEFAULT_RIO_URL: &str = "ws:\/\/127\.0\.0\.1:(\d+)\//,
-      name: "DEFAULT_RIO_URL",
-    },
-  ]);
-
   return defs;
 }
 

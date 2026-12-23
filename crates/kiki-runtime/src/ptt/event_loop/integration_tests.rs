@@ -11,20 +11,9 @@ use std::time::Duration;
 
 #[cfg(feature = "audio-hardware")]
 #[tokio::test]
-async fn desktop_quit_joins_ptt_and_bridge_without_publishing_held_preroll() {
+async fn desktop_quit_joins_ptt_without_publishing_held_preroll() {
     let (ctx, handles) = make_test_context();
     setup_comms_for_jester(&ctx).await;
-    let gate = Arc::new(crate::audio::DesktopAdmission::default());
-    let (control, mut controls) = tokio::sync::mpsc::channel(4);
-    let (chunks, _chunk_rx) = tokio::sync::mpsc::channel(4);
-    let writer = tokio::spawn(std::future::pending());
-    let writer_status = writer.abort_handle();
-    {
-        let mut bridge = ctx.bridge_client.lock().await;
-        bridge.set_desktop_audio_admission(gate.clone());
-        bridge.install_writer(control, chunks, writer);
-    }
-
     let (preroll, held_preroll) = tokio::sync::oneshot::channel();
     handles.audio_source.set_preroll_checkpoint(move || {
         preroll.send(()).unwrap();
@@ -41,16 +30,32 @@ async fn desktop_quit_joins_ptt_and_bridge_without_publishing_held_preroll() {
         .unwrap();
     held_preroll.await.unwrap();
 
-    assert!(gate.close());
     quit.send_replace(true);
     assert!(tokio::time::timeout(Duration::from_secs(2), ptt)
         .await
         .unwrap()
         .unwrap());
     drop(world_guard);
-    assert!(writer_status.is_finished());
-    assert!(controls.try_recv().is_err());
     assert!(speech.shutdown_confirmed().await);
+}
+
+#[tokio::test]
+async fn local_ptt_returns_capture_receiver_on_release_and_retirement() {
+    let (ctx, _handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
+    assert!(ctx.audio_capture.take_chunk_receiver().is_none());
+    release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+    let chunks = ctx.audio_capture.take_chunk_receiver().unwrap();
+    ctx.audio_capture.return_chunk_receiver(chunks);
+
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
+    assert!(ctx.audio_capture.take_chunk_receiver().is_none());
+    assert!(state.join_retiring_tasks().await);
+    assert!(ctx.audio_capture.take_chunk_receiver().is_some());
+    assert!(ctx.speech_handle.shutdown_confirmed().await);
 }
 
 #[tokio::test]
@@ -428,7 +433,7 @@ async fn partials_emit_on_voice_session_channel() {
     assert_partial_delivery_before_release(false).await;
 }
 
-#[tokio::test(flavor = "current_thread", start_paused = true)]
+#[tokio::test(flavor = "current_thread")]
 async fn partials_emit_on_voice_session_channel_after_delayed_recognition() {
     assert_partial_delivery_before_release(true).await;
 }
@@ -496,9 +501,12 @@ async fn assert_partial_delivery_before_release(delay_recognition: bool) {
             .expect("recognizer should reach the partial checkpoint")
             .expect("partial checkpoint should remain connected");
         assert!(futures_util::poll!(&mut partial_delivery).is_pending());
-        // Elapsed time alone must not satisfy delivery while recognition is held.
+        // The speech actor runs on its own thread. Freeze this runtime only
+        // while the actor is held, so virtual time cannot outrun its replies.
+        tokio::time::pause();
         tokio::time::advance(Duration::from_millis(100)).await;
         assert!(futures_util::poll!(&mut partial_delivery).is_pending());
+        tokio::time::resume();
         release
             .send(())
             .expect("recognizer should still be waiting");

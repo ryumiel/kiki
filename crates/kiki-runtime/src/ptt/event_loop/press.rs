@@ -1,5 +1,4 @@
 use crate::application::HeadlessAdmission;
-use crate::bridge::stream::BridgeClient;
 use crate::ux_events::AudioCaptureFailedPayload;
 use crate::ux_events::PttSessionState;
 use crate::{AudioError, SessionOwner};
@@ -25,6 +24,7 @@ pub(crate) async fn handle_pressed(
     if !ctx.audio_capture.allows_capture() {
         return;
     }
+    state.stop_local_capture().await;
     if let Some(stale) = state.active_session.take() {
         state.retire_session(stale);
     }
@@ -116,10 +116,6 @@ pub(crate) async fn handle_pressed(
         return;
     }
     let ptt_start_ms = utc_timestamp_epoch_ms();
-    let preroll: Vec<u8> = preroll_samples
-        .iter()
-        .flat_map(|s| s.to_le_bytes())
-        .collect();
 
     crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, true);
 
@@ -168,7 +164,7 @@ pub(crate) async fn handle_pressed(
     };
     #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
     let press_context = resolve.await;
-    let bridge_context = press_context.bridge_context;
+    let channel_context = press_context.channel_context;
     let radio_ctx = press_context.radio_ctx;
     let has_listener = press_context.has_listener;
 
@@ -176,7 +172,7 @@ pub(crate) async fn handle_pressed(
         "[{}] PTT Pressed: context resolved channel={:?} freq={} listener={}",
         utc_timestamp_ms(),
         channel,
-        bridge_context
+        channel_context
             .frequency_mhz
             .map(|f| format!("{:.3}", f))
             .unwrap_or_else(|| "none".to_string()),
@@ -189,7 +185,7 @@ pub(crate) async fn handle_pressed(
         log::warn!(
             "[{}] PTT Pressed: no listener on freq={}, skipping stream start",
             utc_timestamp_ms(),
-            bridge_context
+            channel_context
                 .frequency_mhz
                 .map(|f| format!("{:.3}", f))
                 .unwrap_or_else(|| "unknown".to_string())
@@ -209,7 +205,7 @@ pub(crate) async fn handle_pressed(
                     utc_timestamp_ms()
                 );
 
-                let channel_name = bridge_context
+                let channel_name = channel_context
                     .radio_name
                     .clone()
                     .unwrap_or_else(|| format!("{channel:?}"));
@@ -225,9 +221,8 @@ pub(crate) async fn handle_pressed(
                 let terminal_state =
                     std::sync::Arc::new(parking_lot::Mutex::new(PttSessionTerminalState::Active));
 
-                let partials_open = state
-                    .local_only
-                    .then(|| std::sync::Arc::new(parking_lot::Mutex::new(true)));
+                let partials_open =
+                    tagged_radio.then(|| std::sync::Arc::new(parking_lot::Mutex::new(true)));
                 let partials_task = spawn_partials_task(
                     ctx.speech_handle.clone(),
                     PartialPublication {
@@ -301,92 +296,32 @@ pub(crate) async fn handle_pressed(
     if tagged_radio {
         return;
     }
-    if state.local_only {
-        if radio_ctx.is_some() && !preroll_samples.is_empty() {
-            let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
-        }
-        if let Some(mut chunks) = ctx.audio_capture.take_chunk_receiver() {
-            let (stop, mut stopped) = tokio::sync::oneshot::channel();
-            let capture = ctx.audio_capture.clone();
-            let speech = ctx.speech_handle.clone();
-            let task = tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = &mut stopped => break,
-                        samples = chunks.recv() => match samples {
-                            Some(samples) if capture.allows_capture() => {
-                                let _ = speech.push_audio_chunk_24k(&samples);
-                            }
-                            _ => break,
-                        },
-                    }
-                }
-                capture.return_chunk_receiver(chunks);
-            });
-            state.local_capture = Some((Some(stop), task));
-        }
+    if !ctx.audio_capture.allows_capture() || admission.is_some_and(|gate| !gate.allows_work()) {
         return;
     }
-
-    {
-        let mut client = ctx.bridge_client.lock().await;
-        if client
-            .publish_capture(|| {
-                if radio_ctx.is_some() && !preroll_samples.is_empty() {
-                    let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
-                }
-            })
-            .is_none()
-        {
-            return;
-        }
-        client.start_capture();
+    if radio_ctx.is_some() && !preroll_samples.is_empty() {
+        let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
     }
-
-    let should_connect = {
-        let mut client = ctx.bridge_client.lock().await;
-        if client.is_connected_and_alive() {
-            false
-        } else {
-            client.mark_disconnected();
-            true
-        }
-    };
-
-    if should_connect {
-        BridgeClient::connect_in_background(&ctx.bridge_client).await;
-    }
-
-    {
-        let mut client = ctx.bridge_client.lock().await;
-        if client.is_connected_and_alive() {
-            match client.prepare_start_audio_streaming(Some(bridge_context), preroll, ptt_start_ms)
-            {
-                Ok((control_tx, command)) => {
-                    let Some(sent) = client.publish_capture_control(&control_tx, command) else {
-                        return;
-                    };
-                    if let Err(error) = sent {
-                        client.mark_disconnected();
-                        log::warn!(
-                            "[{}] BridgeClient: start_audio_streaming send failed: {}",
-                            utc_timestamp_ms(),
-                            error
-                        );
-                    } else {
-                        log::info!("[{}] PTT Pressed: WS streaming started", utc_timestamp_ms());
-                    }
-                }
-                Err(error) => {
-                    log::debug!(
-                        "[{}] BridgeClient: WS not ready, Vosk-only mode: {}",
-                        utc_timestamp_ms(),
-                        error
-                    );
+    if let Some(mut chunks) = ctx.audio_capture.take_chunk_receiver() {
+        let (stop, mut stopped) = tokio::sync::oneshot::channel();
+        let capture = ctx.audio_capture.clone();
+        let speech = ctx.speech_handle.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stopped => break,
+                    samples = chunks.recv() => match samples {
+                        Some(samples) if capture.allows_capture() => {
+                            let _ = speech.push_audio_chunk_24k(&samples);
+                        }
+                        _ => break,
+                    },
                 }
             }
-        }
+            capture.return_chunk_receiver(chunks);
+        });
+        state.local_capture = Some((Some(stop), task));
     }
 }
 
@@ -404,97 +339,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
-
-    #[tokio::test]
-    async fn managed_rio_startup_preconnects_audio_for_first_tx4() {
-        use super::super::release::handle_released;
-        use super::super::test_support::make_dispatcher;
-        use crate::supervisor::{
-            ProcessManager, ProcessState, ProcessStatus, RioPreferences, RioVoiceState,
-            RioVoiceStatus,
-        };
-        use futures_util::StreamExt;
-        use kiki_core::config_registry::NetworkConfig;
-        use tokio::time::timeout;
-        use tokio_tungstenite::tungstenite::Message;
-
-        let (ctx, _handles) = make_test_context();
-        let dispatcher = make_dispatcher(&ctx);
-        let mut state = PttMutableState::default();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        ctx.bridge_client
-            .lock()
-            .await
-            .set_test_connect_url(format!("ws://{}", listener.local_addr().unwrap()));
-        let process = ProcessManager::new(".".into(), NetworkConfig::default()).unwrap();
-        process.attach_managed_capture(&ctx.bridge_client);
-        let status = ProcessStatus {
-            name: "Rio".into(),
-            state: ProcessState::Running,
-            pid: None,
-            uptime_seconds: None,
-            rio_voice: Some(RioVoiceStatus {
-                launch: "fixture-launch".into(),
-                provider: RioPreferences::default().provider,
-                state: RioVoiceState::WaitingForAudio,
-            }),
-        };
-        process.warm_managed_capture(&status).await;
-        assert!(!ctx.audio_capture.is_running());
-        assert!(!ctx
-            .bridge_client
-            .lock()
-            .await
-            .capture_ready_for("fixture-launch"));
-        let (tcp, _) = timeout(Duration::from_secs(3), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        let mut receiver = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        timeout(Duration::from_secs(3), async {
-            while !ctx
-                .bridge_client
-                .lock()
-                .await
-                .capture_ready_for("fixture-launch")
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        handle_pressed(&ctx, PttTxSlot::TX4, &mut state, None).await;
-        handle_released(&ctx, &dispatcher, PttTxSlot::TX4, &mut state).await;
-        timeout(Duration::from_secs(3), async {
-            let Some(Ok(Message::Text(begin))) = receiver.next().await else {
-                panic!("missing Begin")
-            };
-            let begin: serde_json::Value = serde_json::from_str(&begin).unwrap();
-            assert_eq!(begin["type"], "ptt_start");
-            loop {
-                let Some(Ok(Message::Binary(frame))) = receiver.next().await else {
-                    panic!("missing final frame")
-                };
-                if kiki_dcs::transport::binary_audio::decode(&frame)
-                    .unwrap()
-                    .is_final
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
-        ctx.bridge_client
-            .lock()
-            .await
-            .select_managed_launch(Some("next-launch"));
-        assert!(!ctx
-            .bridge_client
-            .lock()
-            .await
-            .capture_ready_for("next-launch"));
-    }
 
     struct DropSignal {
         dropped: Arc<AtomicBool>,

@@ -50,16 +50,11 @@ while let Ok(next) = rx.try_recv() {  // non-blocking drain
 }
 ```
 
-**Why**: Rapid button toggles (debounce, UI testing) can queue multiple events. Processing only the final state avoids duplicated bridge operations and reduces latency.
+**Why**: Rapid button toggles can queue multiple events. Processing the final state avoids duplicate local capture transitions.
 
-### 2. Lazy Bridge Reconnection
+### 2. Voice input selection
 
-The bridge does **not** connect at startup. Instead:
-- Connection attempt made only when PTT is pressed (`should_connect` flag)
-- If Rio is not running, graceful error: "audio bridge will connect on PTT press"
-- Reconnection is transparent to user
-
-**Why**: Rio may not be ready at desktop-app startup. Lazy connect decouples the desktop app from Rio readiness.
+[PTT delivery](../../../docs/ipc/desktop-rio-audio.md) uses the selected Voice v4 operation. Local recognition remains available without a voice connection.
 
 ### 3. Two-Stage Grammar Swap
 
@@ -183,50 +178,18 @@ let rctx = {
 
 **Why**: Radio state is dynamic (pilot tunes to different frequency during mission). Must snapshot at press time.
 
-### 4. Bridge Reconnection Race Condition
-
-Two checks prevent double-connection:
-
-```rust
-let should_connect = {
-    let mut client = bridge_events.lock().await;
-    if client.is_connected_and_alive() {
-        false  // already connected
-    } else {
-        client.mark_disconnected();
-        true   // initiate reconnect
-    }
-};
-
-if should_connect {
-    let url = { /* clone connect_url from locked client, then drop lock */ };
-    let new_connection = BridgeClient::connect_ws(&url).await?;
-    let mut client = bridge_events.lock().await;
-    if client.is_connected_and_alive() {
-        // Concurrent connection won, abort new one
-        new_connection.writer_handle.abort();
-    } else {
-        client.install_writer(...);  // install new one
-    }
-}
-```
-
-**Why**: Two rapid PTT presses could both attempt bridge reconnection. Second check ensures only one writer is active.
-
 ## Thread Model
 
 | Thread/Task                              | Purpose                                 | Sync Primitives                                    |
 |------------------------------------------|-----------------------------------------|----------------------------------------------------|
 | Main thread (Tauri setup)                | Register `DesktopApplication` and Tauri adapters | Tokio runtime enter guard                   |
-| PTT event loop (async task)              | PTT press/release orchestration         | TokioMutex<BridgeClient>, RwLock<WorldModel>, parking_lot::Mutex<SessionOwner> |
-| Bridge writer (async task)               | Exclusive WebSocket write half          | mpsc channels                                      |
+| PTT event loop (async task) | PTT press/release orchestration | RwLock<WorldModel>, parking_lot::Mutex<SessionOwner> |
 | Audio capture drain (dedicated thread)   | Resamples + distributes chunks (24kHz/16kHz) | parking_lot::Mutex, ring buffer                |
 | CPAL audio callback (OS callback)        | Mic input → ring buffer                 | ringbuf producer                                   |
 | `rio-audio-drain` (dedicated thread)     | Feeds Rio `VecDeque` → SPSC `HeapRb` with backpressure (`park_timeout 5ms` when full) | `VecDeque`, `HeapRb` producer, `AtomicBool` flush flag |
 | CPAL output stream (OS callback)         | Mixer lane mixing → speaker output      | lock-free SPSC ring buffer (`HeapRb` consumers)    |
 | VR overlay receiver (async task, Windows)| overlay_tx → VrCommand dispatching      | broadcast channel                                  |
 | Joystick listener (dedicated thread)     | gilrs button polling → PttHandler events| mpsc event channel                                 |
-| Fallback sender (async task)             | Sends audio to agent for fallback       | mpsc channel                                       |
 | Transcript emitter (async task)          | Core transcript → Tauri frontend        | broadcast channel                                  |
 | Agent status emitter (async task)        | Core agent status → Tauri frontend      | broadcast channel                                  |
 | Partial transcript forwarder (per-session) | SpeechHandle partials → frontend + VR | watch channel                                      |
@@ -257,7 +220,4 @@ if should_connect {
 
 ## Performance Considerations
 
-- **PTT latency**: ~100–300ms (capture preroll + grammar swap + network latency to bridge)
 - **Audio callback blocking**: Must complete in < 5ms (one 48kHz audio frame)
-- **Bridge writer timeout**: 5s per send (prevents deadlock on network hang)
-- **Event coalescing**: Reduces redundant bridge operations by 90%+ in stress test

@@ -1131,10 +1131,7 @@ is required when Core is configured with one. After authentication Core sends
 `audio_ready`. Authentication or version failure closes the media connection;
 Rio retries through audio backoff while control remains connected.
 
-> Rio's cloud-speech audio endpoint (`ws://localhost:8080/audio`) is a
-> **separate** server inside Rio and is not part of the Core↔Rio IPC — it
-> authenticates differently and is documented with the desktop-Rio audio
-> surface, not here.
+> [Microphone input](desktop-rio-audio.md) uses the selected Voice v4 session.
 
 ### Graceful Shutdown Envelope (Server → Client)
 

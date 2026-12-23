@@ -12,14 +12,12 @@ use crate::audio::{
     RioWriteState,
 };
 use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank};
-use crate::bridge::stream::BridgeClient;
 use crate::configuration::{
     ConfigurationApplication, ConfigurationDocument, ConfigurationResource, FieldApplication,
 };
 use crate::error::ProcessError;
 use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
 use crate::ptt::{ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, PttHandler};
-use crate::rio_audio_sender::{RioAudioSender, DEFAULT_RIO_URL, TRACKED_SEND_TIMEOUT};
 use crate::runtime::{CoreRuntime, CoreRuntimeConfig, CriticalListeners};
 use crate::session_events::SessionEventCoordinator;
 use crate::supervisor::ProcessManager;
@@ -41,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc, watch, Mutex as TokioMutex, RwLock};
+use tokio::sync::{broadcast, mpsc, watch, RwLock};
 use tokio::task::{AbortHandle, JoinHandle};
 
 #[cfg(test)]
@@ -290,9 +288,6 @@ async fn watch_process_status(
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let status = process_manager.get_status();
-        if let Some(rio) = status.first() {
-            process_manager.warm_managed_capture(rio).await;
-        }
         if status != last_status {
             let _ = tx.send(status.clone());
             last_status = status;
@@ -685,7 +680,8 @@ fn read_startup_settings(
 }
 
 impl HeadlessResources {
-    fn uses_legacy_rio_audio(&self) -> bool {
+    #[cfg(feature = "audio-hardware")]
+    fn uses_core_playback(&self) -> bool {
         #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         {
             !self
@@ -700,12 +696,8 @@ impl HeadlessResources {
     }
 
     #[cfg(feature = "audio-hardware")]
-    async fn attach_legacy_rio_playback(
-        &self,
-        core: &RwLock<CoreRuntime>,
-        mixer: &Arc<MixerHandle>,
-    ) {
-        if self.uses_legacy_rio_audio() {
+    async fn attach_core_playback(&self, core: &RwLock<CoreRuntime>, mixer: &Arc<MixerHandle>) {
+        if self.uses_core_playback() {
             core.write().await.set_audio_playback(Some(mixer.clone()));
         }
     }
@@ -740,13 +732,6 @@ impl HeadlessResources {
         admission.record_fixture_startup_stage("runtime wiring built");
         self.wiring = Some(Arc::new(wiring));
         let wiring = self.wiring.as_ref().expect("wiring just acquired");
-        wiring.rt.block_on(async {
-            wiring
-                .bridge_client
-                .lock()
-                .await
-                .set_headless_admission(admission.clone());
-        });
         if integration {
             wiring.restore_settings_result().map_err(|error| {
                 crate::RuntimeError::Settings(crate::SettingsError::from(error))
@@ -901,14 +886,6 @@ impl HeadlessResources {
                 complete &= error.is_cancelled();
             }
         }
-        if let Some(wiring) = &wiring {
-            let bridge_tasks = wiring.bridge_client.lock().await.begin_shutdown();
-            for task in bridge_tasks {
-                if let Err(error) = task.await {
-                    complete &= error.is_cancelled();
-                }
-            }
-        }
         if let Some(core) = core {
             for task in core.tasks {
                 complete &= task.await.is_ok();
@@ -996,7 +973,6 @@ pub struct RuntimeWiring {
     pub ptt_handler: Arc<PttHandler>,
     #[cfg(feature = "gamepad")]
     pub(crate) gamepad_source: crate::ptt::gamepad_source::GamepadSource,
-    pub bridge_client: Arc<TokioMutex<BridgeClient>>,
     pub core_runtime: Arc<RwLock<CoreRuntime>>,
     pub world_model: Arc<RwLock<WorldModel>>,
     pub rio_connected: Arc<AtomicBool>,
@@ -1199,10 +1175,8 @@ impl RuntimeWiring {
             |model| kiki_speech::resolve_model_location(&context.workspace_path, model),
         );
         let speech_pipeline = Self::build_stage_speech_pipeline(
-            &rt,
             &context.intent_dir,
             &services.audio_capture,
-            bootstrap.ipc_token.clone(),
             (&model, settings.as_ref()),
             resources,
         )?;
@@ -1211,40 +1185,10 @@ impl RuntimeWiring {
         let startup_speech_error =
             Self::build_stage_speech_health(&rt, &speech_pipeline.speech_handle, &model);
 
-        // ── Stage INTEGRATION — Cross-Service Integration ───────────
-        let bridge_client = Self::build_stage_integration(
-            &rt,
-            &services.audio_capture,
-            &speech_pipeline.speech_handle,
-            bootstrap.ipc_token.as_deref(),
-        );
-        #[cfg(all(test, windows, feature = "audio-hardware"))]
-        if let Some(url) = resources
-            .direct_inputs
-            .as_ref()
-            .and_then(|inputs| inputs.controls.as_ref())
-            .and_then(|controls| controls.bridge_url.as_ref())
-        {
-            rt.block_on(async { bridge_client.lock().await.set_test_connect_url(url.clone()) });
-        }
-        if !resources.headless && resources.uses_legacy_rio_audio() && !resources.isolated_desktop {
-            services
-                .process_manager
-                .attach_managed_capture(&bridge_client);
-        }
-        #[cfg(feature = "audio-hardware")]
-        if let Some(audio) = &services.desktop_audio_lifecycle {
-            rt.block_on(async {
-                bridge_client
-                    .lock()
-                    .await
-                    .set_desktop_audio_admission(audio.admission());
-            });
-        }
-
+        // Stage INTEGRATION — attach Core playback only when the mixer is available.
         #[cfg(feature = "audio-hardware")]
         rt.block_on(
-            resources.attach_legacy_rio_playback(&bootstrap.core_runtime, &services.mixer_handle),
+            resources.attach_core_playback(&bootstrap.core_runtime, &services.mixer_handle),
         );
 
         let (feedback_tx, _feedback_rx) =
@@ -1300,7 +1244,6 @@ impl RuntimeWiring {
             ptt_handler: services.ptt_handler,
             #[cfg(feature = "gamepad")]
             gamepad_source: Default::default(),
-            bridge_client,
             core_runtime: bootstrap.core_runtime,
             world_model: bootstrap.world_model,
             rio_connected: bootstrap.rio_connected,
@@ -1561,10 +1504,8 @@ impl RuntimeWiring {
     }
 
     fn build_stage_speech_pipeline(
-        rt: &tokio::runtime::Handle,
         intent_dir: &Path,
         audio_capture: &Arc<AudioCapture>,
-        ipc_token: Option<Arc<str>>,
         configuration: (&str, Option<&crate::settings::Settings>),
         resources: &mut HeadlessResources,
     ) -> Result<SpeechPipelineStageOutputs, WiringError> {
@@ -1585,42 +1526,24 @@ impl RuntimeWiring {
             .as_ref()
             .and_then(|controls| controls.local_cancel.clone());
         #[cfg(all(test, windows, feature = "audio-hardware"))]
-        let fallback_url = if let Some(controls) = &test_controls {
+        if let Some(controls) = &test_controls {
             controls
                 .fallback_requests
                 .lock()
                 .replace(fallback_tx.clone());
-            controls.fallback_url.clone()
-        } else {
-            DEFAULT_RIO_URL.to_string()
-        };
-        #[cfg(not(all(test, windows, feature = "audio-hardware")))]
-        let fallback_url = DEFAULT_RIO_URL.to_string();
-        let fallback_sender = RioAudioSender::new(fallback_url, ipc_token);
-
-        let headless = resources.admission.is_some() || resources.headless;
+        }
         #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         let direct_selected = resources
             .direct_inputs
             .as_ref()
             .is_some_and(|inputs| inputs.selected());
         #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-        let direct_fallback = if direct_selected {
-            Some(fallback_rx)
-        } else {
-            spawn_service(
-                rt,
-                &mut resources.services,
-                run_fallback_requests(fallback_rx, fallback_sender, headless),
-            );
-            None
-        };
+        let direct_fallback = direct_selected.then_some(fallback_rx);
         #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
-        spawn_service(
-            rt,
-            &mut resources.services,
-            run_fallback_requests(fallback_rx, fallback_sender, headless),
-        );
+        let direct_selected = {
+            drop(fallback_rx);
+            false
+        };
 
         let compatibility_settings;
         let saved_settings = match settings {
@@ -1672,7 +1595,7 @@ impl RuntimeWiring {
         } else {
             (backend, None)
         };
-        let orchestrator = RecognitionOrchestrator::with_resolver(
+        let mut orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
             backend,
             fallback_tx,
@@ -1680,6 +1603,9 @@ impl RuntimeWiring {
             recipient_resolver,
             confidence_threshold,
         );
+        // Only a selected v4 input owns the receiver. Local-only PTT and
+        // Headless keep their recognition results without queuing audio.
+        orchestrator.set_rio_fallback_enabled(direct_selected);
 
         let session_timeout_secs =
             crate::settings::resolve_speech_session_timeout_secs(saved_settings);
@@ -1758,40 +1684,6 @@ impl RuntimeWiring {
             log::error!("[startup] Speech engine unhealthy: {error}");
         }
         startup_speech_error
-    }
-
-    fn build_stage_integration(
-        rt: &tokio::runtime::Handle,
-        audio_capture: &Arc<AudioCapture>,
-        speech_handle: &Arc<SpeechHandle>,
-        ipc_token: Option<&str>,
-    ) -> Arc<TokioMutex<BridgeClient>> {
-        let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(
-            Arc::clone(audio_capture) as Arc<dyn AudioSource>,
-            ipc_token,
-        )));
-
-        {
-            let speech_handle_for_observer = Arc::clone(speech_handle);
-            rt.block_on(async {
-                let mut client = bridge_client.lock().await;
-                client.set_chunk_observer(Some(Arc::new(move |samples: &[i16]| {
-                    use kiki_speech::actor::Dropped as SpeechDropped;
-                    match speech_handle_for_observer.push_audio_chunk_24k(samples) {
-                        Ok(()) => {}
-                        Err(SpeechDropped::NoSession) => {}
-                        Err(SpeechDropped::Overloaded) => {
-                            log::warn!("[speech] actor audio queue overloaded; dropping chunk");
-                        }
-                        Err(SpeechDropped::Closed) => {
-                            log::warn!("[speech] actor offline; dropping chunk");
-                        }
-                    }
-                })));
-            });
-        }
-
-        bridge_client
     }
 
     fn derive_startup_speech_error(
@@ -2224,7 +2116,6 @@ impl RuntimeWiring {
         );
         let ptt_ctx = crate::ptt::event_loop::PttEventLoopContext {
             ptt_handler: self.ptt_handler.clone(),
-            bridge_client: self.bridge_client.clone(),
             audio_capture: self.audio_capture.clone() as Arc<dyn AudioSource>,
             audio_mixer: self.audio_mixer.clone(),
             sfx_bank: self.sfx_bank.clone(),
@@ -2282,22 +2173,7 @@ impl RuntimeWiring {
             log::info!("KIKI_DISABLE_JOYSTICK_LISTENER set — joystick listener skipped");
         }
 
-        // 3. Background WS connect
-        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-        let direct_selected = self
-            .direct_inputs
-            .as_ref()
-            .is_some_and(|inputs| inputs.selected());
-        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
-        let direct_selected = false;
-        if enable_voice && !direct_selected {
-            let bridge_connect = self.bridge_client.clone();
-            spawn_service(&self.rt, tasks, async move {
-                BridgeClient::connect_in_background(&bridge_connect).await;
-            });
-        }
-
-        // 4. Periodic speech health check
+        // 3. Periodic speech health check
         {
             let speech = self.speech_handle.clone();
             spawn_service(&self.rt, tasks, async move {
@@ -2321,10 +2197,10 @@ impl RuntimeWiring {
             });
         }
 
-        // 5. Spawn event bus consumers
+        // 4. Spawn event bus consumers
         self.spawn_event_bus_consumers(event_bus, tasks);
 
-        // 6. Aircraft PTT watcher
+        // 5. Aircraft PTT watcher
         spawn_service(
             &self.rt,
             tasks,
@@ -2568,73 +2444,6 @@ impl RuntimeWiring {
             }
         }
     }
-}
-
-async fn run_fallback_requests(
-    requests: mpsc::Receiver<FallbackRequest>,
-    sender: RioAudioSender,
-    headless: bool,
-) {
-    run_fallback_requests_gated(requests, sender, headless, None).await;
-}
-
-pub(crate) async fn run_fallback_requests_gated(
-    mut requests: mpsc::Receiver<FallbackRequest>,
-    sender: RioAudioSender,
-    headless: bool,
-    redirect: Option<mpsc::Sender<FallbackRequest>>,
-) {
-    if let Some(redirect) = redirect {
-        while let Some(request) = requests.recv().await {
-            let _ = redirect.try_send(request);
-        }
-        return;
-    }
-    if headless {
-        return run_tracked_fallback_requests(requests, |request| {
-            let sender = &sender;
-            async move {
-                sender
-                    .send_tracked(request.audio_samples, &request.context)
-                    .await
-            }
-        })
-        .await;
-    }
-    while let Some(request) = requests.recv().await {
-        if let Err(error) =
-            sender.send_audio_for_recognition(request.audio_samples, request.context)
-        {
-            log::warn!("[speech] fallback send failed: {error}");
-        }
-    }
-}
-
-async fn run_tracked_fallback_requests<F>(
-    requests: mpsc::Receiver<FallbackRequest>,
-    send: impl Fn(FallbackRequest) -> F,
-) where
-    F: std::future::Future<Output = Result<(), crate::RuntimeError>>,
-{
-    use futures_util::{stream, StreamExt};
-
-    let limit = requests.max_capacity();
-    // Keep all sends as futures of this service. Its cancellation drops
-    // the receiver and every in-flight socket, without detaching children.
-    stream::unfold(requests, |mut requests| async {
-        requests.recv().await.map(|request| (request, requests))
-    })
-    .for_each_concurrent(limit, |request| {
-        let send = send(request);
-        async move {
-            match tokio::time::timeout(TRACKED_SEND_TIMEOUT, send).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => log::warn!("[speech] fallback send failed: {error}"),
-                Err(_) => log::warn!("[speech] fallback send exceeded its time budget"),
-            }
-        }
-    })
-    .await;
 }
 
 fn spawn_service(
@@ -3689,197 +3498,6 @@ mod tests {
         assert_eq!(find_workspace_root(&member), Some(checkout.as_path()));
     }
 
-    fn fallback_fixture(session_id: &str) -> FallbackRequest {
-        FallbackRequest {
-            audio_samples: vec![0; 12],
-            context: kiki_speech::FallbackContext {
-                session_id: session_id.into(),
-                recipient_class: kiki_speech::RecipientClass::Carrier,
-            },
-        }
-    }
-
-    async fn observe_followup_to_held_fallback(
-        capacity: usize,
-        wait: Duration,
-    ) -> Result<(), tokio::time::error::Elapsed> {
-        let (requests, receiver) = mpsc::channel(capacity);
-        let (started_tx, mut started_rx) = mpsc::channel(2);
-        let task = tokio::spawn(run_tracked_fallback_requests(receiver, move |request| {
-            let started = started_tx.clone();
-            async move {
-                let first = request.context.session_id == "held";
-                started.send(first).await.unwrap();
-                if first {
-                    std::future::pending::<()>().await;
-                }
-                Ok(())
-            }
-        }));
-        requests.send(fallback_fixture("held")).await.unwrap();
-        assert_eq!(started_rx.recv().await, Some(true));
-        requests.send(fallback_fixture("next")).await.unwrap();
-        let observed = tokio::time::timeout(wait, started_rx.recv()).await;
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        observed.map(|event| assert_eq!(event, Some(false)))
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn application_fallback_followup_advances_while_first_send_is_held() {
-        assert!(
-            observe_followup_to_held_fallback(2, Duration::from_millis(100))
-                .await
-                .is_ok()
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn application_fallback_stalled_send_releases_its_slot() {
-        assert!(observe_followup_to_held_fallback(1, Duration::from_secs(8))
-            .await
-            .is_ok());
-    }
-
-    #[tokio::test]
-    async fn application_fallback_socket_retires_with_its_service() {
-        use tokio::io::AsyncReadExt;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let sender = RioAudioSender::new(format!("ws://{}", listener.local_addr().unwrap()), None);
-        let (requests, receiver) = mpsc::channel(1);
-        let service = tokio::spawn(run_fallback_requests(receiver, sender, true));
-        requests
-            .send(fallback_fixture("held-fallback"))
-            .await
-            .unwrap();
-        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        // Read through the upgrade request before holding the server side.
-        let mut request = Vec::new();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !request.ends_with(b"\r\n\r\n") {
-                request.push(socket.read_u8().await.unwrap());
-            }
-        })
-        .await
-        .unwrap();
-        let before = socket.try_read(&mut [0]);
-        assert!(
-            matches!(&before, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
-            "expected a pending upgrade before cancellation: {before:?}"
-        );
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
-        service.abort();
-        let cancelled = tokio::time::timeout_at(deadline, service)
-            .await
-            .expect("fallback service did not stop")
-            .unwrap_err();
-        assert!(cancelled.is_cancelled());
-        observe_socket_retirement(&mut socket, deadline)
-            .await
-            .expect("socket outlived its tracked service");
-    }
-
-    async fn observe_socket_retirement(
-        socket: &mut tokio::net::TcpStream,
-        deadline: tokio::time::Instant,
-    ) -> Result<(), tokio::time::error::Elapsed> {
-        use tokio::io::AsyncReadExt;
-
-        let mut byte = [0];
-        let read = tokio::time::timeout_at(deadline, socket.read(&mut byte)).await?;
-        eprintln!("socket retirement peer read: {read:?}");
-        match read {
-            Ok(0) => Ok(()),
-            // Dropping the client during the upgrade can reset the Windows peer.
-            #[cfg(windows)]
-            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => Ok(()),
-            result => panic!("unexpected read while waiting for socket retirement: {result:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn socket_retirement_times_out_while_client_is_held() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (client, mut socket) = tokio::time::timeout(Duration::from_secs(2), async {
-            let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
-                .await
-                .unwrap();
-            (client, listener.accept().await.unwrap().0)
-        })
-        .await
-        .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
-        assert!(observe_socket_retirement(&mut socket, deadline)
-            .await
-            .is_err());
-        drop(client);
-    }
-
-    #[tokio::test]
-    async fn injected_fallback_lane_does_not_open_rio_audio_socket() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let sender = RioAudioSender::new(format!("ws://{}", listener.local_addr().unwrap()), None);
-        let (requests, receiver) = mpsc::channel(1);
-        let (redirect, mut redirected) = mpsc::channel(1);
-        let service = tokio::spawn(run_fallback_requests_gated(
-            receiver,
-            sender,
-            true,
-            Some(redirect),
-        ));
-        requests.send(fallback_fixture("injected")).await.unwrap();
-        drop(requests);
-        service.await.unwrap();
-        assert!(redirected.try_recv().is_ok());
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), listener.accept())
-                .await
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn application_retirement_waits_for_installed_bridge_writer() {
-        let rt = test_runtime();
-        let wiring = event_bus_test_wiring(&rt);
-        rt.block_on(async {
-            let (control, _control_rx) = mpsc::channel(1);
-            let (audio, _audio_rx) = mpsc::channel(1);
-            let (entered, running) = tokio::sync::oneshot::channel();
-            let (release, released) = std_mpsc::channel();
-            let writer = tokio::spawn(async move {
-                entered.send(()).unwrap();
-                // Hold one poll open so abort cannot finish until the test
-                // releases the simulated socket writer.
-                let _ = released.recv_timeout(Duration::from_secs(4));
-            });
-            running.await.unwrap();
-            wiring
-                .bridge_client
-                .lock()
-                .await
-                .install_writer(control, audio, writer);
-            let resources = HeadlessResources {
-                wiring: Some(Arc::new(wiring)),
-                ..Default::default()
-            };
-            let mut retirement = tokio::spawn(resources.retire());
-            let early = tokio::time::timeout(Duration::from_secs(1), &mut retirement).await;
-            let _ = release.send(());
-            assert!(
-                early.is_err(),
-                "retirement reported before writer exit: {early:?}"
-            );
-            assert!(tokio::time::timeout(Duration::from_secs(2), retirement)
-                .await
-                .unwrap()
-                .unwrap());
-        });
-    }
-
     #[cfg(windows)]
     #[test]
     fn desktop_retirement_revokes_queued_native_start() {
@@ -4216,10 +3834,6 @@ mod tests {
             ptt_handler: Arc::new(PttHandler::new()),
             #[cfg(feature = "gamepad")]
             gamepad_source: Default::default(),
-            bridge_client: Arc::new(TokioMutex::new(BridgeClient::new(
-                audio_capture as Arc<dyn AudioSource>,
-                None,
-            ))),
             core_runtime,
             world_model,
             rio_connected,
@@ -4635,7 +4249,7 @@ mod tests {
             let core = RwLock::new(CoreRuntime::new(commands, false, overlay, None, None, None));
             let (_audio, writer) = AudioMixer::new_test(48_000);
             let mixer = Arc::new(MixerHandle::new(writer));
-            resources.attach_legacy_rio_playback(&core, &mixer).await;
+            resources.attach_core_playback(&core, &mixer).await;
 
             let legacy = core.read().await.audio_playback();
             let legacy_owner = legacy.as_ref().map(|sink| sink.begin().unwrap());
@@ -4888,10 +4502,8 @@ mod tests {
             ..HeadlessResources::default()
         };
         let pipeline = RuntimeWiring::build_stage_speech_pipeline(
-            rt.handle(),
             &workspace.join("contracts/intents"),
             &capture,
-            None,
             (
                 &kiki_speech::resolve_model_path(&workspace, &env_file),
                 None,
@@ -4921,10 +4533,8 @@ mod tests {
         let capture = Arc::new(AudioCapture::new());
         assert!(capture.take_chunk_receiver_16k().is_none());
         let pipeline = RuntimeWiring::build_stage_speech_pipeline(
-            rt.handle(),
             &workspace.join("contracts/intents"),
             &capture,
-            None,
             (
                 &kiki_speech::resolve_model_path(&workspace, &env_file),
                 None,
@@ -5001,17 +4611,6 @@ mod tests {
         assert!(
             binding.is_none(),
             "Fresh PttHandler should have no bindings"
-        );
-    }
-
-    #[test]
-    fn smoke_bridge_client_constructs() {
-        let capture = Arc::new(AudioCapture::new());
-        let client = BridgeClient::new(capture as Arc<dyn AudioSource>, None);
-        // Client starts disconnected
-        assert!(
-            !client.is_connected_and_alive(),
-            "Fresh BridgeClient should not be connected"
         );
     }
 

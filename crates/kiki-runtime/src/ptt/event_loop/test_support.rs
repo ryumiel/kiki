@@ -1,7 +1,6 @@
 #![allow(dead_code)]
 
 use crate::audio::{AudioMixer, AudioSource, SfxBank};
-use crate::bridge::stream::BridgeClient;
 use crate::session_events::SessionEventCoordinator;
 use crate::ux_events::{CollectingEventSink, UxEventSink};
 use crate::SessionOwner;
@@ -746,11 +745,6 @@ pub(crate) fn make_test_context_with_config(
     let (audio_source, audio_chunk_tx) = MockAudioSource::new();
     let audio_capture: Arc<dyn AudioSource> = audio_source.clone();
 
-    let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(
-        audio_capture.clone(),
-        None,
-    )));
-
     #[cfg(feature = "audio-hardware")]
     let (test_mixer, _rio_state) = AudioMixer::new_test(48000);
     #[cfg(not(feature = "audio-hardware"))]
@@ -808,7 +802,6 @@ pub(crate) fn make_test_context_with_config(
 
     let ctx = PttEventLoopContext {
         ptt_handler,
-        bridge_client,
         audio_capture,
         audio_mixer,
         sfx_bank,
