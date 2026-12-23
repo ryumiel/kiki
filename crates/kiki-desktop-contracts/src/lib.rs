@@ -13,6 +13,7 @@ pub mod markdown_inspector;
 pub mod presentation;
 pub mod ptt;
 pub mod rio_voice;
+pub mod rio_voice_pcm;
 pub mod settings;
 pub mod settings_session;
 pub mod shared_conversation;
