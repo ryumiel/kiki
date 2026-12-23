@@ -265,12 +265,26 @@ impl RioLaunchRetirement {
         feature = "audio-hardware"
     ))]
     pub fn voice_socket_fixture() -> (Self, impl FnOnce()) {
+        Self::isolated_socket(ForegroundRoute::Voice)
+    }
+
+    #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn shared_relay_fixture() -> (Self, impl FnOnce()) {
+        Self::isolated_socket(ForegroundRoute::SharedRelay)
+    }
+
+    #[cfg(all(
+        any(test, feature = "desktop-lifecycle-test"),
+        any(windows, target_os = "macos"),
+        feature = "audio-hardware"
+    ))]
+    fn isolated_socket(route: ForegroundRoute) -> (Self, impl FnOnce()) {
         let (sender, endpoint) = watch::channel(Endpoint::Starting);
         let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let retirement = Self {
             endpoint,
             active: active.clone(),
-            route: ForegroundRoute::Voice,
+            route,
             dcs_lease: None,
             dcs_voice: None,
             voice: None,

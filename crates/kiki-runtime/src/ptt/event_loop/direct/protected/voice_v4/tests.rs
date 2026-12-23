@@ -1,4 +1,5 @@
 use super::*;
+use crate::protected_rio_transport::verified_core_relay as relay;
 use crate::runtime::{
     rio_v3_attachment::{output_tests::Sink, Press},
     AudioAbortReason, AudioTerminal, AudioTerminalSnapshot,
@@ -25,6 +26,15 @@ async fn send(ws: &mut Mock, value: Value) {
 }
 
 async fn admit(listener: TcpListener, next: u32, shared: bool) -> Mock {
+    admit_with_relay(listener, next, shared, false).await
+}
+
+async fn admit_with_relay(
+    listener: TcpListener,
+    next: u32,
+    shared: bool,
+    supervised: bool,
+) -> Mock {
     let mut ws = accept_async(listener.accept().await.unwrap().0)
         .await
         .unwrap();
@@ -32,12 +42,24 @@ async fn admit(listener: TcpListener, next: u32, shared: bool) -> Mock {
     assert_eq!(hello["type"], "hello");
     assert_eq!(hello["version"], 4);
     assert_eq!(hello["optional_features"].is_array(), shared);
-    send(
-        &mut ws,
-        json!({"type":"hello_reply","version":4,"request_id":hello["request_id"],
-        "mode":"general","result":"ok","reason":"version_accepted"}),
-    )
-    .await;
+    let mut reply = json!({"type":"hello_reply","version":4,"request_id":hello["request_id"],
+        "mode":"general","result":"ok","reason":"version_accepted"});
+    if supervised {
+        let required = [
+            relay::FEATURE,
+            kiki_desktop_contracts::activity::MODULE_FEATURE,
+            relay::ACTIVITY_FEATURE,
+            relay::NOTICE_FEATURE,
+            relay::RECORDS_FEATURE,
+            relay::WORLD_FEATURE,
+            relay::TIMER_FEATURE,
+        ];
+        let offered = hello["optional_features"].as_array().unwrap();
+        assert!(required.iter().all(|name| offered.contains(&json!(name))));
+        assert!(!offered.contains(&json!(voice_handoff::FEATURE)));
+        reply["optional_features"] = json!(required);
+    }
+    send(&mut ws, reply).await;
     let status = json!({"type":"status","mode":"general","operation_id":OP,"next_utterance_id":next,
         "provider":"ready","core":"not_applicable","input_active":false,"output_active":false,"reason":"connected"});
     send(&mut ws, status.clone()).await;
@@ -241,6 +263,68 @@ async fn shared_success_requires_version_accepted_before_negotiation() {
     };
     let (result, ()) = tokio::join!(dial, server);
     assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+}
+
+#[tokio::test]
+async fn supervised_shared_relay_recovers_publishes_and_retires_only_its_own_socket() {
+    let (other, _other_retire) = RioLaunchRetirement::shared_relay_fixture();
+    let source = Arc::new(|| relay::relay_fixture("fixture-core", Arc::default()));
+    let mut previous_scope = None;
+    for next in [9, 24] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (launch, retire) = RioLaunchRetirement::shared_relay_fixture();
+        assert!(launch.uses_shared_relay());
+        let route = Route::Supervised(
+            TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap(),
+            launch,
+            "owned-dcs".into(),
+        );
+        let admission = Arc::new(DesktopAdmission::default());
+        let dial = route.attach(
+            admission.clone(),
+            Arc::new(Sink::default()),
+            1,
+            Some(source.clone()),
+        );
+        let (result, mut ws) = tokio::join!(dial, admit_with_relay(listener, next, true, true));
+        let mut peer = result.unwrap();
+        assert_eq!(peer.instance.as_deref(), Some("owned-dcs"));
+        assert_eq!(peer.mode, "dcs");
+        let framed = peer.socket.protected().unwrap();
+        assert!(framed.shared() && framed.offers_core_relay());
+        assert_eq!(framed.shared_cursor(), Some((OP, 0)));
+        assert!(peer.attachment.operation().is_none());
+        let status = peer.socket.read().await.unwrap();
+        peer.receive_message(&crate::ptt::PttHandler::new(), &status)
+            .unwrap();
+        assert_eq!(peer.attachment.operation(), Some(OP));
+        peer.refresh_core_relay(&admission).unwrap();
+        peer.flush_parked_control_with_deadline().await.unwrap();
+        let publication = read(&mut ws).await;
+        assert_eq!(publication["type"], "core_relay_publish_v2");
+        assert_eq!(publication["source_instance_id"], "fixture-core");
+        let scope = publication["context_scope_id"].as_str().unwrap().to_owned();
+        assert_ne!(previous_scope.as_ref(), Some(&scope));
+        previous_scope = Some(scope);
+        assert!(peer.attachment.press(press()));
+        let start = peer.attachment.pop_outgoing().unwrap();
+        assert_eq!(start["utterance_id"], next);
+        retire();
+        assert!(peer.socket.is_retired());
+        assert!(peer
+            .socket
+            .send_handshake(&start, Some(&admission))
+            .await
+            .is_err());
+        peer.close();
+        assert!(!matches!(
+            ws.next().await,
+            Some(Ok(Message::Text(_) | Message::Binary(_)))
+        ));
+        assert!(other.while_active(|| Ok(())).is_ok());
+    }
 }
 
 #[tokio::test]
