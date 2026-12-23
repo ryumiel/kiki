@@ -1,7 +1,7 @@
 # Natural and Low-Latency Voice Control Roadmap
 
 > **Status:** Active follow-through
-> **Affected areas:** `crates/kiki-runtime/`, `crates/kiki-speech/`, `crates/kiki-core/`, `rio/`, `desktop/`
+> **Affected areas:** `crates/kiki-runtime/`, `crates/kiki-speech/`, `crates/kiki-core/`, [Go Rio](../../kiki-rio/go.mod), `desktop/`
 
 ## Goal
 

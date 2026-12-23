@@ -1,6 +1,6 @@
 # TypeScript Review Checks
 
-**Applies to:** All TypeScript code changes in the Kiki repository (primarily `rio/`)\
+**Applies to:** All TypeScript code changes in Kiki, primarily the [desktop frontend](../../desktop/)\
 **Parent:** [code-review-guideline.md](code-review-guideline.md)
 
 Each item is tagged with a priority level from the
@@ -10,7 +10,7 @@ Each item is tagged with a priority level from the
 
 ## 1) Type safety — P1
 
-Rio (`rio/`) uses TypeScript with strict mode. Do not use `any`
+The [desktop TypeScript configuration](../../desktop/tsconfig.json) enables strict mode. Do not use `any`
 in production code. Prefer narrowing and discriminated unions over type
 assertions.
 
@@ -24,9 +24,10 @@ construction where strict typing would add ceremony without safety value.
 TypeScript types that correspond to `contracts/*.schema.json` must be kept in
 sync. If the schema changes, the types must change in the same PR.
 
-Rely on the `validate:contracts` CI job for exhaustive drift detection.
-During review, spot-check that new or modified contract types look consistent
-with the schema.
+Use the [contract registry](../../contracts/README.md) to identify the authoritative
+source. `npm run validate:contracts` checks schema contracts and `npm run validate:tsrs`
+checks generated desktop bindings against their Rust types. Spot-check changed types
+against their source during review.
 
 ---
 
@@ -45,9 +46,11 @@ Review WebSocket code specifically for:
 
 ## 4) Dependencies — P3
 
-New runtime dependencies need justification. Rio is intentionally
-lightweight. Prefer Node built-ins over adding packages for simple tasks.
+New runtime dependencies need justification. For simple tasks in Node tooling,
+prefer Node built-ins over adding packages.
 
 For npm audit findings, temporary ignores or overrides, runtime exposure, and
-`package-lock.json` review expectations across root tooling, Rio, and desktop,
+`package-lock.json` review expectations across root tooling and desktop,
 use the [Dependency Audit Guideline](dependency-audit-guideline.md).
+References to `rio/` describe the retired TypeScript package. [Go Rio](../../kiki-rio/go.mod)
+uses Go modules.
