@@ -89,6 +89,17 @@ type characterEvent struct {
 	message object
 }
 
+func (c *characterSession) sendPCM(audio *deliveryPCM, start int, frame []byte) {
+	if start == 0 {
+		message := object{"type": "context", "state": "speaking"}
+		if c.persistent {
+			message["operation_id"], message["output_id"] = audio.operation, audio.output
+		}
+		c.submit(message)
+	}
+	c.submit(audio.jsonFrame(start, frame))
+}
+
 func (c *characterSession) submit(m object) {
 	select {
 	case <-c.ctx.Done():
@@ -332,7 +343,7 @@ func (s *voiceService) characterUpdate(e characterEvent) {
 			return
 		}
 	}
-	if b, err := json.Marshal(next); err != nil || len(b) >= maxLine {
+	if !s.shared.fitsFrame(next) {
 		p.closeCharacter()
 		next = object{"type": "character_closed", "session_id": c.id}
 	}

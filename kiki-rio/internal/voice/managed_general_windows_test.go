@@ -238,6 +238,53 @@ func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
 	}
 }
 
+func TestVoiceSocketProtected(t *testing.T) {
+	host := protectedGeneralHost(t)
+	client := protectedGeneralProfile(t)
+	f := newRealtimeFixtureWithConfig(t, func(raw net.Listener) net.Listener {
+		return host.Protect(raw, func(admit func() string) string { return admit() })
+	}, nil, useVoiceSocket)
+	code, err := host.IssueCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Enroll(f.ctx, f.ln.Addr().String(), code, "Voice socket", "Synthetic client"); err != nil {
+		t.Fatal(err)
+	}
+	for _, shared := range []bool{false, true} {
+		connect := client.Connect
+		if shared {
+			connect = client.ConnectSharedConversation
+		}
+		conn, err := connect(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := upgradePeer(t, conn)
+		if shared {
+			h := socketHello(p, voiceHandoffFeature, "unknown/1")
+			if features, ok := h["optional_features"].([]any); !ok || len(features) != 1 || features[0] != voiceHandoffFeature {
+				t.Fatal(h)
+			}
+		} else {
+			socketHello(p)
+		}
+		p.status(nil, false, false)
+		if shared {
+			snapshot := p.read("conversation_snapshot")
+			expectSharedFrame(p, "conversation_ready", snapshot, "0")
+			p.read(voiceStateType)
+		}
+		heartbeat(p)
+		p.c.Close()
+	}
+	select {
+	case <-f.peers:
+		t.Fatal("hello started provider setup")
+	default:
+	}
+}
+
 func TestProtectedManagedGeneralAdapters(t *testing.T) {
 	for _, provider := range []string{"openai", "grok"} {
 		t.Run(provider, func(t *testing.T) {
