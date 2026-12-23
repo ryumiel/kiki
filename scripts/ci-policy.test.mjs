@@ -314,7 +314,7 @@ test("enumeration refuses unavailable, truncated, excessive or failed output", (
   }
 });
 
-test("Rio selects Go and active voice contracts on main pushes and pull requests", () => {
+test("Rio selects Go, active voice contracts and the Fallon lesson on main pushes and pull requests", () => {
   const file = ".github/workflows/kiki-rio.yml";
   const workflow = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
   const triggers = workflow.split("permissions:")[0];
@@ -334,11 +334,13 @@ test("Rio selects Go and active voice contracts on main pushes and pull requests
       "contracts/rio-shared-conversation-voice-v4.schema.json",
       "contracts/rio-shared-conversation-v1.schema.json",
       "contracts/fixtures/rio-shared-conversation-v1.json",
+      "docs/specs/radio-training-fallon-departure.md",
     ]) {
       assert.ok(selects(path), `${event}: ${path}`);
     }
     for (const path of [
       "README.md",
+      "docs/specs/radio-training.md",
       "contracts/unified-state.schema.json",
       "contracts/rio-voice-v3.json",
       "contracts/fixtures/rio-voice-v3.json",
