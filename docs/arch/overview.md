@@ -51,7 +51,12 @@ and [remote setup and qualification](../ipc/remote-client.md).
 
 ### Crate Roles & Responsibilities
 
-Selected crates with cross-module architectural significance:
+The table and graph show a representative subset of workspace crates and
+their direct dependencies. For the full list of declared dependencies and
+target conditions, run
+[`cargo metadata --locked --format-version 1 --no-deps`](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html)
+from the repository root. Inspect `packages[].dependencies[]` and exclude
+entries with `kind: "dev"` when comparing the graph.
 
 | Crate | Role | Key Dependencies |
 |-------|------|-----------------|
