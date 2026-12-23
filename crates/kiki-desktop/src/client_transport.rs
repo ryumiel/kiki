@@ -578,6 +578,10 @@ impl ClientTransport {
         let owner = self.join.lock();
         owner.is_none() && !self.cleanup_failed.load(Ordering::Acquire)
     }
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub(crate) fn fail_cleanup_for_test(&self) {
+        self.cleanup_failed.store(true, Ordering::Release);
+    }
     pub(crate) fn stop(&self) {
         self.urgent_end.store(true, Ordering::Release);
         self.stopped.store(true, Ordering::Release);
@@ -822,6 +826,9 @@ impl Worker {
         // On iOS, preparing the device activates AVAudioSession. A v4
         // attachment can recover Rio's operation and cursor without audio.
         let prepare_media_on_attach = !cfg!(target_os = "ios");
+        #[cfg(all(test, any(windows, target_os = "macos")))]
+        let prepare_media_on_attach =
+            prepare_media_on_attach && !snapshot.is_isolated_endpoint_test();
         Self {
             endpoint,
             activity_speakers: false,
@@ -1189,6 +1196,10 @@ impl Worker {
         }
         #[cfg(any(windows, target_os = "macos"))]
         if matches!(self.endpoint, Endpoint::Managed(_)) {
+            #[cfg(test)]
+            if self.snapshot.is_isolated_endpoint_test() {
+                return Err("No managed Rio in the endpoint fixture".into());
+            }
             #[cfg(windows)]
             let connecting = crate::integration_rio::connect_voice;
             #[cfg(target_os = "macos")]
@@ -7698,7 +7709,7 @@ mod managed_windows_tests {
                     frontend
                         .recover_fixture(&frontend.managed_recovery())
                         .message,
-                    "Cannot create endpoint configuration directory"
+                    "Restart Kiki before reconnecting after a deployment change"
                 );
                 assert!(worker.stopped.load(Ordering::Acquire));
                 assert!(worker.writer.is_empty());
@@ -7789,7 +7800,7 @@ mod managed_windows_tests {
         );
         assert_eq!(
             state.recover_fixture(&state.managed_recovery()).message,
-            "Cannot create endpoint configuration directory"
+            "Restart Kiki before reconnecting after a deployment change"
         );
         assert!(worker.rx.try_recv().is_err());
     }

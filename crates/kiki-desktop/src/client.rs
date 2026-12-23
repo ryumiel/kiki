@@ -314,9 +314,31 @@ impl ClientState {
         prompt_source: crate::client_transport::PromptSource,
     ) -> Self {
         let configured = std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT");
+        Self::launch_frontend(
+            endpoint,
+            configured.as_deref(),
+            preferences,
+            prompt_source,
+            #[cfg(test)]
+            false,
+        )
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn launch_frontend(
+        endpoint: PathBuf,
+        configured: Option<&std::ffi::OsStr>,
+        preferences: crate::frontend_preferences::InitialPreferences,
+        prompt_source: crate::client_transport::PromptSource,
+        #[cfg(test)] isolated: bool,
+    ) -> Self {
         let local = Endpoint::local(endpoint);
         let managed = configured.is_none().then(|| local.clone());
-        let mut state = Self::attach_with_devices(local, configured.as_deref(), Some(preferences));
+        let mut state = Self::attach_with_devices(local, configured, Some(preferences));
+        #[cfg(test)]
+        if isolated {
+            state.inner.isolate_endpoint_test();
+        }
         state.prompt_source = Some(prompt_source);
         if let Some(endpoint) = managed {
             match ClientTransport::try_spawn(
@@ -472,7 +494,7 @@ impl ClientState {
     fn connect(
         &self,
         endpoint: &str,
-        path: &std::path::Path,
+        #[cfg(target_os = "ios")] path: &std::path::Path,
         #[cfg(any(windows, target_os = "macos"))] frontend: Option<(
             PathBuf,
             crate::frontend_preferences::InitialPreferences,
@@ -481,6 +503,7 @@ impl ClientState {
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         self.connect_selected(
             endpoint,
+            #[cfg(target_os = "ios")]
             path,
             #[cfg(any(windows, target_os = "macos"))]
             frontend,
@@ -499,7 +522,7 @@ impl ClientState {
     fn connect_selected(
         &self,
         endpoint: &str,
-        path: &std::path::Path,
+        #[cfg(target_os = "ios")] path: &std::path::Path,
         #[cfg(any(windows, target_os = "macos"))] frontend: Option<(
             PathBuf,
             crate::frontend_preferences::InitialPreferences,
@@ -540,6 +563,7 @@ impl ClientState {
         };
         self.replace_selected(
             selected,
+            #[cfg(target_os = "ios")]
             path,
             #[cfg(any(windows, target_os = "macos"))]
             frontend,
@@ -555,10 +579,25 @@ impl ClientState {
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    fn replacement_inventory(&self, endpoint: String) -> Self {
+        #[cfg(all(test, any(windows, target_os = "macos")))]
+        if self.inner.is_isolated_endpoint_test() {
+            let fixture = Self::transport_fixture(endpoint);
+            fixture.inner.isolate_endpoint_test();
+            return fixture;
+        }
+        Self::with_inventory(
+            endpoint,
+            crate::native_media::available_devices(true),
+            crate::native_media::available_devices(false),
+        )
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     fn replace_selected(
         &self,
         selected: Endpoint,
-        path: &std::path::Path,
+        #[cfg(target_os = "ios")] path: &std::path::Path,
         #[cfg(any(windows, target_os = "macos"))] frontend: Option<(
             PathBuf,
             crate::frontend_preferences::InitialPreferences,
@@ -590,24 +629,14 @@ impl ClientState {
                 "Restart Kiki before reconnecting after a deployment change",
             ));
         }
-        #[cfg(any(windows, target_os = "macos"))]
-        let persist_endpoint =
-            owned_connection.is_none() && !matches!(selected, Endpoint::ProtectedV4(..));
         #[cfg(target_os = "ios")]
-        let persist_endpoint = false; // The paired profile saves only after authentication.
-        if cfg!(target_os = "ios") || persist_endpoint {
+        {
+            // The paired profile saves only after authentication.
             let parent = path
                 .parent()
                 .ok_or_else(|| denied("Cannot resolve endpoint configuration directory"))?;
             std::fs::create_dir_all(parent)
                 .map_err(|_| denied("Cannot create endpoint configuration directory"))?;
-        }
-        if persist_endpoint {
-            let pending = path.with_extension("pending");
-            let storage_error =
-                |_| denied("Cannot save endpoint configuration; check application storage");
-            std::fs::write(&pending, selected.label()).map_err(storage_error)?;
-            std::fs::rename(&pending, path).map_err(storage_error)?;
         }
         if let Some(old) = &owner {
             #[cfg(any(windows, target_os = "macos"))]
@@ -626,11 +655,7 @@ impl ClientState {
                 ));
             }
         }
-        let fresh = Self::with_inventory(
-            selected.label(),
-            crate::native_media::available_devices(true),
-            crate::native_media::available_devices(false),
-        );
+        let fresh = self.replacement_inventory(selected.label());
         {
             let mut snapshot = fresh.inner.lock();
             #[cfg(any(windows, target_os = "macos"))]
@@ -1034,19 +1059,20 @@ impl ClientState {
     pub(crate) fn reconnect_protected_fixture(
         &self,
         endpoint: Endpoint,
-        settings_path: &std::path::Path,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
-        self.replace_selected(endpoint, settings_path, None, None, None, None)
+        self.replace_selected(endpoint, None, None, None, None)
     }
 
     #[cfg(all(test, windows))]
     pub(crate) fn recover_fixture(&self, recovery: &ManagedRecovery) -> DesktopCommandError {
-        // A file in place of the config directory stops an admitted attempt
-        // before it can enumerate devices or start a worker.
-        let file = tempfile::NamedTempFile::new().unwrap();
+        // An admitted attempt must stop before enumerating devices or starting a worker.
+        if let Some(owner) = self.transport.lock().as_ref() {
+            owner.snapshot_source().lock().restart_required = true;
+        } else {
+            self.inner.lock().restart_required = true;
+        }
         self.connect_selected(
             crate::client_transport::MANAGED_LABEL,
-            &file.path().join("rio-endpoint.txt"),
             Some((
                 PathBuf::from("managed fixture"),
                 crate::frontend_preferences::InitialPreferences {
@@ -1256,6 +1282,7 @@ pub(crate) async fn connect_target(
     {
         return Err(denied("Return to Kiki and explicitly Connect / Recover"));
     }
+    #[cfg(target_os = "ios")]
     let path = app
         .path()
         .app_config_dir()
@@ -1272,6 +1299,7 @@ pub(crate) async fn connect_target(
         let _selection = selection;
         let connected = app.state::<ClientState>().connect_selected(
             &endpoint,
+            #[cfg(target_os = "ios")]
             &path,
             #[cfg(any(windows, target_os = "macos"))]
             preferred,
@@ -1308,7 +1336,6 @@ pub(crate) async fn connect_owned_general(
         let _selection = selection;
         let connected = app.state::<ClientState>().replace_selected(
             Endpoint::OwnedGeneral,
-            std::path::Path::new(""),
             Some(preferred),
             Some(&recovery),
             None,
@@ -1788,6 +1815,115 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn desktop_launch_and_connect_ignore_endpoint_storage_even_on_failed_retirement() {
+        use crate::client_transport::MANAGED_LABEL;
+
+        for existing in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let file = root.path().join("rio-endpoint.txt");
+            let saved = "ws://127.0.0.1:7203/voice";
+            if existing {
+                std::fs::write(&file, saved).unwrap();
+            }
+            let check_storage = || {
+                if existing {
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+                } else {
+                    assert!(!file.try_exists().unwrap());
+                }
+                assert!(!file.with_extension("pending").try_exists().unwrap());
+            };
+            let local = endpoint(root.path());
+            let launch = |configured| {
+                ClientState::launch_frontend(
+                    local.clone(),
+                    configured,
+                    Default::default(),
+                    Arc::new(|_| Ok(None)),
+                    true,
+                )
+            };
+            let managed = launch(None);
+            assert_eq!(managed.snapshot().endpoint, MANAGED_LABEL);
+            let startup_worker = managed.transport.lock().clone().unwrap();
+            startup_worker.stop();
+            assert!(startup_worker.cleanup_complete());
+            assert!(!managed.snapshot().authorized);
+            check_storage();
+
+            let configured = "ws://127.0.0.1:7202/voice";
+            let state = launch(Some(std::ffi::OsStr::new(configured)));
+            let snapshot = state.snapshot();
+            #[cfg(windows)]
+            assert_eq!(snapshot.endpoint, "Invalid KIKI_RIO_CLIENT_ENDPOINT");
+            #[cfg(target_os = "macos")]
+            assert_eq!(snapshot.endpoint, configured);
+            assert!(state.transport.lock().is_none());
+            assert!(!snapshot.authorized && !snapshot.operation_active && !snapshot.ptt_pressed);
+            check_storage();
+
+            let connect = |target| {
+                state.connect_selected(
+                    target,
+                    Some((local.clone(), Default::default())),
+                    None,
+                    None,
+                    Some(root.path().to_owned()),
+                )
+            };
+            let snapshot = connect(MANAGED_LABEL).unwrap();
+            assert_eq!(snapshot.endpoint, MANAGED_LABEL);
+            assert!(!snapshot.operation_active && !snapshot.ptt_pressed);
+            check_storage();
+            let worker = state.transport.lock().clone().unwrap();
+            worker.fail_cleanup_for_test();
+            let check_failed_retirement = |target| {
+                let error = connect(target).unwrap_err();
+                assert!(error.message.contains("still retiring"));
+                assert!(worker.stopped.load(std::sync::atomic::Ordering::Acquire));
+                assert!(Arc::ptr_eq(
+                    state.transport.lock().as_ref().unwrap(),
+                    &worker
+                ));
+                assert_eq!(state.snapshot().endpoint, MANAGED_LABEL);
+                check_storage();
+            };
+            check_failed_retirement(MANAGED_LABEL);
+            #[cfg(target_os = "macos")]
+            check_failed_retirement(configured);
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn desktop_connect_accepts_an_unwritable_endpoint_destination() {
+        use crate::client_transport::MANAGED_LABEL;
+
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("rio-endpoint.txt");
+        std::fs::create_dir(&file).unwrap();
+        let state = ClientState::transport_fixture("original".into());
+        state.inner.isolate_endpoint_test();
+        let snapshot = state
+            .connect_selected(
+                MANAGED_LABEL,
+                Some((endpoint(root.path()), Default::default())),
+                None,
+                None,
+                Some(root.path().to_owned()),
+            )
+            .unwrap();
+        assert_eq!(snapshot.endpoint, MANAGED_LABEL);
+        let worker = state.transport.lock().clone().unwrap();
+        worker.stop();
+        assert!(worker.cleanup_complete());
+        assert!(file.is_dir());
+        assert!(!file.with_extension("pending").try_exists().unwrap());
+    }
+
     #[test]
     fn malformed_owned_effect_invocations_return_structured_validation_errors() {
         use serde_json::json;
@@ -1870,7 +2006,6 @@ mod tests {
             state
                 .connect(
                     &target,
-                    &endpoint_file,
                     Some((
                         legacy.clone(),
                         crate::frontend_preferences::InitialPreferences {
@@ -1898,10 +2033,11 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             worker.stop();
-            assert_eq!(
-                std::fs::read_to_string(&endpoint_file).unwrap(),
-                MANAGED_LABEL
-            );
+            if saved {
+                assert_eq!(std::fs::read_to_string(&endpoint_file).unwrap(), target);
+            } else {
+                assert!(!endpoint_file.try_exists().unwrap());
+            }
             assert_eq!(
                 listener.accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock
@@ -1936,9 +2072,16 @@ mod tests {
     #[test]
     fn connect_validates_before_storage_and_preserves_current_worker_on_failure() {
         let state = ClientState::with_inventory("original".into(), vec![], vec![]);
-        let connect = |endpoint: &str, path: &std::path::Path| state.connect(endpoint, path, None);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("endpoint.txt");
+        let connect = |endpoint: &str| {
+            state.connect(
+                endpoint,
+                #[cfg(target_os = "ios")]
+                &path,
+                None,
+            )
+        };
         std::fs::write(&path, "original configuration").unwrap();
         for invalid in [
             "",
@@ -1955,7 +2098,7 @@ mod tests {
             "tcp://user@127.0.0.1:7202",
             "/tmp/control.sock",
         ] {
-            let error = connect(invalid, &path).unwrap_err();
+            let error = connect(invalid).unwrap_err();
             assert!(!error.message.contains("KIKI_RIO_CLIENT_ENDPOINT"));
             assert!(!error.message.contains("Unix"));
             assert!(error.message.contains("numeric") && error.message.contains("nonzero port"));
@@ -1973,13 +2116,10 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         {
-            let obstruction = root.path().join("file");
-            std::fs::write(&obstruction, "not a directory").unwrap();
-            assert!(connect("ws://127.0.0.1:7202/voice", &obstruction.join("endpoint")).is_err());
+            state.inner.lock().restart_required = true;
+            assert!(connect("ws://127.0.0.1:7202/voice").is_err());
             assert!(state.transport.lock().is_none());
             assert_eq!(state.snapshot().endpoint, "original");
-            state.inner.lock().restart_required = true;
-            assert!(connect("ws://127.0.0.1:7202/voice", &path).is_err());
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
                 "original configuration"
@@ -2033,10 +2173,20 @@ mod tests {
     #[test]
     fn connect_replaces_with_fresh_hello_and_fences_retired_snapshots_without_start() {
         let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("rio-endpoint.txt");
         let state = ClientState::with_inventory("original".into(), vec![], vec![]);
+        state.inner.isolate_endpoint_test();
         let mut peers = Vec::new();
         let mut joins = Vec::new();
-        for _ in 0..2 {
+        for attempt in 0..3 {
+            match attempt {
+                1 => std::fs::write(&file, "original").unwrap(),
+                2 => {
+                    std::fs::remove_file(&file).unwrap();
+                    std::fs::create_dir(&file).unwrap();
+                }
+                _ => {}
+            }
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let endpoint = format!("ws://{}/voice", listener.local_addr().unwrap());
             let (send, receive) = std::sync::mpsc::channel();
@@ -2066,17 +2216,26 @@ mod tests {
                 }
             });
             state
-                .connect(&endpoint, &root.path().join("endpoint.txt"), None)
+                .connect_selected(
+                    &endpoint,
+                    Some((super::endpoint(root.path()), Default::default())),
+                    None,
+                    None,
+                    Some(root.path().to_owned()),
+                )
                 .unwrap();
             receive
                 .recv_timeout(std::time::Duration::from_secs(4))
                 .unwrap();
             assert!(!state.snapshot().operation_active);
             assert!(!state.snapshot().ptt_pressed);
-            assert_eq!(
-                std::fs::read_to_string(root.path().join("endpoint.txt")).unwrap(),
-                endpoint
-            );
+            assert_eq!(state.snapshot().endpoint, endpoint);
+            match attempt {
+                0 => assert!(!file.try_exists().unwrap()),
+                1 => assert_eq!(std::fs::read_to_string(&file).unwrap(), "original"),
+                _ => assert!(file.is_dir()),
+            }
+            assert!(!file.with_extension("pending").try_exists().unwrap());
             if let Some(old) = peers.last() {
                 let old: &Arc<ClientTransport> = old;
                 old.test_set_endpoint("late old worker");

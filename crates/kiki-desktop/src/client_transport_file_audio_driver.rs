@@ -193,7 +193,7 @@ fn file_audio_frontend_driver() {
         if operation == "private-task-recover" {
             let previous = private_owner.take().expect("previous private owner");
             client
-                .reconnect_protected_fixture(endpoint.clone(), &root.join("endpoint.txt"))
+                .reconnect_protected_fixture(endpoint.clone())
                 .expect("recover the protected attachment");
             let deadline = Instant::now() + Duration::from_secs(4);
             let current = loop {

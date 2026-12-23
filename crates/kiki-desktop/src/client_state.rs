@@ -52,6 +52,8 @@ type Publisher = watch::Sender<Arc<Projection>>;
 
 struct Source {
     identity: SourceIdentity,
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    isolated_endpoint_test: bool,
     #[cfg(any(windows, target_os = "macos"))]
     managed_instance: Option<String>,
     snapshot: ClientSnapshot,
@@ -99,10 +101,23 @@ impl SnapshotSource {
             },
             #[cfg(any(windows, target_os = "macos"))]
             managed_instance: None,
+            #[cfg(all(test, any(windows, target_os = "macos")))]
+            isolated_endpoint_test: false,
             revision: 0,
             snapshot,
             selected: None,
         }))
+    }
+
+    // Set before spawning this worker; parallel tests retain their own device and Rio access.
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub(crate) fn isolate_endpoint_test(&self) {
+        self.0.lock().isolated_endpoint_test = true;
+    }
+
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub(crate) fn is_isolated_endpoint_test(&self) -> bool {
+        self.0.lock().isolated_endpoint_test
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
