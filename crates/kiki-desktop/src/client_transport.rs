@@ -35,6 +35,9 @@ mod saved_shortcut_catalog;
 #[cfg(windows)]
 #[path = "saved_shortcuts.rs"]
 mod saved_shortcuts;
+// Constructed only by the v4 transport checks until the coordinated cutover.
+#[cfg_attr(not(test), allow(dead_code))]
+mod voice_v4;
 
 #[cfg(windows)]
 #[path = "saved_catalogs.rs"]
@@ -2192,11 +2195,12 @@ impl Worker {
                     .and_then(|id| id.try_into().ok())
             })
             .flatten();
-        let bytes = native_client::encode_stream(
+        let bytes = native_client::encode_entry(
             Direction::Client,
             value,
             self.endpoint.is_v3(),
             self.shared_stream,
+            !matches!(self.socket, Some(ClientStream::Voice(_))),
         )
         .map_err(|_| QueueError::Encoding)?;
         let length = bytes.len();
@@ -2256,7 +2260,11 @@ impl Worker {
             let (Some(socket), Some(line)) = (self.socket.as_mut(), self.writer.front_mut()) else {
                 break;
             };
-            match socket.write(&line.bytes[line.sent..]) {
+            let result = match socket {
+                ClientStream::Voice(ws) => ws.write_entry(&line.bytes[line.sent..]),
+                _ => socket.write(&line.bytes[line.sent..]),
+            };
+            match result {
                 Ok(0) => {
                     self.disconnect("Rio socket closed");
                     break;
@@ -2300,6 +2308,10 @@ impl Worker {
         }
     }
     fn read(&mut self) {
+        if matches!(self.socket, Some(ClientStream::Voice(_))) {
+            self.read_voice_v4();
+            return;
+        }
         {
             let mut buffer = [0u8; 8192];
             for _ in 0..8 {
@@ -4022,7 +4034,9 @@ impl Worker {
             self.activities = ActivityClient::from_hello(self.shared_stream, &value);
             self.client_activity.negotiate(self.shared_stream, &value);
             if self.shared_stream {
-                if let Some(ClientStream::Protected(stream)) = &self.socket {
+                if let Some(ClientStream::Protected(stream)) =
+                    self.socket.as_ref().map(ClientStream::transport)
+                {
                     self.general =
                         general_settings::Channel::negotiated(stream.settings_identity(), &value);
                 }
@@ -4488,8 +4502,12 @@ impl Worker {
                 .cloned();
             if start != 0
                 || self.media.as_mut().is_none_or(|m| {
-                    #[cfg(all(test, target_os = "macos"))]
-                    if self.snapshot.lock().selected_output.as_deref() == Some("fixture speaker") {
+                    #[cfg(all(test, any(windows, target_os = "macos")))]
+                    if (cfg!(target_os = "macos")
+                        || matches!(self.socket, Some(ClientStream::Voice(_))))
+                        && self.snapshot.lock().selected_output.as_deref()
+                            == Some("fixture speaker")
+                    {
                         return m
                             .begin_output_test(
                                 self.operation.as_deref().unwrap_or_default(),

@@ -1,0 +1,293 @@
+use super::*;
+use crate::runtime::{
+    rio_v3_attachment::{output_tests::Sink, Press},
+    AudioAbortReason, AudioTerminal, AudioTerminalSnapshot,
+};
+use futures_util::{SinkExt, StreamExt};
+use kiki_desktop_contracts::rio_voice_pcm::{Frame, Kind};
+use serde_json::json;
+use tokio::net::TcpListener;
+use tokio_tungstenite::{accept_async, WebSocketStream};
+
+const OP: &str = "0123456789abcdef0123456789abcdef";
+type Mock = WebSocketStream<TcpStream>;
+
+async fn read(ws: &mut Mock) -> Value {
+    let Message::Text(text) = ws.next().await.unwrap().unwrap() else {
+        panic!("expected control")
+    };
+    assert!(!text.ends_with('\n'));
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn send(ws: &mut Mock, value: Value) {
+    ws.send(Message::Text(value.to_string())).await.unwrap();
+}
+
+async fn admit(listener: TcpListener, next: u32, shared: bool) -> Mock {
+    let mut ws = accept_async(listener.accept().await.unwrap().0)
+        .await
+        .unwrap();
+    let hello = read(&mut ws).await;
+    assert_eq!(hello["type"], "hello");
+    assert_eq!(hello["version"], 4);
+    assert_eq!(hello["optional_features"].is_array(), shared);
+    send(
+        &mut ws,
+        json!({"type":"hello_reply","version":4,"request_id":hello["request_id"],
+        "mode":"general","result":"ok","reason":"version_accepted"}),
+    )
+    .await;
+    let status = json!({"type":"status","mode":"general","operation_id":OP,"next_utterance_id":next,
+        "provider":"ready","core":"not_applicable","input_active":false,"output_active":false,"reason":"connected"});
+    send(&mut ws, status.clone()).await;
+    if shared {
+        send(
+            &mut ws,
+            json!({"type":"conversation_snapshot","conversation_id":OP,"seq":"0",
+            "state":{"operation_id":OP,"activity":null},"history_truncated":false}),
+        )
+        .await;
+        send(
+            &mut ws,
+            json!({"type":"conversation_ready","conversation_id":OP,"seq":"0"}),
+        )
+        .await;
+    }
+    let ready = read(&mut ws).await;
+    assert_eq!(ready["type"], "media_ready");
+    send(&mut ws, json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":OP,"reason":"media_updated"})).await;
+    if shared {
+        send(&mut ws, status).await;
+    }
+    ws
+}
+
+fn press() -> Press {
+    Press {
+        control: "one".into(),
+        edge: 1,
+        generation: 1,
+        operation: OP.into(),
+        context: json!({"ptt_channel":{"channel":"TX4","radio_name":null,"frequency_mhz":null,
+            "recipient":null,"recipient_type":"SystemAgent","recipient_category":null}}),
+    }
+}
+
+#[tokio::test]
+async fn verified_routes_admit_and_retire_without_replaying_pending_capture() {
+    for route in 0..4 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let route = match route {
+            0 => Route::Managed(Arc::new(move || {
+                Box::pin(async move { Ok((TcpStream::connect(addr).await?, "verified".into())) })
+            })),
+            1 => Route::Supervised(
+                TcpStream::connect(addr).await.unwrap(),
+                RioLaunchRetirement::attachment_fixture(),
+                "owned".into(),
+            ),
+            // Stand in for the already authenticated TLS plaintext boundary.
+            2 => Route::Protected(
+                addr,
+                Box::new(SupervisedSharedStream {
+                    socket: Some(TcpStream::connect(addr).await.unwrap()),
+                    launch: RioLaunchRetirement::attachment_fixture(),
+                    submitted: 0,
+                    pending: Vec::new(),
+                    contract: supervised_shared_contract().unwrap(),
+                }),
+            ),
+            _ => Route::Loopback(addr),
+        };
+        let shared = matches!(route, Route::Protected(..));
+        let admission = Arc::new(DesktopAdmission::default());
+        let sink = Arc::new(Sink::default());
+        let (peer, mut ws) = tokio::join!(
+            route.attach(admission.clone(), sink.clone(), 1, None),
+            admit(listener, 21, shared)
+        );
+        let mut peer = peer.unwrap();
+        if shared {
+            let status = peer.socket.read().await.unwrap();
+            peer.attachment.receive(&*sink, 1, &status).unwrap();
+        }
+        let p = press();
+        assert!(peer.attachment.press(p.clone()));
+        peer.attachment.capture(&p, &[7; 480]);
+        let start = peer.attachment.pop_outgoing().unwrap();
+        peer.socket
+            .send_handshake(&start, Some(&admission))
+            .await
+            .unwrap();
+        assert_eq!(read(&mut ws).await["utterance_id"], 21);
+        admission.close();
+        assert!(peer
+            .socket
+            .send_handshake(&start, Some(&admission))
+            .await
+            .is_err());
+        peer.close();
+        assert!(peer.attachment.pop_outgoing().is_none());
+    }
+}
+
+#[tokio::test]
+async fn pending_context_limits_and_terminal_order() {
+    for overflow in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = Route::Loopback(listener.local_addr().unwrap());
+        let admission = Arc::new(DesktopAdmission::default());
+        let sink = Arc::new(Sink::default());
+        let (peer, mut ws) = tokio::join!(
+            route.attach(admission.clone(), sink.clone(), 1, None),
+            admit(listener, 17, false)
+        );
+        let mut peer = peer.unwrap();
+        let a = &mut peer.attachment;
+        let mut p = press();
+        assert!(a.press(p.clone()));
+        let start = a.pop_outgoing().unwrap();
+        peer.socket
+            .send_handshake(&start, Some(&admission))
+            .await
+            .unwrap();
+        assert_eq!(read(&mut ws).await, start);
+        a.capture(&p, &[2; 480]);
+        a.release(&p);
+        p.edge += 1;
+        for (key, value) in [
+            ("channel", json!("TX1")),
+            ("frequency_mhz", json!(120)),
+            ("recipient", json!("RIO")),
+        ] {
+            let mut changed = p.clone();
+            changed.context["ptt_channel"][key] = value;
+            assert!(!a.press(changed));
+        }
+        assert!(!a.press(Press {
+            control: "other".into(),
+            ..p.clone()
+        }));
+        assert!(a.press(p.clone()));
+        a.capture(&p, &vec![3; 479_520]);
+        if overflow {
+            a.capture(&p, &[4]);
+        }
+        a.release(&p);
+        assert!(a.pop_outgoing().is_none());
+        send(&mut ws, json!({"type":"reply","request_id":start["request_id"],"operation_id":OP,"result":"ok","reason":"input_admitted"})).await;
+        let grant = peer.socket.read().await.unwrap();
+        a.receive(&*sink, 1, &grant).unwrap();
+        let mut count = 0;
+        while let Some(message) = a.pop_outgoing() {
+            peer.socket
+                .send_handshake(&message, Some(&admission))
+                .await
+                .unwrap();
+            if !overflow && count < 480_000 {
+                let Message::Binary(bytes) = ws.next().await.unwrap().unwrap() else {
+                    panic!("missing input")
+                };
+                let frame = Frame::decode(&bytes).unwrap();
+                assert_eq!(
+                    (frame.kind, frame.stream_id, frame.start_sample),
+                    (Kind::Input, 17, count)
+                );
+                assert_eq!(frame.operation_id, OP);
+                assert_eq!(frame.samples, vec![if count == 0 { 2 } else { 3 }; 480]);
+                count += 480;
+            } else {
+                let terminal = read(&mut ws).await;
+                assert_eq!(
+                    terminal["type"],
+                    if overflow {
+                        "input_abort"
+                    } else {
+                        "utterance_end"
+                    }
+                );
+                if !overflow {
+                    assert_eq!(terminal["final_samples"], count);
+                }
+                count += 1;
+            }
+        }
+        assert_eq!(count, if overflow { 1 } else { 480_001 });
+        a.receive(&*sink, 1, &grant).unwrap();
+        assert!(a.pop_outgoing().is_none());
+    }
+}
+
+#[tokio::test]
+async fn output_offsets_drain_and_local_interruption() {
+    for heard in [None, Some(1), Some(2)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = Route::Loopback(listener.local_addr().unwrap());
+        let admission = Arc::new(DesktopAdmission::default());
+        let sink = Arc::new(Sink::default());
+        let (peer, mut ws) = tokio::join!(
+            route.attach(admission.clone(), sink.clone(), 1, None),
+            admit(listener, 1, false)
+        );
+        let mut peer = peer.unwrap();
+        let output = |start_sample| {
+            Message::Binary(
+                Frame {
+                    kind: Kind::Output,
+                    operation_id: OP.into(),
+                    stream_id: 9,
+                    start_sample,
+                    samples: vec![1, 2],
+                }
+                .encode()
+                .unwrap(),
+            )
+        };
+        let a = &mut peer.attachment;
+        for offset in [1, 0, 0, 3] {
+            ws.send(output(offset)).await.unwrap();
+            a.receive(&*sink, 1, &peer.socket.read().await.unwrap())
+                .unwrap();
+        }
+        assert_eq!(*sink.bytes.lock().unwrap(), [1, 0, 2, 0]);
+        send(
+            &mut ws,
+            json!({"type":"output_done","operation_id":OP,"output_id":9,"final_samples":2}),
+        )
+        .await;
+        a.receive(&*sink, 1, &peer.socket.read().await.unwrap())
+            .unwrap();
+        let (ticket, _) = a.drain_ticket().unwrap();
+        assert!(a.pop_outgoing().is_none());
+        if heard == Some(2) {
+            assert!(!a.complete_drain(&*sink, &ticket, 1));
+            assert!(a.complete_drain(&*sink, &ticket, 2));
+        } else {
+            assert!(a.press(press()));
+            a.interrupt_output(&*sink);
+            assert!(a.pop_outgoing().is_none());
+            *sink.terminal.lock().unwrap() = Some(AudioTerminalSnapshot {
+                outcome: AudioTerminal::Aborted(AudioAbortReason::Interrupted),
+                checkpoint: heard,
+            });
+            a.settle_retiring_output(&*sink);
+        }
+        let report = a.pop_outgoing().unwrap();
+        peer.socket
+            .send_handshake(&report, Some(&admission))
+            .await
+            .unwrap();
+        let value = read(&mut ws).await;
+        match heard {
+            Some(2) => assert_eq!(value["state"], "complete"),
+            Some(_) => assert_eq!(value["interruption"]["played_samples"], 1),
+            None => assert_eq!(value["interruption"]["kind"], "position_unavailable"),
+        }
+        ws.send(output(0)).await.unwrap();
+        a.receive(&*sink, 1, &peer.socket.read().await.unwrap())
+            .unwrap();
+        assert_eq!(sink.bytes.lock().unwrap().len(), 4);
+    }
+}

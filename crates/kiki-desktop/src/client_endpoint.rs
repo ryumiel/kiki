@@ -161,6 +161,7 @@ impl Endpoint {
             }
         };
         match &socket {
+            ClientStream::Voice(_) => unreachable!("upgrade follows connection"),
             #[cfg(unix)]
             ClientStream::Unix(s) => s.set_nonblocking(true),
             ClientStream::Tcp(s) => s.set_nonblocking(true),
@@ -184,6 +185,8 @@ impl From<PathBuf> for Endpoint {
 }
 
 pub(crate) enum ClientStream {
+    #[cfg_attr(not(test), allow(dead_code))]
+    Voice(Box<super::voice_v4::Voice>),
     #[cfg(unix)]
     Unix(std::os::unix::net::UnixStream),
     Tcp(std::net::TcpStream),
@@ -197,18 +200,24 @@ pub(crate) enum ClientStream {
 }
 
 impl ClientStream {
+    pub(super) fn transport(&self) -> &Self {
+        match self {
+            Self::Voice(ws) => ws.transport(),
+            stream => stream,
+        }
+    }
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn general_retirement(
         &self,
     ) -> Option<&kiki_runtime::supervisor::process::RioLaunchRetirement> {
-        match self {
+        match self.transport() {
             Self::OwnedGeneral(_, retirement) => Some(retirement),
             _ => None,
         }
     }
 
     pub(crate) fn shared_conversation(&self) -> bool {
-        match self {
+        match self.transport() {
             #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             Self::Protected(stream) => stream.shared_conversation(),
             #[cfg(any(windows, target_os = "macos"))]
@@ -228,6 +237,7 @@ impl From<std::os::unix::net::UnixStream> for ClientStream {
 impl std::io::Read for ClientStream {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         match self {
+            Self::Voice(_) => Err(std::io::ErrorKind::Unsupported.into()),
             #[cfg(unix)]
             Self::Unix(s) => s.read(bytes),
             Self::Tcp(s) => s.read(bytes),
@@ -241,6 +251,7 @@ impl std::io::Read for ClientStream {
 impl std::io::Write for ClientStream {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         match self {
+            Self::Voice(_) => Err(std::io::ErrorKind::Unsupported.into()),
             #[cfg(unix)]
             Self::Unix(s) => s.write(bytes),
             Self::Tcp(s) => s.write(bytes),
@@ -252,6 +263,7 @@ impl std::io::Write for ClientStream {
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
+            Self::Voice(_) => Err(std::io::ErrorKind::Unsupported.into()),
             #[cfg(unix)]
             Self::Unix(s) => s.flush(),
             Self::Tcp(s) => s.flush(),

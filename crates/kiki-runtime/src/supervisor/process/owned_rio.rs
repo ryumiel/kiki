@@ -257,6 +257,30 @@ impl Clone for RioLaunchRetirement {
 }
 
 impl RioLaunchRetirement {
+    /// Synthetic lifetime for a Frontend socket fixture. The only sender
+    /// belongs to this new watch channel and has no process or launch handle.
+    #[cfg(all(
+        feature = "desktop-lifecycle-test",
+        any(windows, target_os = "macos"),
+        feature = "audio-hardware"
+    ))]
+    pub fn voice_socket_fixture() -> (Self, impl FnOnce()) {
+        let (sender, endpoint) = watch::channel(Endpoint::Starting);
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let retirement = Self {
+            endpoint,
+            active: active.clone(),
+            route: ForegroundRoute::Voice,
+            dcs_lease: None,
+            dcs_voice: None,
+            voice: None,
+        };
+        (retirement, move || {
+            active.store(false, std::sync::atomic::Ordering::Release);
+            sender.send_replace(Endpoint::Retired);
+        })
+    }
+
     #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn attachment_fixture() -> Self {
         Self {

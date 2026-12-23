@@ -3146,7 +3146,7 @@ impl Peer {
         if self.protected_write.is_none() {
             self.protected_write = Some((
                 frame.clone(),
-                ProtectedRioFrame::new(Framed::encode_line(frame)?),
+                ProtectedRioFrame::new(socket.encode_entry(frame)?),
             ));
         }
         let (_, write) = self.protected_write.as_mut().expect("protected Rio write");

@@ -1,0 +1,327 @@
+use super::*;
+use kiki_desktop_contracts::rio_voice_pcm::{Frame, Kind};
+use std::net::{TcpListener, TcpStream};
+
+const OP: &str = "0123456789abcdef0123456789abcdef";
+const WAIT: Duration = Duration::from_secs(8);
+
+fn worker(endpoint: Endpoint) -> Worker {
+    let mut snapshot = crate::client::ClientState::transport_fixture(endpoint.label()).snapshot();
+    snapshot.selected_input = Some("fixture mic".into());
+    snapshot.selected_output = Some("fixture speaker".into());
+    Worker::new(
+        endpoint,
+        Arc::new(SnapshotSource::new(snapshot)),
+        mpsc::sync_channel(1).1,
+        mpsc::sync_channel(1).1,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    )
+}
+
+fn drive(w: &mut Worker, until: impl Fn(&Worker) -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !until(w) {
+        assert!(
+            Instant::now() < deadline && w.socket.is_some(),
+            "{}",
+            w.snapshot.lock().recovery
+        );
+        w.pump_upload();
+        w.write();
+        w.read();
+        thread::yield_now();
+    }
+}
+
+fn read<S: Read + Write>(ws: &mut WebSocket<S>) -> Value {
+    let Message::Text(text) = ws.read().unwrap() else {
+        panic!("expected control")
+    };
+    assert!(!text.ends_with('\n'));
+    serde_json::from_str(&text).unwrap()
+}
+
+fn send<S: Read + Write>(ws: &mut WebSocket<S>, value: Value) {
+    ws.send(Message::Text(value.to_string())).unwrap();
+}
+
+fn admit<S: Read + Write>(stream: S, shared: bool, next: i32) -> WebSocket<S> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "tungstenite fixes the callback error to an HTTP response"
+    )]
+    let mut ws = tungstenite::accept_hdr(
+        stream,
+        |request: &tungstenite::handshake::server::Request, response| {
+            assert_eq!(request.uri().to_string(), "/voice");
+            assert!(!request.headers().contains_key("origin"));
+            assert!(!request.headers().contains_key("sec-websocket-protocol"));
+            Ok(response)
+        },
+    )
+    .unwrap();
+    let hello = read(&mut ws);
+    assert_eq!(hello["type"], "hello");
+    assert_eq!(hello["version"], 4);
+    assert_eq!(hello["optional_features"].is_array(), shared);
+    let mut reply = json!({"type":"hello_reply","request_id":hello["request_id"],
+        "version":4,"result":"ok","mode":"general","reason":"version_accepted"});
+    if shared {
+        assert!(hello["optional_features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(character::FEATURE)));
+        reply["optional_features"] = json!([
+            character::FEATURE,
+            voice_handoff::FEATURE,
+            client_base_definition::FEATURE,
+            client_base_definition::GENERAL_FEATURE
+        ]);
+    }
+    send(&mut ws, reply);
+    send(
+        &mut ws,
+        json!({"type":"status","mode":"general","operation_id":OP,
+        "provider":"ready","core":"not_applicable","next_utterance_id":next,
+        "input_active":false,"output_active":false,"reason":"connected"}),
+    );
+    if shared {
+        send(
+            &mut ws,
+            json!({"type":"conversation_snapshot","conversation_id":OP,"seq":"0",
+            "state":{"operation_id":OP,"activity":null},"history_truncated":false}),
+        );
+        send(
+            &mut ws,
+            json!({"type":"conversation_ready","conversation_id":OP,"seq":"0"}),
+        );
+    }
+    ws
+}
+
+fn ready<S: Read + Write>(ws: &mut WebSocket<S>) {
+    let media = read(ws);
+    assert_eq!(media["type"], "media_ready");
+    assert_eq!(media["ready"], true);
+    send(
+        ws,
+        json!({"type":"reply","request_id":media["request_id"],"result":"ok","operation_id":OP,"reason":"media_updated"}),
+    );
+}
+
+#[test]
+fn protected_tls_reconnect_observes_until_explicit_activation() {
+    let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+    for shared in [false, true] {
+        let (done, wait) = mpsc::channel();
+        let (addr, stream, server) =
+            crate::protected_rio::tests::voice_v4_pair(shared, move |tls| {
+                let mut ws = admit(tls, shared, 5);
+                if !shared {
+                    ready(&mut ws);
+                }
+                wait.recv_timeout(WAIT).unwrap();
+            });
+        let mut w = worker(Endpoint::ProtectedV3(addr, Default::default()));
+        // Exercise the iOS observer branch with the synthetic desktop device.
+        w.prepare_media_on_attach = false;
+        w.attach_voice_v4(
+            ClientStream::Protected(Box::new(stream)),
+            Instant::now() + WAIT,
+        )
+        .unwrap();
+        drive(&mut w, |w| {
+            w.v3.status_seen && (!shared || w.shared_cursor.ready().is_some())
+        });
+        assert_eq!(w.character.enabled, shared);
+        assert!(w.media.is_none() && !w.ready_sent && w.readiness_request.is_none());
+        if !shared {
+            w.prepare_media();
+            drive(&mut w, |w| w.ready_sent);
+            assert!(w.media.is_some());
+        }
+        done.send(()).unwrap();
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn managed_pending_reconnect_uses_new_cursor_and_bounds_upload() {
+    let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut w = worker(Endpoint::Managed(Default::default()));
+    for next in [2, 17, 18] {
+        let stream = w
+            .pin_managed_socket(TcpStream::connect(address).unwrap(), "same".into())
+            .unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        let server = thread::spawn(move || {
+            let mut ws = admit(socket, false, next);
+            ready(&mut ws);
+            let start = read(&mut ws);
+            assert_eq!(start["type"], "utterance_start");
+            assert_eq!(start["utterance_id"], next);
+            if next == 2 {
+                return;
+            }
+            send(
+                &mut ws,
+                json!({"type":"reply","request_id":start["request_id"],"result":"ok",
+                "operation_id":OP,"reason":"input_admitted"}),
+            );
+            if next == 17 {
+                for index in 0..1000 {
+                    let Message::Binary(bytes) = ws.read().unwrap() else {
+                        panic!("expected input")
+                    };
+                    let frame = Frame::decode(&bytes).unwrap();
+                    assert_eq!(
+                        (frame.kind, frame.stream_id, frame.start_sample),
+                        (Kind::Input, 17, index * 480)
+                    );
+                    assert_eq!(frame.samples, vec![if index == 0 { 2 } else { 3 }; 480]);
+                }
+            }
+            let terminal = read(&mut ws);
+            assert_eq!(
+                terminal["type"],
+                if next == 17 {
+                    "utterance_end"
+                } else {
+                    "input_abort"
+                }
+            );
+            assert_eq!(terminal["utterance_id"], next);
+            if next == 17 {
+                assert_eq!(terminal["final_samples"], 480_000);
+            }
+        });
+        w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
+        drive(&mut w, |w| w.ready_sent && w.v3.status_seen);
+        w.press_v3().unwrap();
+        assert!(w.buffer_v3_input(vec![vec![2; 480]]));
+        assert!(w.release_v3());
+        w.press_v3().unwrap();
+        assert!(w.buffer_v3_input(vec![vec![3; 480]; 999]));
+        if next == 18 {
+            assert!(!w.buffer_v3_input(vec![vec![1]]));
+        } else {
+            assert!(w.release_v3());
+        }
+        w.pump_upload();
+        assert_eq!(w.media_bytes, 0);
+        drive(&mut w, |w| {
+            assert!(w.media_bytes <= MEDIA_LIMIT && w.media_bytes + w.control_bytes <= TOTAL_LIMIT);
+            w.socket.is_none()
+        });
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn output_done_does_not_earn_completion_and_press_retires_late_audio() {
+    let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+    let stream = w.connect_socket().unwrap();
+    let (done, wait) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let socket = listener.accept().unwrap().0;
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        let mut ws = admit(socket, false, 3);
+        ready(&mut ws);
+        let audio = Message::Binary(
+            Frame {
+                kind: Kind::Output,
+                operation_id: OP.into(),
+                stream_id: 1,
+                start_sample: 0,
+                samples: vec![5; 480],
+            }
+            .encode()
+            .unwrap(),
+        );
+        ws.send(audio.clone()).unwrap();
+        send(
+            &mut ws,
+            json!({"type":"output_done","operation_id":OP,"output_id":1,"final_samples":480}),
+        );
+        let start = read(&mut ws);
+        assert_eq!(start["type"], "utterance_start");
+        assert_eq!(start["interruption"]["output_id"], 1);
+        assert!(matches!(
+            start["interruption"]["kind"].as_str(),
+            Some("position_estimated" | "position_unavailable")
+        ));
+        ws.send(audio).unwrap();
+        send(
+            &mut ws,
+            json!({"type":"reply","request_id":start["request_id"],"operation_id":OP,
+            "result":"ok","reason":"input_admitted"}),
+        );
+        wait.recv_timeout(WAIT).unwrap();
+    });
+    w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
+    drive(&mut w, |w| w.playback.active().is_some_and(|o| o.done));
+    assert!(w.writer.is_empty());
+    w.press_v3().unwrap();
+    assert!(w.playback.is_retired(1));
+    drive(&mut w, |w| w.input.pending().is_none());
+    assert!(w.playback.active().is_none());
+    done.send(()).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn supervised_socket_keeps_launch_fence_after_upgrade() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    stream.set_nonblocking(true).unwrap();
+    let (done, wait) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let _ws = admit(listener.accept().unwrap().0, true, 8);
+        wait.recv_timeout(WAIT).unwrap();
+    });
+    let (launch, retire) =
+        kiki_runtime::supervisor::process::RioLaunchRetirement::voice_socket_fixture();
+    let mut w = worker(Endpoint::OwnedGeneral);
+    w.prepare_media_on_attach = false;
+    w.initial_general = Some(ClientStream::OwnedGeneral(stream, launch));
+    let stream = w.connect_socket().unwrap();
+    w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
+    drive(&mut w, |w| w.shared_cursor.ready().is_some());
+    assert!(w.character.enabled && !w.owned_general_retired());
+    retire();
+    assert!(w.owned_general_retired());
+    w.read();
+    assert!(w.socket.is_none());
+    done.send(()).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn explicit_loopback_rejects_old_hello_without_opening_audio() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+    let stream = w.connect_socket().unwrap();
+    let server = thread::spawn(move || {
+        let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        let hello = read(&mut ws);
+        assert_eq!(hello["version"], 4);
+        send(
+            &mut ws,
+            json!({"type":"hello_reply","request_id":hello["request_id"],
+            "version":3,"result":"ok","mode":"general","reason":"version_accepted"}),
+        );
+        assert!(
+            matches!(ws.read(), Ok(Message::Close(Some(frame))) if frame.code == CloseCode::Protocol)
+        );
+    });
+    w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
+    drive(&mut w, |w| w.socket.is_none());
+    assert!(w.media.is_none() && !w.hello);
+    server.join().unwrap();
+}

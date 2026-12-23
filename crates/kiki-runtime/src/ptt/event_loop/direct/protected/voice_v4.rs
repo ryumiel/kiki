@@ -1,0 +1,438 @@
+//! Upgrade a verified Integration stream in place. Keep the peer's existing
+//! lease, launch and desktop write permits: tungstenite may stage bytes while
+//! reading (e.g. Pong), but only a permitted flush submits them to the socket.
+use super::*;
+use crate::protected_rio_transport::VerifiedCoreRelay;
+use crate::runtime::rio_v3_attachment::{decode_pcm, encode_pcm};
+use kiki_desktop_contracts::rio_voice_v4::{self as wire, Payload};
+use std::io::{Read, Write};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::task::Waker;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::{
+    client::client_with_config,
+    protocol::{frame::coding::CloseCode, CloseFrame, WebSocketConfig},
+    Error, HandshakeError, Message, WebSocket,
+};
+
+#[cfg(test)]
+mod tests;
+
+// The route owner supplies the verified socket and keeps its process handle.
+// An explicit dial is the only route allowed to create a new socket here.
+enum Route {
+    Loopback(SocketAddr),
+    Managed(super::super::ManagedRioConnector),
+    Supervised(TcpStream, RioLaunchRetirement, String),
+    Protected(SocketAddr, ProtectedRioStream),
+}
+
+impl Route {
+    async fn upgrade(
+        self,
+        admission: Arc<DesktopAdmission>,
+    ) -> io::Result<(PeerSocket, Option<String>)> {
+        let (stream, instance, launch) = match self {
+            Self::Loopback(address) => {
+                wire::resource(address, false)?;
+                (TcpStream::connect(address).await?, None, None)
+            }
+            Self::Managed(connect) => {
+                let (socket, instance) = connect().await?;
+                (socket, Some(instance), None)
+            }
+            Self::Supervised(socket, launch, instance) => (socket, Some(instance), Some(launch)),
+            Self::Protected(address, stream) => {
+                let voice = Voice::upgrade(stream, address, true, admission).await?;
+                let mut framed = ProtectedFramed::new(Box::new(voice));
+                framed.websocket = true;
+                return Ok((PeerSocket::Protected(Box::new(framed)), None));
+            }
+        };
+        let address = stream.peer_addr()?;
+        let transport: ProtectedRioStream = match &launch {
+            Some(launch) if launch.uses_shared_relay() => Box::new(SupervisedSharedStream {
+                socket: Some(stream),
+                launch: launch.clone(),
+                submitted: 0,
+                pending: Vec::new(),
+                contract: supervised_shared_contract()?,
+            }),
+            _ => Box::new(Loopback {
+                stream: Some(stream),
+                launch: launch.clone(),
+                pending: Vec::new(),
+                submitted: 0,
+            }),
+        };
+        let voice = Voice::upgrade(transport, address, false, admission).await?;
+        let mut framed = ProtectedFramed::new(Box::new(voice));
+        framed.websocket = true;
+        framed.launch = launch;
+        Ok((PeerSocket::Protected(Box::new(framed)), instance))
+    }
+
+    async fn attach(
+        self,
+        admission: Arc<DesktopAdmission>,
+        sink: Arc<dyn crate::runtime::AudioPlaybackSink>,
+        generation: u64,
+        source: Option<super::super::CoreRelaySource>,
+    ) -> io::Result<super::super::Peer> {
+        use super::super::Peer;
+        tokio::time::timeout(Duration::from_secs(6), async {
+            let (mut socket, instance) = self.upgrade(admission.clone()).await?;
+            if socket.retirement().is_some_and(|r| r.uses_shared_relay()) && source.is_none() {
+                return Err(io::Error::other("supervised Rio requires local Core"));
+            }
+            if let (Some(framed), Some(source)) = (socket.protected(), source) {
+                framed.bind_local_core(source);
+            }
+            let peer = Peer::negotiate(
+                socket,
+                instance,
+                Some(admission.clone()),
+                sink,
+                generation,
+                #[cfg(test)]
+                &mut super::super::HandshakeStage::HelloWrite,
+            )
+            .await?;
+            admission
+                .publish(|| peer)
+                .ok_or_else(|| io::ErrorKind::NotConnected.into())
+        })
+        .await?
+    }
+}
+
+struct Loopback {
+    stream: Option<TcpStream>,
+    launch: Option<RioLaunchRetirement>,
+    pending: Vec<u8>,
+    submitted: u64,
+}
+
+impl Loopback {
+    fn active<T>(&self, f: impl FnOnce(&TcpStream) -> io::Result<T>) -> io::Result<T> {
+        let socket = self.stream.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        match &self.launch {
+            Some(launch) => launch.while_active(|| f(socket)),
+            None => f(socket),
+        }
+    }
+}
+
+impl ProtectedRioIo for Loopback {
+    fn alpn(&self) -> ProtectedRioAlpn {
+        ProtectedRioAlpn::VoiceV3
+    }
+    fn validate_shared_server_frame(&self, _: &Value) -> io::Result<()> {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+    fn poll_read_plain(
+        &mut self,
+        cx: &mut Context<'_>,
+        dst: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        loop {
+            std::task::ready!(self.active(|s| Ok(s.poll_read_ready(cx)))?)?;
+            match self.active(|s| s.try_read(dst.initialize_unfilled())) {
+                Ok(n) => {
+                    dst.advance(n);
+                    return Poll::Ready(Ok(()));
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Poll::Ready(Err(e)),
+            }
+        }
+    }
+    fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.active(|s| Ok(s.poll_write_ready(cx)))?
+    }
+    fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.pending.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn submitted_bytes(&self) -> u64 {
+        self.submitted
+    }
+    fn try_flush_tls(&mut self) -> io::Result<()> {
+        let n = self.active(|s| s.try_write(&self.pending))?;
+        if n == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        self.submitted += n as u64;
+        self.pending.drain(..n);
+        if self.pending.is_empty() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+    fn abort(&mut self) {
+        self.stream.take();
+    }
+}
+
+struct Plain {
+    stream: ProtectedRioStream,
+    reader: Waker,
+    staged: Vec<u8>,
+    writing: Option<ProtectedRioFrame>,
+}
+
+impl Read for Plain {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let mut dst = ReadBuf::new(bytes);
+        match self
+            .stream
+            .poll_read_plain(&mut Context::from_waker(&self.reader), &mut dst)
+        {
+            Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
+            Poll::Ready(result) => result.map(|()| dst.filled().len()),
+        }
+    }
+}
+
+impl Write for Plain {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.staged.len() + bytes.len() > wire::LIMIT + 1024 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.staged.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Plain {
+    fn step(&mut self) -> io::Result<FrameStep> {
+        if self.writing.is_none() {
+            if self.staged.is_empty() {
+                return Ok(FrameStep::Submitted);
+            }
+            self.writing = Some(ProtectedRioFrame::new(std::mem::take(&mut self.staged)));
+        }
+        let step = self
+            .writing
+            .as_mut()
+            .unwrap()
+            .try_step(self.stream.as_mut())?;
+        if matches!(step, FrameStep::Submitted) {
+            self.writing = None;
+            if !self.staged.is_empty() {
+                return Ok(FrameStep::Progress);
+            }
+        }
+        Ok(step)
+    }
+
+    fn poll_submit(
+        &mut self,
+        cx: &mut Context<'_>,
+        admission: &DesktopAdmission,
+    ) -> Poll<io::Result<()>> {
+        loop {
+            match admission
+                .publish(|| self.step())
+                .ok_or(io::ErrorKind::NotConnected)??
+            {
+                FrameStep::Submitted => return Poll::Ready(Ok(())),
+                FrameStep::Progress => {}
+                FrameStep::WaitForSocket => std::task::ready!(self.stream.poll_write_ready(cx))?,
+            }
+        }
+    }
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        self.stream.abort();
+    }
+}
+
+struct Voice {
+    ws: WebSocket<Plain>,
+    admission: Arc<DesktopAdmission>,
+    incoming: io::Cursor<Vec<u8>>,
+    user_write: bool,
+}
+
+impl Voice {
+    async fn upgrade(
+        stream: ProtectedRioStream,
+        address: SocketAddr,
+        protected: bool,
+        admission: Arc<DesktopAdmission>,
+    ) -> io::Result<Self> {
+        let url = wire::resource(address, protected)?;
+        let config = WebSocketConfig {
+            max_message_size: Some(wire::LIMIT),
+            max_frame_size: Some(wire::LIMIT),
+            write_buffer_size: 0,
+            max_write_buffer_size: wire::LIMIT + 512,
+            ..Default::default()
+        };
+        let plain = Plain {
+            stream,
+            reader: Waker::noop().clone(),
+            staged: Vec::new(),
+            writing: None,
+        };
+        let mut handshake = client_with_config(url, plain, Some(config));
+        loop {
+            match handshake {
+                Err(HandshakeError::Interrupted(mut mid)) => {
+                    let io = mid.get_mut().get_mut();
+                    poll_fn(|cx| {
+                        io.reader.clone_from(cx.waker());
+                        io.poll_submit(cx, &admission)
+                    })
+                    .await?;
+                    let mut next = Some(mid);
+                    handshake = poll_fn(|cx| {
+                        let mut mid = next.take().unwrap();
+                        mid.get_mut().get_mut().reader.clone_from(cx.waker());
+                        match mid.handshake() {
+                            Err(HandshakeError::Interrupted(mid))
+                                if mid.get_ref().get_ref().staged.is_empty() =>
+                            {
+                                next = Some(mid);
+                                Poll::Pending
+                            }
+                            result => Poll::Ready(result),
+                        }
+                    })
+                    .await;
+                }
+                Err(HandshakeError::Failure(_)) => return Err(io::ErrorKind::InvalidData.into()),
+                Ok((ws, response)) => {
+                    if response.headers().contains_key("sec-websocket-extensions")
+                        || response.headers().contains_key("sec-websocket-protocol")
+                    {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    return Ok(Self {
+                        ws,
+                        admission,
+                        incoming: io::Cursor::default(),
+                        user_write: false,
+                    });
+                }
+            }
+        }
+    }
+
+    fn reject(&mut self, code: CloseCode) -> io::Error {
+        if !self.user_write {
+            let _ = self.ws.close(Some(CloseFrame {
+                code,
+                reason: "".into(),
+            }));
+            let _ = self.admission.publish(|| self.ws.get_mut().step());
+            let _ = self.admission.publish(|| self.ws.get_mut().step());
+        }
+        io::ErrorKind::InvalidData.into()
+    }
+
+    fn next(&mut self) -> io::Result<Option<Value>> {
+        match self.ws.read() {
+            Ok(Message::Text(text)) => wire::control(&text)
+                .map(Some)
+                .map_err(|_| self.reject(CloseCode::Protocol)),
+            Ok(Message::Binary(bytes)) => {
+                let frame = wire::output(&bytes).map_err(|_| self.reject(CloseCode::Protocol))?;
+                Ok(Some(
+                    serde_json::json!({"type":"output_audio","operation_id":frame.operation_id,
+                    "output_id":frame.stream_id,"start_sample":frame.start_sample,
+                    "pcm_base64":encode_pcm(&frame.samples)}),
+                ))
+            }
+            Ok(Message::Ping(_) | Message::Pong(_)) => Ok(None),
+            Err(Error::Io(error)) => Err(error),
+            Err(Error::Utf8) => Err(self.reject(CloseCode::Invalid)),
+            Err(Error::Capacity(_)) => Err(self.reject(CloseCode::Size)),
+            _ => Err(self.reject(CloseCode::Protocol)),
+        }
+    }
+}
+
+impl ProtectedRioIo for Voice {
+    fn alpn(&self) -> ProtectedRioAlpn {
+        self.ws.get_ref().stream.alpn()
+    }
+    fn settings_identity(&self) -> Option<String> {
+        self.ws.get_ref().stream.settings_identity()
+    }
+    fn device_clock(&self) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+        self.ws.get_ref().stream.device_clock()
+    }
+    fn take_verified_core_relay(&mut self) -> Option<VerifiedCoreRelay> {
+        self.ws.get_mut().stream.take_verified_core_relay()
+    }
+    fn validate_shared_server_frame(&self, frame: &Value) -> io::Result<()> {
+        self.ws.get_ref().stream.validate_shared_server_frame(frame)
+    }
+    fn poll_read_plain(
+        &mut self,
+        cx: &mut Context<'_>,
+        dst: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        loop {
+            if !self.user_write {
+                std::task::ready!(self.ws.get_mut().poll_submit(cx, &self.admission))?;
+            }
+            let count = self.incoming.read(dst.initialize_unfilled())?;
+            if count != 0 {
+                dst.advance(count);
+                return Poll::Ready(Ok(()));
+            }
+            self.ws.get_mut().reader.clone_from(cx.waker());
+            match self.next() {
+                Ok(Some(value)) => {
+                    // Keep the peer's internal queue format private to this adapter.
+                    let mut entry = serde_json::to_vec(&value)?;
+                    entry.push(b'\n');
+                    self.incoming = io::Cursor::new(entry);
+                }
+                Ok(None) => {
+                    self.ws.flush().map_err(io::Error::other)?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Poll::Pending,
+                Err(error) => return Poll::Ready(Err(error)),
+            }
+        }
+    }
+    fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.ws.get_ref().stream.poll_write_ready(cx)
+    }
+    fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let message = match wire::outgoing(serde_json::from_slice(bytes)?, decode_pcm)? {
+            Payload::Text(text) => Message::Text(text),
+            Payload::Binary(data) => Message::Binary(data),
+        };
+        self.ws.send(message).map_err(io::Error::other)?;
+        self.user_write = true;
+        Ok(bytes.len())
+    }
+    fn submitted_bytes(&self) -> u64 {
+        self.ws.get_ref().stream.submitted_bytes()
+    }
+    fn try_flush_tls(&mut self) -> io::Result<()> {
+        match self.ws.get_mut().step()? {
+            FrameStep::Submitted => {
+                self.user_write = false;
+                Ok(())
+            }
+            FrameStep::Progress | FrameStep::WaitForSocket => Err(io::ErrorKind::WouldBlock.into()),
+        }
+    }
+    fn abort(&mut self) {
+        self.ws.get_mut().stream.abort();
+    }
+}
