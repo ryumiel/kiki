@@ -27,6 +27,13 @@ an app-owned service requires the explicit launch action. See the
 [local lifecycle contract](../ipc/rio-local-lifecycle.md) and
 [v3 voice contract](../ipc/rio-voice-v3.md).
 
+For the Go route, adopt the [Voice v4 candidate](../ipc/rio-voice-v4.md)
+at the [coordinated client and server switch](https://github.com/ryumiel/kiki/issues/1429).
+One WebSocket on the admitted stream preserves local ownership checks and
+orders interruption with PCM. Sharing a binary layout across native clients
+and the Character sender removes the need to encode those samples as JSON.
+The management socket and private v2 compatibility stream keep their own framing.
+
 The v2 compatibility profile supports one native protocol version shared by Rio
 and the client. Update both peers together; reject mismatches before operation
 admission with update guidance. No backward compatibility, version negotiation,
@@ -45,11 +52,11 @@ maintaining old decoders or negotiation machinery.
 
 - Separate control and media connections: add ordering and admission coordination
   without a measured need in the bounded local stream.
-- LAN/WebSocket endpoint: adds network exposure and pairing requirements outside
+- LAN/WebSocket endpoint for the original v2 stream: adds network exposure and pairing requirements outside
   the first same-Mac client scope.
 - Support old native protocol peers: adds maintenance without an independently
   released-client requirement; an explicit update error is sufficient.
-- Bespoke binary envelope: adds a codec before JSON framing has shown a practical
+- Bespoke v2 binary envelope: adds a codec before JSON framing has shown a practical
   limitation.
 
 ## Consequences

@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://kiki.local/contracts/rio-voice-v4.schema.json",
+  "title": "Rio Voice v4 non-shared text messages",
+  "description": "Validate by direction with the registered Voice formats. Reuse only unchanged v3 controls. Binary PCM and session ordering are separate.",
+  "definitions": {
+    "request_id": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "mode": { "enum": ["general", "dcs", "training"] },
+    "outcome_record": {
+      "$ref": "rio-voice-v3.schema.json#/definitions/outcome_record"
+    },
+    "client_control": {
+      "allOf": [
+        { "$ref": "rio-voice-v3.schema.json#/definitions/client" },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "not": { "enum": ["hello", "input_audio"] } }
+          }
+        }
+      ]
+    },
+    "server_control": {
+      "allOf": [
+        { "$ref": "rio-voice-v3.schema.json#/definitions/server" },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "not": { "enum": ["hello_reply", "output_audio"] } }
+          }
+        }
+      ]
+    },
+    "client": {
+      "oneOf": [
+        { "$ref": "#/definitions/client_control" },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "hello" },
+            "request_id": { "$ref": "#/definitions/request_id" },
+            "version": { "const": 4 }
+          },
+          "required": ["type", "request_id", "version"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "server": {
+      "oneOf": [
+        { "$ref": "#/definitions/server_control" },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "hello_reply" },
+            "request_id": { "$ref": "#/definitions/request_id" },
+            "version": { "const": 4 },
+            "result": { "enum": ["ok", "invalid", "busy"] },
+            "mode": { "$ref": "#/definitions/mode" },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-safe-text"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "version",
+            "result",
+            "mode",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "anyOf": [
+    { "$ref": "#/definitions/client" },
+    { "$ref": "#/definitions/server" }
+  ]
+}
