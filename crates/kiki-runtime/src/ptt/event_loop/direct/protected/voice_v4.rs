@@ -81,7 +81,11 @@ impl Route {
         source: Option<super::super::CoreRelaySource>,
     ) -> io::Result<super::super::Peer> {
         use super::super::Peer;
-        tokio::time::timeout(Duration::from_secs(6), async {
+        let deadline = match self {
+            Self::Loopback(_) => Duration::from_secs(1),
+            Self::Managed(_) | Self::Supervised(..) | Self::Protected(..) => Duration::from_secs(6),
+        };
+        tokio::time::timeout(deadline, async {
             let (mut socket, instance) = self.upgrade(admission.clone()).await?;
             if socket.retirement().is_some_and(|r| r.uses_shared_relay()) && source.is_none() {
                 return Err(io::Error::other("supervised Rio requires local Core"));
@@ -342,9 +346,18 @@ impl Voice {
 
     fn next(&mut self) -> io::Result<Option<Value>> {
         match self.ws.read() {
-            Ok(Message::Text(text)) => wire::control(&text)
-                .map(Some)
-                .map_err(|_| self.reject(CloseCode::Protocol)),
+            Ok(Message::Text(text)) => {
+                let value = wire::control(&text).map_err(|_| self.reject(CloseCode::Protocol))?;
+                // Validate the normalized reply before negotiation strips
+                // optional features and applies the less strict plain schema.
+                if value["type"] == "hello_reply"
+                    && self.alpn() == ProtectedRioAlpn::SharedConversation
+                    && self.validate_shared_server_frame(&value).is_err()
+                {
+                    return Err(self.reject(CloseCode::Protocol));
+                }
+                Ok(Some(value))
+            }
             Ok(Message::Binary(bytes)) => {
                 let frame = wire::output(&bytes).map_err(|_| self.reject(CloseCode::Protocol))?;
                 Ok(Some(

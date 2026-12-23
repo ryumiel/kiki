@@ -74,6 +74,90 @@ fn press() -> Press {
     }
 }
 
+async fn shared_route(addr: SocketAddr) -> Route {
+    // Stand in for the already authenticated TLS plaintext boundary.
+    Route::Protected(
+        addr,
+        Box::new(SupervisedSharedStream {
+            socket: Some(TcpStream::connect(addr).await.unwrap()),
+            launch: RioLaunchRetirement::attachment_fixture(),
+            submitted: 0,
+            pending: Vec::new(),
+            contract: supervised_shared_contract().unwrap(),
+        }),
+    )
+}
+
+#[tokio::test]
+async fn loopback_stalled_upgrade_expires_at_one_second() {
+    use tokio::io::AsyncReadExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let route = Route::Loopback(listener.local_addr().unwrap());
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let dial = route.attach(
+        Arc::new(DesktopAdmission::default()),
+        Arc::new(Sink::default()),
+        1,
+        None,
+    );
+    tokio::pin!(dial);
+    let stall = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 19];
+        socket.read_exact(&mut request).await.unwrap();
+        assert_eq!(&request, b"GET /voice HTTP/1.1");
+        socket
+    };
+    // Keep a ready task while waiting on real I/O so the paused clock
+    // cannot auto-advance to the timeout before the GET reaches the mock.
+    tokio::pin!(stall);
+    let wall_clock = std::time::Instant::now();
+    let _socket = loop {
+        assert!(wall_clock.elapsed() < Duration::from_secs(5));
+        tokio::select! {
+            _ = &mut dial => panic!("admitted without an upgrade"),
+            socket = &mut stall => break socket,
+            _ = tokio::task::yield_now() => {}
+        }
+    };
+    tokio::time::advance(Duration::from_millis(999)).await;
+    assert!(futures_util::poll!(&mut dial).is_pending());
+    let result = dial.await;
+    // Tokio rounds a deadline up to the next millisecond timer tick.
+    assert!((Duration::from_secs(1)..=Duration::from_millis(1001)).contains(&started.elapsed()));
+    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+}
+
+#[tokio::test]
+async fn shared_success_requires_version_accepted_before_negotiation() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let route = shared_route(listener.local_addr().unwrap()).await;
+    let dial = route.attach(
+        Arc::new(DesktopAdmission::default()),
+        Arc::new(Sink::default()),
+        1,
+        None,
+    );
+    let server = async {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let hello = read(&mut ws).await;
+        send(
+            &mut ws,
+            json!({"type":"hello_reply","request_id":hello["request_id"],
+            "version":4,"mode":"general","result":"ok","reason":"upgrade_required"}),
+        )
+        .await;
+        assert!(
+            matches!(ws.next().await, Some(Ok(Message::Close(Some(frame)))) if frame.code == CloseCode::Protocol)
+        );
+    };
+    let (result, ()) = tokio::join!(dial, server);
+    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+}
+
 #[tokio::test]
 async fn verified_routes_admit_and_retire_without_replaying_pending_capture() {
     for route in 0..4 {
@@ -88,17 +172,7 @@ async fn verified_routes_admit_and_retire_without_replaying_pending_capture() {
                 RioLaunchRetirement::attachment_fixture(),
                 "owned".into(),
             ),
-            // Stand in for the already authenticated TLS plaintext boundary.
-            2 => Route::Protected(
-                addr,
-                Box::new(SupervisedSharedStream {
-                    socket: Some(TcpStream::connect(addr).await.unwrap()),
-                    launch: RioLaunchRetirement::attachment_fixture(),
-                    submitted: 0,
-                    pending: Vec::new(),
-                    contract: supervised_shared_contract().unwrap(),
-                }),
-            ),
+            2 => shared_route(addr).await,
             _ => Route::Loopback(addr),
         };
         let shared = matches!(route, Route::Protected(..));
