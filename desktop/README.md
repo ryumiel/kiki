@@ -604,7 +604,7 @@ qualification boundary.
 - Setup, run modes, verification, and troubleshooting: [docs/getting-started.md](../docs/getting-started.md)
 - Desktop backend command surface and subsystems: [crates/kiki-desktop/src/README.md](../crates/kiki-desktop/src/README.md)
 - Shared runtime services, supervision, and PTT runtime: [crates/kiki-runtime/README.md](../crates/kiki-runtime/README.md)
-- Audio bridge behavior and failure modes: [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md)
+- PTT delivery and failure modes: [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md)
 - UI feedback surfaces and signal ownership: [docs/arch/ui-observability.md](../docs/arch/ui-observability.md)
 - VAICOM adapter and DCS integration: [crates/kiki-dcs/src/vaicom/README.md](../crates/kiki-dcs/src/vaicom/README.md)
 
@@ -806,7 +806,7 @@ its reliability and intentional-failure evidence.
 ## Troubleshooting
 
 - Bring-up issues, mode selection, and port/process conflicts: [docs/getting-started.md](../docs/getting-started.md#troubleshooting)
-- Audio bridge failure modes: [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md#failure-modes)
+- PTT failure modes: [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md#failure-modes)
 - VR shared-memory transport: [docs/ipc/vr-overlay-shmem.md](../docs/ipc/vr-overlay-shmem.md)
 
 

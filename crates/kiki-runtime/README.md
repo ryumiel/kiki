@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`kiki-runtime` owns the reusable runtime services shared by the desktop launcher and the headless binary. It contains `CoreRuntime`, audio capture and mixing, PTT handling, speech wiring, the Rio bridge, settings, process supervision, and runtime event sinks without taking a dependency on Tauri.
+`kiki-runtime` owns the reusable runtime services shared by the desktop launcher and the headless binary. It contains `CoreRuntime`, audio capture and mixing, PTT handling, speech wiring, Voice v4 integration, settings, process supervision, and runtime event sinks without taking a dependency on Tauri.
 
 This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime layer while `kiki-core` remains a lower layer. See [ADR-005](../../docs/adr/headless-core-composition.md) for the boundary rationale and [docs/arch/overview.md](../../docs/arch/overview.md) for the system view.
 
@@ -90,7 +90,7 @@ for the owning lifecycle contract. Focused in-process checks run with
   its callback; cleanup confirms native stream release and worker join before
   releasing the claim. It does not use the flight capture or speech pipeline.
 - `ptt/` — PTT handler, joystick listener, event loop, channel resolution, per-aircraft binding store, and earcon feedback events.
-- `bridge/` and `rio_audio_sender.rs` — Rio WebSocket bridge and fallback audio handoff.
+- `ptt/event_loop/direct.rs` — Voice v4 input admission, streaming and buffered radio handoff.
 - `runtime/` — `CoreRuntime`, HTTP and WebSocket serving, telemetry ingestion, and VAICOM/DCS task orchestration.
   [Shared startup](src/runtime/startup.rs) assembles Core tasks for all hosts.
   [CLI supervision](src/runtime/cli.rs) owns standalone readiness and shutdown.

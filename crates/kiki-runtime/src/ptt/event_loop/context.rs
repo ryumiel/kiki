@@ -8,7 +8,7 @@ use super::super::PttTxSlot;
 #[derive(Clone, Debug)]
 pub(crate) struct PttPressContext {
     pub(crate) binding: Option<kiki_core::mission_context::Binding>,
-    pub(crate) bridge_context: PttChannelContext,
+    pub(crate) channel_context: PttChannelContext,
     pub(crate) radio_ctx: Option<RadioContext>,
     pub(crate) has_listener: bool,
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -45,7 +45,7 @@ fn radio_press(
     binding: Option<kiki_core::mission_context::Binding>,
 ) -> PttPressContext {
     PttPressContext {
-        bridge_context: PttChannelContext {
+        channel_context: PttChannelContext {
             channel,
             radio_name: radio.radio_name.clone(),
             frequency_mhz: radio.frequency_mhz,
@@ -91,10 +91,10 @@ pub(crate) fn resolve_press_context_from_model(
                 .then(|| model.context.lifecycle.binding()),
         );
     }
-    let bridge_context = create_stub_channel_context(channel);
+    let channel_context = create_stub_channel_context(channel);
     PttPressContext {
-        has_listener: has_listener_stub(&bridge_context),
-        bridge_context,
+        has_listener: has_listener_stub(&channel_context),
+        channel_context,
         binding: None,
         radio_ctx: Some(RadioContext {
             radio_index: 0,

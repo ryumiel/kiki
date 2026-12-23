@@ -140,7 +140,7 @@ pub fn resample_to_device_rate(_pcm16: &[u8], _source_rate: u32, _target_rate: u
 
 /// Abstraction over audio capture for testability.
 ///
-/// Consumers that need audio (PTT event loop, bridge client) hold
+/// Consumers that need audio (such as the PTT event loop) hold
 /// `Arc<dyn AudioSource>` instead of a concrete `Arc<AudioCapture>`,
 /// enabling deterministic integration tests with mock implementations.
 pub trait AudioSource: Send + Sync {

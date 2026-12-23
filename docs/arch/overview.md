@@ -465,7 +465,7 @@ See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for z
 - **Rio Boundary**: See [rio-boundary.md](rio-boundary.md) for the contract between Core and Rio.
 - **IPC Authentication**: All IPC endpoints require a startup-generated auth token except `/health`. See [IPC Authentication](../ipc/core-rio.md#ipc-authentication) and [ADR-011](../adr/ipc-authentication.md). Override with `KIKI_IPC_TOKEN` env var.
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
-- **Native voice** uses the [Rio voice protocol](../ipc/rio-voice-v4.md). The [legacy audio senders](../ipc/desktop-rio-audio.md) on port `8080` have no supported Go listener.
+- **Native voice** uses the [Rio voice protocol](../ipc/rio-voice-v4.md). Integration routes [live PTT and eligible radio fallback](../ipc/desktop-rio-audio.md) through the selected operation.
 
 ---
 

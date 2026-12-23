@@ -164,7 +164,7 @@ response correlation are later journey units.
 
 - `tests/speech_integration.rs` exercises speech-related runtime integration paths under the normal crate feature set.
 - `src/ptt/event_loop/integration_tests.rs` covers press/release orchestration, session ownership, and event-side effects without requiring Tauri.
-- Additional unit tests live beside the runtime, bridge, audio, and PTT modules.
+- Additional unit tests live beside the runtime, audio, and PTT modules.
 
 ## Notes
 

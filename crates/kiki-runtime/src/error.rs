@@ -178,13 +178,6 @@ pub enum RuntimeError {
     MissingTokioRuntime,
 }
 
-/// Narrow control-flow error for bridge streaming state.
-#[derive(Debug, thiserror::Error)]
-pub enum BridgeError {
-    #[error("bridge websocket not connected")]
-    NotConnected,
-}
-
 /// Bootstrap/wiring error boundary for `RuntimeWiring`.
 #[derive(Debug, thiserror::Error)]
 pub enum WiringError {

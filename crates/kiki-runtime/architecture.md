@@ -30,7 +30,7 @@ RuntimeWiring::build (blocking startup worker)
   ├─ Stage SPEECH_HEALTH
   │   └─ Vosk preflight + bounded health check
   └─ Stage INTEGRATION
-      ├─ BridgeClient chunk observer → SpeechHandle (24 kHz fallback path)
+      └─ PTT capture → SpeechHandle (24 kHz buffer)
       └─ Audio playback sink wiring back into CoreRuntime
   ↓
 restore_settings()
@@ -42,7 +42,7 @@ Acquire owned VR resources (Windows)
 start_services()
   ├─ live action feedback and recognition warning tasks
   ├─ PTT event loop
-  ├─ joystick listener and bridge/background tasks
+  ├─ joystick listener and background tasks
   ├─ world-model / audio / process watchers
   └─ runtime event projection into UX and event-bus sinks
   ↓
@@ -105,7 +105,7 @@ defines failure and restart behavior.
 ### 2. Separate audio ingress paths for recognition and fallback
 
 - With `audio-hardware`, `AudioCapture` hands the speech actor its one-shot 16 kHz receiver for recognition.
-- `BridgeClient` forwards 24 kHz chunks into `SpeechHandle` for fallback-audio buffering.
+- Local PTT forwards 24 kHz chunks to `SpeechHandle`. The selected v4 loop retains the press-tagged PCM used for [radio fallback](../../docs/ipc/desktop-rio-audio.md).
 
 That split keeps the local recognizer on the low-latency path without losing full-fidelity audio for fallback dispatch.
 
@@ -145,5 +145,5 @@ but may not signal its numeric ID again because the operating system can reuse i
 ## Failure modes & observability
 
 - Speech backend unavailable: `startup_speech_error_for_ui()` exposes a user-facing warning while the rest of the runtime continues.
-- Agent bridge overload or actor backpressure: audio chunks are dropped with warnings instead of blocking the recognizer path.
+- Speech actor backpressure: bounded queues allow capture to drop chunks without blocking recognition.
 - Process, audio, and world-model watchers emit only on change, which keeps the UX/event sinks quieter and makes regressions easier to spot.

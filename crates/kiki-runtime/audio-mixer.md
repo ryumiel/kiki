@@ -154,4 +154,4 @@ error payloads and health reporting.
 
 ## Related Deep Dives
 
-- [Audio and PTT](../../docs/arch/audio-and-ptt.md) — CPAL capture behavior, binary bridge framing, tuning details, and failure cases.
+- [Audio and PTT](../../docs/arch/audio-and-ptt.md) — CPAL capture behavior, voice input routing, tuning details, and failure cases.

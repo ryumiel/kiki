@@ -253,7 +253,7 @@ impl IntegrationHost {
     /// Starts Windows cockpit voice with a connector that verifies each stream
     /// against the local management server before returning it and its instance ID.
     /// Only return NotFound for confirmed service absence. In that case startup
-    /// can select the bundled foreground child or the existing legacy route.
+    /// can select the bundled foreground child.
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub fn start_with_managed_rio<F, Fut>(
         &self,
@@ -597,7 +597,7 @@ pub(crate) mod windows_tests {
     }
 
     #[cfg(feature = "audio-hardware")]
-    async fn queue_legacy_fallback(controls: &crate::ptt::event_loop::DirectTestControls) {
+    async fn queue_unmatched_fallback(controls: &crate::ptt::event_loop::DirectTestControls) {
         let fallback = controls.fallback_requests.lock().take().unwrap();
         fallback
             .send(kiki_speech::FallbackRequest {
@@ -651,8 +651,6 @@ pub(crate) mod windows_tests {
                         allow_admission: media_permission.clone(),
                         allow_media: media_permission,
                         fallback_requests: parking_lot::Mutex::new(None),
-                        fallback_url: format!("ws://{endpoint}/"),
-                        bridge_url: None,
                         local_cancel: Some(Arc::new(LocalCancelTestControls {
                             backend: parking_lot::Mutex::new(Some(Box::new(
                                 IntentReturningBackend::new(
@@ -736,8 +734,6 @@ pub(crate) mod windows_tests {
         use tokio::time::{sleep, timeout};
 
         let (_temp, host) = direct_runtime_host().await;
-        let legacy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let legacy_fallback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (_commands, command_rx) = tokio::sync::mpsc::channel(1);
         let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
         let (_allow, allow_media) = tokio::sync::watch::channel(true);
@@ -751,8 +747,6 @@ pub(crate) mod windows_tests {
             allow_admission: allow_media.clone(),
             allow_media,
             fallback_requests: parking_lot::Mutex::new(None),
-            fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
-            bridge_url: Some(format!("ws://{}/", legacy.local_addr().unwrap())),
             local_cancel: None,
         });
         let app = host
@@ -816,17 +810,12 @@ pub(crate) mod windows_tests {
         .expect("next local capture did not start");
         handler.on_joystick_button_up(&button);
         samples(&[]);
-        queue_legacy_fallback(&controls).await;
+        queue_unmatched_fallback(&controls).await;
         timeout(Duration::from_secs(2), async {
             while observations.recv().await.unwrap()["test_fallback_discarded"] != true {}
         })
         .await
         .unwrap();
-        let (bridge, fallback) = tokio::join!(
-            timeout(Duration::from_millis(100), legacy.accept()),
-            timeout(Duration::from_millis(100), legacy_fallback.accept()),
-        );
-        assert!(bridge.is_err() && fallback.is_err());
         assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
         assert!(host.retire().await);
     }
@@ -878,8 +867,6 @@ pub(crate) mod windows_tests {
 
         let (_temp, host) = direct_runtime_host().await;
         let selected = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let bridge = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let fallback = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (_commands, command_rx) = mpsc::channel(1);
         let (observed, mut observations) = mpsc::unbounded_channel();
         let (_allow, allowed) = watch::channel(true);
@@ -920,8 +907,6 @@ pub(crate) mod windows_tests {
             allow_packets: allowed.clone(),
             allow_admission: allowed,
             fallback_requests: parking_lot::Mutex::new(None),
-            fallback_url: format!("ws://{}/", fallback.local_addr().unwrap()),
-            bridge_url: Some(format!("ws://{}/", bridge.local_addr().unwrap())),
             local_cancel: Some(fixture.clone()),
         });
         let sink = Arc::new(CollectingEventSink::new());
@@ -1128,12 +1113,7 @@ pub(crate) mod windows_tests {
         until(|| events(&sink, "ptt_session_end").len() == 4).await;
         handler.on_joystick_button_down(&button).unwrap();
         handler.on_joystick_button_up(&button);
-        let (bridge_result, fallback_result, rio_result) = tokio::join!(
-            timeout(QUIET, bridge.accept()),
-            timeout(QUIET, fallback.accept()),
-            timeout(QUIET, peer.read()),
-        );
-        assert!(bridge_result.is_err() && fallback_result.is_err() && rio_result.is_err());
+        assert!(timeout(QUIET, peer.read()).await.is_err());
 
         let tx4 = bind_direct_tx4(handler);
         peer.send(
@@ -1284,8 +1264,6 @@ pub(crate) mod windows_tests {
 
         let (_temp, host) = direct_runtime_host().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let legacy_bridge = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let legacy_fallback = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = listener.local_addr().unwrap();
         let (_commands, commands) = mpsc::channel(1);
         let (observed, mut observations) = mpsc::unbounded_channel();
@@ -1320,8 +1298,6 @@ pub(crate) mod windows_tests {
                         allow_admission: allowed.clone(),
                         allow_media: allowed.clone(),
                         fallback_requests: parking_lot::Mutex::new(None),
-                        fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
-                        bridge_url: Some(format!("ws://{}/", legacy_bridge.local_addr().unwrap())),
                         local_cancel: Some(Arc::new(LocalCancelTestControls {
                             backend: parking_lot::Mutex::new(Some(Box::new(backend))),
                             session_timeout: RECOGNITION_TIMEOUT,
@@ -1790,7 +1766,16 @@ pub(crate) mod windows_tests {
         );
         while heard_rx.try_recv().is_ok() {}
 
-        for (id, busy) in [(2, false), (3, true)] {
+        let low_confidence = RecognitionOutcome::Intent {
+            id: "JESTER.RADAR_TWS".into(),
+            confidence: 0.01,
+            raw_text: "track while scan".into(),
+        };
+        for (id, busy, recognition) in [
+            (2, false, unknown.clone()),
+            (3, true, unknown.clone()),
+            (4, false, low_confidence),
+        ] {
             let slow_release = if busy {
                 None
             } else {
@@ -1799,7 +1784,7 @@ pub(crate) mod windows_tests {
                 *end_gate.lock() = Some((entered, resume_rx));
                 Some((entered_rx, resume))
             };
-            *outcome.lock().unwrap() = unknown.clone();
+            *outcome.lock().unwrap() = recognition;
             handler.on_joystick_button_down(&tx1).unwrap();
             let epoch = handler.latest_direct_epoch();
             observe(&mut observations, |message| {
@@ -1824,6 +1809,8 @@ pub(crate) mod windows_tests {
             assert_eq!(fallback["type"], "utterance_start");
             assert_eq!(fallback["utterance_id"], id);
             assert_eq!(fallback["context"]["recipient_class"], "Jester");
+            assert_eq!(fallback["context"]["ptt_channel"]["channel"], "TX1");
+            assert_eq!(fallback["operation_id"], OPERATION);
             assert!(
                 timeout(QUIET, peer.read()).await.is_err(),
                 "fallback sent before grant"
@@ -1949,24 +1936,17 @@ pub(crate) mod windows_tests {
             1
         );
 
-        let (bridge, fallback) = tokio::join!(
-            timeout(QUIET, legacy_bridge.accept()),
-            timeout(QUIET, legacy_fallback.accept())
-        );
-        assert!(bridge.is_err() && fallback.is_err());
         assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
         assert!(host.retire().await);
     }
 
     #[cfg(feature = "audio-hardware")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn guarded_integration_omitted_direct_target_uses_legacy_bridge() {
+    async fn guarded_integration_omitted_direct_target_keeps_ptt_local() {
         use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
         use crate::ptt::event_loop::DirectTestControls;
-        use futures_util::StreamExt;
         use std::time::Duration;
         use tokio::time::timeout;
-        use tokio_tungstenite::tungstenite::Message;
 
         const WAIT: Duration = Duration::from_secs(12);
         // A parallel fixture may own the configured number before startup.
@@ -1980,11 +1960,20 @@ pub(crate) mod windows_tests {
             validate_resources(&host.configuration).unwrap().0.http_port,
             http_port
         );
-        let legacy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let legacy_url = format!("ws://{}/", legacy.local_addr().unwrap());
         let (_commands, command_rx) = tokio::sync::mpsc::channel(1);
         let (observed, _observations) = tokio::sync::mpsc::unbounded_channel();
         let (_allow, allow_media) = tokio::sync::watch::channel(true);
+        let controls = Arc::new(DirectTestControls {
+            commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
+            playback_sink: None,
+            observed,
+            allow_edges: allow_media.clone(),
+            allow_packets: allow_media.clone(),
+            allow_admission: allow_media.clone(),
+            allow_media,
+            fallback_requests: parking_lot::Mutex::new(None),
+            local_cancel: None,
+        });
         let app = host
             .start_inner(
                 Arc::new(crate::headless::NullUxEventSink),
@@ -1995,54 +1984,41 @@ pub(crate) mod windows_tests {
                     foreground: crate::application::ForegroundSelection::Existing,
                     endpoint: None,
                     managed: None,
-                    controls: Some(Arc::new(DirectTestControls {
-                        commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
-                        playback_sink: None,
-                        observed,
-                        allow_edges: allow_media.clone(),
-                        allow_packets: allow_media.clone(),
-                        allow_admission: allow_media.clone(),
-                        allow_media,
-                        fallback_requests: parking_lot::Mutex::new(None),
-                        fallback_url: legacy_url.clone(),
-                        bridge_url: Some(legacy_url),
-                        local_cancel: None,
-                    })),
+                    controls: Some(controls.clone()),
                 }),
             )
             .unwrap();
         let startup = timeout(WAIT, app.startup()).await.unwrap();
         assert!(matches!(startup, HeadlessStartup::Ready), "{startup:?}");
-        let (socket, _) = timeout(WAIT, legacy.accept()).await.unwrap().unwrap();
-        let mut peer = timeout(WAIT, tokio_tungstenite::accept_async(socket))
-            .await
-            .unwrap()
-            .unwrap();
         let wiring = app.wiring().unwrap();
+        assert!(controls
+            .fallback_requests
+            .lock()
+            .as_ref()
+            .unwrap()
+            .is_closed());
         let _samples = wiring
             .audio_capture
             .start_with_direct_test_callback()
             .unwrap();
+        let handler = &wiring.ptt_handler;
+        let button = bind_direct_tx4(handler);
+        handler.on_joystick_button_down(&button).unwrap();
         timeout(WAIT, async {
-            while !wiring.bridge_client.lock().await.is_connected_and_alive() {
-                tokio::time::sleep(Duration::from_millis(1)).await;
+            while !wiring.audio_capture.is_active() {
+                tokio::task::yield_now().await;
             }
         })
         .await
         .unwrap();
-        let handler = &wiring.ptt_handler;
-        let button = bind_direct_tx4(handler);
-        handler.on_joystick_button_down(&button).unwrap();
-        let start = timeout(WAIT, peer.next()).await.unwrap().unwrap().unwrap();
-        let Message::Text(start) = start else {
-            panic!("expected legacy PTT control");
-        };
-        let start: serde_json::Value = serde_json::from_str(start.as_ref()).unwrap();
-        assert_eq!(start["type"], "ptt_start");
-        assert_eq!(start["ptt_channel"]["channel"], "TX4");
-        let preroll = timeout(WAIT, peer.next()).await.unwrap().unwrap().unwrap();
-        assert!(matches!(preroll, Message::Binary(_)));
         handler.on_joystick_button_up(&button);
+        timeout(WAIT, async {
+            while wiring.audio_capture.is_active() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
         assert!(host.retire().await);
     }
@@ -2064,8 +2040,6 @@ pub(crate) mod windows_tests {
         const OPERATION: &str = "0123456789abcdef0123456789abcdef";
         let (_temp, host) = direct_runtime_host().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let legacy_bridge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let legacy_fallback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (commands, command_rx) = mpsc::channel(2);
         let (observed, mut observations) = mpsc::unbounded_channel();
         let (allow_media, media_permission) = tokio::sync::watch::channel(true);
@@ -2080,8 +2054,6 @@ pub(crate) mod windows_tests {
             allow_admission: admission_permission,
             allow_media: media_permission,
             fallback_requests: parking_lot::Mutex::new(None),
-            fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
-            bridge_url: Some(format!("ws://{}/", legacy_bridge.local_addr().unwrap())),
             local_cancel: None,
         });
         let app = host
@@ -2686,24 +2658,12 @@ pub(crate) mod windows_tests {
         samples(&[0.2; 480]);
         handler.on_joystick_button_up(&button);
         samples(&[]);
-        queue_legacy_fallback(&controls).await;
+        queue_unmatched_fallback(&controls).await;
         timeout(WAIT, async {
             while observations.recv().await.unwrap()["test_fallback_discarded"] != true {}
         })
         .await
         .unwrap();
-        let (bridge, fallback) = tokio::join!(
-            timeout(QUIET, legacy_bridge.accept()),
-            timeout(QUIET, legacy_fallback.accept()),
-        );
-        assert!(
-            bridge.is_err(),
-            "selected input opened the legacy Bridge socket"
-        );
-        assert!(
-            fallback.is_err(),
-            "selected input opened the legacy fallback socket"
-        );
         assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
         assert!(host.retire().await);
     }

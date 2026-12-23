@@ -1,14 +1,13 @@
 //! `kiki-runtime` — runtime services: CoreRuntime, platform subsystems, and audio pipeline.
 //!
 //! This crate contains the CoreRuntime (DCS task orchestration), audio capture,
-//! PTT handling, speech pipeline wiring, bridge client, process supervision,
+//! PTT handling, speech pipeline wiring, process supervision,
 //! settings, and the event bus. It compiles without any Tauri dependency so it
 //! can be used by both the desktop launcher (Tauri GUI) and headless binary.
 
 pub use kiki_spatial as spatial;
 pub mod application;
 pub mod audio;
-pub mod bridge;
 pub mod capabilities;
 pub mod configuration;
 mod core_tools;
@@ -23,7 +22,6 @@ mod live_feedback;
 ))]
 pub mod protected_rio_transport;
 pub mod ptt;
-pub mod rio_audio_sender;
 pub mod runtime;
 pub mod session_events;
 pub mod settings;
@@ -34,7 +32,7 @@ pub mod tool_bridge;
 pub mod ux_events;
 pub mod wiring;
 
-pub use error::{AudioError, BridgeError, ProcessError, RuntimeError, SettingsError, WiringError};
+pub use error::{AudioError, ProcessError, RuntimeError, SettingsError, WiringError};
 
 // -- Re-exports for downstream consumers --
 pub use kiki_api::build_unified_state;

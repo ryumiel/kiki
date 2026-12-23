@@ -213,12 +213,13 @@ and the runtime audio configuration in place.
 The supervisor reads the bound endpoint from the child's stdout. Integration
 verifies the socket and exchanges Voice controls there. Only a correlated
 `ok` / `operation_started` reply with an operation ID after Start submission
-reports Ready. A connection or media update without an operation clears
-Ready. End or a context change clears the operation, and provider loss or
-unavailability reports Provider Unavailable. A replacement
-launch starts fresh. When a managed capture bridge is installed, Ready also
-requires its writer for the same launch. Core connectivity is reported
-separately. Integration stores
+reports Ready. A matching `not_ready` / `media_not_ready` reply without an
+operation ID reports WaitingForAudio. Connection or media updates without an
+operation clear Ready. End or a context change clears the operation, and provider
+loss or unavailability reports Provider Unavailable. Status refresh reads the
+current launch's state without connecting to an audio endpoint. Restart discards
+the previous launch's readiness. Core connectivity is reported separately.
+Integration stores
 the OpenAI auth file path with the provider choice and passes it to the existing
 adapter when launching OpenAI.
 Integration Settings and the supervisor handle only the path. The credential stays under

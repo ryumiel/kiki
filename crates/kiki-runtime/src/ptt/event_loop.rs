@@ -1,5 +1,5 @@
 //! PTT event loop — receives PTT press/release events and orchestrates audio
-//! capture, speech recognition, bridge streaming, and intent dispatch.
+//! capture, speech recognition, and intent dispatch.
 
 pub(super) mod context;
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -44,7 +44,6 @@ pub(crate) use test_support::{
 
 use crate::application::HeadlessAdmission;
 use crate::audio::{AudioMixer, AudioSource, SfxBank};
-use crate::bridge::stream::BridgeClient;
 use crate::session_events::SessionEventCoordinator;
 use crate::ux_events::UxEventSink;
 use crate::SessionOwner;
@@ -58,7 +57,7 @@ use kiki_speech::ptt_dispatcher::PttDispatcher;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
+use tokio::sync::{broadcast, watch, RwLock};
 
 use session::PttMutableState;
 
@@ -67,7 +66,6 @@ use super::{PttEvent, PttHandler, PttTxSlot};
 
 pub struct PttEventLoopContext {
     pub ptt_handler: Arc<PttHandler>,
-    pub bridge_client: Arc<TokioMutex<BridgeClient>>,
     pub audio_capture: Arc<dyn AudioSource>,
     pub audio_mixer: Arc<Mutex<AudioMixer>>,
     pub sfx_bank: Arc<Mutex<SfxBank>>,
@@ -179,16 +177,7 @@ async fn run_loop(
         return true;
     }
     ctx.active_tx_tx.send_replace(ActiveTx::None);
-    let mut complete = true;
-    if desktop.is_some() {
-        let tasks = ctx.bridge_client.lock().await.begin_shutdown();
-        for task in tasks {
-            if let Err(error) = task.await {
-                complete &= error.is_cancelled();
-            }
-        }
-    }
-    state.join_retiring_tasks().await && complete
+    state.join_retiring_tasks().await
 }
 
 async fn dispatch_event(
