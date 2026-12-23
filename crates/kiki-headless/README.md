@@ -15,7 +15,8 @@ worker.
 
 Ctrl+C closes admission immediately, including during startup. Quit observers
 share one retirement operation, and a late startup result goes straight to
-cleanup. The runtime retains the aggregate until stop and join finish. If the
+cleanup. On Windows the Ctrl+C receiver stays subscribed through stop and join
+so repeated interrupts cannot terminate cleanup or reset the deadline. If the
 five-second Quit wait expires before cleanup is confirmed, the binary logs the
 failure and exits nonzero. Simulation uses its own async composition.
 
@@ -35,6 +36,17 @@ failure and exits nonzero. Simulation uses its own async composition.
 
 ```powershell
 cargo run -p kiki-headless
+```
+
+## Windows interrupt check
+
+Run with the normal service ports free. Each child has a private console and
+holds the telemetry consumer during shutdown. The test interrupts startup
+and ready operation separately, then repeats Ctrl+C during the hold and checks
+both release and timeout.
+
+```powershell
+cargo test -p kiki-headless --no-default-features windows_interrupt -- --ignored --nocapture
 ```
 
 ## Explicit macOS simulation

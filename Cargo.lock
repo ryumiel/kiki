@@ -3680,7 +3680,9 @@ dependencies = [
  "kiki-core",
  "kiki-runtime",
  "log",
+ "tempfile",
  "tokio",
+ "windows 0.58.0",
 ]
 
 [[package]]
