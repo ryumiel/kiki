@@ -84,11 +84,15 @@
       "allOf": [
         {
           "if": { "properties": { "state": { "const": "pending" } } },
-          "then": { "properties": { "results": { "maxItems": 0 } } }
+          "then": {
+            "properties": { "results": { "type": "array", "maxItems": 0 } }
+          }
         },
         {
           "if": { "properties": { "state": { "const": "more" } } },
-          "then": { "properties": { "results": { "minItems": 512 } } }
+          "then": {
+            "properties": { "results": { "type": "array", "minItems": 512 } }
+          }
         }
       ]
     },
