@@ -10,6 +10,8 @@ mod vaicom;
 use clap::{Parser, Subcommand};
 use gauge::GaugeAction;
 use http_client::CoreClient;
+use kiki_core::bootstrap::resolve_network_config;
+use kiki_core::config_registry::NetworkConfig;
 use standalone::ConfigAction;
 use std::path::PathBuf;
 use vaicom::VaicomAction;
@@ -45,20 +47,13 @@ fn parse_cli_host(s: &str) -> Result<String, String> {
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// Core HTTP server host
-    #[arg(long, global = true, default_value = "127.0.0.1", value_parser = parse_cli_host)]
-    host: String,
-    /// Core HTTP server port. When omitted, the effective port is resolved
-    /// via `NetworkConfig::from_env` (process env → app-data `.env` →
-    /// registered default 7201), matching Core's registry precedence.
-    /// Explicit `--port` always wins.
-    ///
-    /// Deliberately NOT bound to `env = "CORE_HTTP_PORT"` on the clap arg:
-    /// a malformed env value (non-integer or out of range) must not break
-    /// argument parsing, otherwise an operator with a bad `CORE_HTTP_PORT`
-    /// could not even run standalone commands like `doctor` to diagnose
-    /// the misconfiguration. The registry's `parse_port` already warns and
-    /// falls back to the registered default in that case.
+    /// Core client host (defaults to CORE_BIND_ADDR; 0.0.0.0 maps to 127.0.0.1).
+    /// Authenticated requests can now reach a configured LAN address even with
+    /// --port. Use --host 127.0.0.1 to pin scripts to loopback.
+    #[arg(long, global = true, value_parser = parse_cli_host)]
+    host: Option<String>,
+    /// Core client port (CORE_HTTP_PORT from process environment, then app-data
+    /// .env, then 7201). Invalid configured ports fall back to 7201.
     #[arg(long, global = true)]
     port: Option<u16>,
 
@@ -66,26 +61,26 @@ struct Args {
     command: Option<Commands>,
 }
 
-/// Resolve the effective Core HTTP port when `--port` was not passed on
-/// the command line. Delegates to `bootstrap::resolve_network_config` so
-/// the single canonical resolve path is used — honors CORE_HTTP_PORT
-/// (process env first, then app-data .env); invalid values fall back to
-/// the registered default with a log::warn! from the registry.
-///
-/// Called at most once per process: only from the Core-client branch of
-/// `main`'s dispatch, and only when `--port` was absent. Standalone
-/// subcommands and the no-subcommand `runtime::run` path do not invoke
-/// this — they either need no resolve at all or resolve directly via
-/// `bootstrap::resolve_network_config`. See
-/// docs/adr/network-configuration-resolution.md.
-fn resolve_default_core_http_port() -> u16 {
-    kiki_core::bootstrap::resolve_network_config().http_port
+/// Fill missing client options from a single snapshot (ADR-016).
+fn core_client(
+    host: Option<&str>,
+    port: Option<u16>,
+    resolve: impl FnOnce() -> NetworkConfig,
+) -> CoreClient {
+    if let (Some(host), Some(port)) = (host, port) {
+        return CoreClient::new(host, port);
+    }
+    let network = resolve();
+    CoreClient::new(
+        host.unwrap_or_else(|| network.dial_host()),
+        port.unwrap_or(network.http_port),
+    )
 }
 
 #[derive(Subcommand, Debug)]
 enum Commands {
     // ── Standalone (no running Core needed) ──────────────────────────
-    /// Run system diagnostics
+    /// Run system diagnostics against the configured Core, ignoring --host and --port
     Doctor,
     /// Record DCS-BIOS UDP multicast traffic to JSON
     Trace {
@@ -214,9 +209,7 @@ async fn main() -> anyhow::Result<()> {
     //   - No subcommand: one resolve, threaded directly into
     //     `runtime::run` so every subsystem below observes the same
     //     snapshot.
-    //   - Core-client subcommands: one resolve (only when `--port` was
-    //     absent) via `resolve_default_core_http_port`, after which the
-    //     constructed `CoreClient` is shared across the arms.
+    //   - Core-client subcommands: resolve only if either option is missing.
     let result: anyhow::Result<()> = match args.command {
         Some(Commands::Doctor) => {
             standalone::run_doctor();
@@ -240,9 +233,7 @@ async fn main() -> anyhow::Result<()> {
             .map_err(Into::into),
 
         None => {
-            if let Err(error) =
-                kiki_runtime::runtime::run(kiki_core::bootstrap::resolve_network_config()).await
-            {
+            if let Err(error) = kiki_runtime::runtime::run(resolve_network_config()).await {
                 // Dropping Tokio can wait indefinitely for a task that missed
                 // the Core shutdown deadline.
                 eprintln!("Error: {error}");
@@ -252,8 +243,8 @@ async fn main() -> anyhow::Result<()> {
         }
 
         Some(core_cmd) => {
-            let port = args.port.unwrap_or_else(resolve_default_core_http_port);
-            let client = CoreClient::new(&args.host, port).with_token(load_ipc_token());
+            let client = core_client(args.host.as_deref(), args.port, resolve_network_config)
+                .with_token(load_ipc_token());
             match core_cmd {
                 Commands::Tool { action } => tool::run(&client, action),
                 Commands::Status { json } => {
@@ -307,15 +298,10 @@ mod tests {
     use kiki_test_util::env::EnvVarGuard;
 
     #[test]
-    fn parse_no_subcommand_leaves_port_unset() {
-        // `--port` is deliberately NOT bound to `env = "CORE_HTTP_PORT"` so
-        // a malformed env value cannot break arg parsing (see the rustdoc
-        // on `Args::port`). With no clap env binding, `args.port` is
-        // `None` when `--port` is absent regardless of env — resolution
-        // happens in `resolve_default_core_http_port` at runtime.
+    fn parse_no_subcommand_leaves_address_unset() {
         let args = Args::try_parse_from(["app"]).unwrap();
         assert!(args.command.is_none());
-        assert_eq!(args.host, "127.0.0.1");
+        assert_eq!(args.host, None);
         assert_eq!(args.port, None);
     }
 
@@ -329,6 +315,7 @@ mod tests {
         // registry (not clap) is responsible for warn-and-fall-back.
         let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "9101");
         let args = Args::try_parse_from(["app", "status"]).unwrap();
+        assert_eq!(args.host, None);
         assert_eq!(args.port, None);
     }
 
@@ -348,6 +335,7 @@ mod tests {
     #[test]
     fn parse_explicit_port_sets_some() {
         let args = Args::try_parse_from(["app", "--port", "9200", "status"]).unwrap();
+        assert_eq!(args.host, None);
         assert_eq!(args.port, Some(9200));
     }
 
@@ -356,8 +344,7 @@ mod tests {
     fn parse_explicit_port_flag_overrides_env() {
         // With the clap env binding removed, precedence becomes:
         // explicit `--port` (`Some`) wins over the resolver's reading of
-        // `CORE_HTTP_PORT`. The resolver is only consulted when `--port`
-        // is absent.
+        // `CORE_HTTP_PORT` even when resolving the host.
         let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "9101");
         let args = Args::try_parse_from(["app", "--port", "9200", "status"]).unwrap();
         assert_eq!(args.port, Some(9200));
@@ -367,8 +354,31 @@ mod tests {
     fn parse_global_host_port() {
         let args = Args::try_parse_from(["app", "--host", "10.0.0.1", "--port", "9999", "status"])
             .unwrap();
-        assert_eq!(args.host, "10.0.0.1");
+        assert_eq!(args.host.as_deref(), Some("10.0.0.1"));
         assert_eq!(args.port, Some(9999));
+        let client = core_client(args.host.as_deref(), args.port, || {
+            panic!("unexpected resolve")
+        });
+        assert_eq!(client.base_url(), "http://10.0.0.1:9999");
+    }
+
+    #[test]
+    fn client_defaults_follow_the_configured_dial_host() {
+        for (bind, expected) in [
+            ("0.0.0.0", "127.0.0.1"),
+            ("127.0.0.2", "127.0.0.2"),
+            ("192.168.1.50", "192.168.1.50"),
+        ] {
+            let resolve = || NetworkConfig {
+                bind_host: bind.into(),
+                http_port: 9101,
+                ..NetworkConfig::default()
+            };
+            let client = core_client(None, None, resolve);
+            assert_eq!(client.base_url(), format!("http://{expected}:9101"));
+            let client = core_client(None, Some(9200), resolve);
+            assert_eq!(client.base_url(), format!("http://{expected}:9200"));
+        }
     }
 
     #[test]
@@ -388,7 +398,10 @@ mod tests {
         // It delegates to `NetworkConfig::from_env`, which walks
         // process-env → app-data `.env` → registered default.
         let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "9101");
-        assert_eq!(resolve_default_core_http_port(), 9101);
+        let args = Args::try_parse_from(["app", "status", "--host", "127.0.0.1"]).unwrap();
+        let _bind = EnvVarGuard::set("CORE_BIND_ADDR", "192.168.1.50");
+        let client = core_client(args.host.as_deref(), args.port, resolve_network_config);
+        assert_eq!(client.base_url(), "http://127.0.0.1:9101");
     }
 
     #[test]
@@ -397,7 +410,8 @@ mod tests {
         // Pins the tolerance that lets `doctor` keep running even with
         // a bad `CORE_HTTP_PORT` set. The registry warns and falls back.
         let _guard = EnvVarGuard::set("CORE_HTTP_PORT", "not-a-port");
-        assert_eq!(resolve_default_core_http_port(), 7201);
+        let client = core_client(Some("127.0.0.1"), None, resolve_network_config);
+        assert_eq!(client.base_url(), "http://127.0.0.1:7201");
     }
 
     #[test]

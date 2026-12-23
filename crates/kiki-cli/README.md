@@ -74,6 +74,8 @@ kiki-cli tool call execute_checklist --args '{"intent":"CHK.STARTUP","action":"s
 
 Pass `--args` as a JSON object with the arguments listed by Core. The commands
 use the IPC token from the environment or Core's token file, and honour the
-global `--host` and `--port` options. The call fetches the current binding before
+global `--host` and `--port` options. Check the
+[Core client destination](../../docs/tools/kiki-cli-configuration.md#check-the-core-client-destination)
+before sending authenticated requests. The call fetches the current binding before
 submitting the request. If the connection fails after submission, the CLI reports
 an unknown outcome so the operator can inspect the state before taking action.
