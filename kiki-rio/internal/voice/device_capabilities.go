@@ -552,43 +552,6 @@ func (p *voiceAttachment) capabilityAccess() bool {
 	return p.capabilityNegotiated && p.hello && p.capabilityEnrollment.active() && !pairingRevoked(p.conn)
 }
 
-// Resolver identity comes from captured input and authenticated enrollment,
-// never from an advertised tool name or a claimed device in a publication.
-func (s *voiceService) selectCapability(id string, input, target *[16]byte, localOnly bool) (capabilitySelection, string) {
-	var local, remote []capabilitySelection
-	for p := range s.peers {
-		if !p.capabilityAccess() || p.publication == nil {
-			continue
-		}
-		device := p.capabilityEnrollment.device
-		if target != nil && device != *target {
-			continue
-		}
-		for _, definition := range p.publication.descriptors {
-			if definition["id"] != id || definition["readOnly"] != true || definition["activity_scoped"] == true {
-				continue
-			}
-			selected := capabilitySelection{p.publication, definition}
-			if target != nil || input != nil && device == *input {
-				local = append(local, selected)
-			} else if !localOnly {
-				remote = append(remote, selected)
-			}
-		}
-	}
-	if len(local) == 0 {
-		local = remote
-	}
-	switch len(local) {
-	case 0:
-		return capabilitySelection{}, "capability_unavailable"
-	case 1:
-		return local[0], ""
-	default:
-		return capabilitySelection{}, "capability_ambiguous"
-	}
-}
-
 func (s *voiceService) invokeCapability(selected capabilitySelection, conversation, operationID string, args object, settle func(string, object)) bool {
 	return s.invokeDeviceCapability(selected, conversation, operationID, args, func(result, _ string, output object) {
 		if settle != nil {
