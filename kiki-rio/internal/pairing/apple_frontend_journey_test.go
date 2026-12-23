@@ -44,6 +44,9 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 	case "protected":
 		// Exercise the normal TLS host with a fresh certificate and isolated DB.
 		db := newFixtureDB(t)
+		if err := initializeGeneral(db.db); err != nil {
+			t.Fatal(err)
+		}
 		seed := make([]byte, ed25519.SeedSize)
 		if _, err = rand.Read(seed); err != nil {
 			t.Fatal(err)

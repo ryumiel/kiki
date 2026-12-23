@@ -20,7 +20,7 @@ import (
 )
 
 var measurementEnabled = flag.Bool("training-measure", false, "enable the loopback Training PCM arrival measurement")
-var measurementTarget = flag.String("training-target", "", "literal loopback IP and port of a separately started v3 listener")
+var measurementTarget = flag.String("training-target", "", "literal loopback IP and port of a separately started Voice v4 listener")
 var measurementFiles measurementPaths
 
 type measurementPaths []string

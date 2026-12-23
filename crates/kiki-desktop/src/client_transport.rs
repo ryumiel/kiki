@@ -153,6 +153,8 @@ struct OwnedEffects {
     #[cfg(test)]
     capture_admissions: u64,
     #[cfg(all(test, any(windows, target_os = "macos")))]
+    input_admission: Option<oneshot::Sender<(String, String)>>,
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     capture_prepared: Option<Box<dyn FnOnce() + Send>>,
     #[cfg(all(test, target_os = "macos"))]
     abort_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -244,11 +246,11 @@ pub(crate) enum Command {
     InjectSamples(Vec<f32>),
     #[cfg(all(test, any(windows, target_os = "macos")))]
     InspectMedia(oneshot::Sender<Value>),
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     AwaitOutputDone(oneshot::Sender<()>),
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     AwaitPlayback(oneshot::Sender<()>),
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     DrainOutput(usize),
     #[cfg(all(test, target_os = "macos"))]
     FailInput,
@@ -844,9 +846,9 @@ struct Worker {
     last_progress: Instant,
     #[cfg(all(test, any(windows, target_os = "macos")))]
     live_metrics: LiveMetrics,
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     await_output_done: Option<oneshot::Sender<()>>,
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     await_playback: Option<oneshot::Sender<()>>,
 }
 
@@ -973,9 +975,9 @@ impl Worker {
             last_progress: now,
             #[cfg(all(test, any(windows, target_os = "macos")))]
             live_metrics: LiveMetrics::default(),
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             await_output_done: None,
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             await_playback: None,
         }
     }
@@ -1632,7 +1634,7 @@ impl Worker {
                     media.test_capture_samples(&samples);
                 }
             }
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             Command::AwaitOutputDone(reply) => {
                 if self.playback.active().is_some_and(|output| output.done) {
                     let _ = reply.send(());
@@ -1640,7 +1642,7 @@ impl Worker {
                     assert!(self.await_output_done.replace(reply).is_none());
                 }
             }
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             Command::AwaitPlayback(reply) => {
                 if self.playback.active().is_none() && self.live_metrics.completed {
                     let _ = reply.send(());
@@ -1677,7 +1679,7 @@ impl Worker {
                     }
                 }));
             }
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             Command::DrainOutput(frames) => {
                 if let Some(media) = &mut self.media {
                     media.test_drain_output(frames);
@@ -4162,6 +4164,13 @@ impl Worker {
                 self.disconnect("Rio admission reply had the wrong operation");
                 return;
             }
+            #[cfg(all(test, any(windows, target_os = "macos")))]
+            if let Some(observer) = self.owned.lock().input_admission.take() {
+                let _ = observer.send((
+                    result.to_owned(),
+                    value["reason"].as_str().unwrap_or_default().to_owned(),
+                ));
+            }
             if admission == client_input::Admission::Denied {
                 self.retire_v4_input("Rio declined input", false);
                 if self.base_definition.general
@@ -4698,7 +4707,7 @@ impl Worker {
             return;
         }
         self.playback.finished_input();
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(test, any(windows, target_os = "macos")))]
         if let Some(waiter) = self.await_output_done.take() {
             let _ = waiter.send(());
         }
@@ -4807,7 +4816,7 @@ impl Worker {
                         device.stage(json!({"stage": "playback_complete_queued", "samples": progress.cursor}));
                     }
                     self.playback.retire();
-                    #[cfg(all(test, target_os = "macos"))]
+                    #[cfg(all(test, any(windows, target_os = "macos")))]
                     if let Some(waiter) = self.await_playback.take() {
                         let _ = waiter.send(());
                     }

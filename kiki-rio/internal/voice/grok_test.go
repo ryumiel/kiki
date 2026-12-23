@@ -556,7 +556,7 @@ func TestGrokV3RejectsUnownedResponse(t *testing.T) {
 			p.reply(5)
 			f.provider(object{"type": "input_audio_buffer.committed", "event_id": tt.next, "item_id": "competing-pilot"})
 			// The provider may already be sending the unrelated reply while
-			// the service closes. None of its PCM may reach the v3 peer.
+			// the service closes. None of its PCM may reach the Voice v4 peer.
 			_ = writeRealtime(f.ctx, f.wire, object{"type": "response.created", "response": object{"id": "competing"}})
 			_ = writeRealtime(f.ctx, f.wire, responsePCM("competing", pcm))
 			p.status(nil, false, false)

@@ -381,7 +381,7 @@ func TestProtectedManagedGeneralAdapters(t *testing.T) {
 			first.status(op, false, true)
 			audio := first.read("output_audio")
 			if !bytes.Equal(outputBytes(t, audio), output) {
-				t.Fatal("unexpected v3 output PCM over the protected stream")
+				t.Fatal("unexpected Voice v4 output PCM over the protected stream")
 			}
 			f.provider(responsePartDone("fixture-reply"))
 			f.provider(responseTerminal("fixture-reply"))

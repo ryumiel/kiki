@@ -42,6 +42,21 @@ fn offline_native_peer_driver() {
         assert!(address.ip().is_loopback() && address.port() != 0);
         Endpoint::TcpV4(address)
     } else {
+        #[cfg(windows)]
+        {
+            // Only the synthetic peer can use this loopback route on Windows.
+            let endpoint = std::env::var("KIKI_RIO_CLIENT_ENDPOINT").unwrap();
+            let address: std::net::SocketAddr = endpoint
+                .strip_prefix("ws://")
+                .unwrap()
+                .strip_suffix("/voice")
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(address.ip().is_loopback() && address.port() != 0 && !endpoint.contains('%'));
+            Endpoint::TcpV4(address)
+        }
+        #[cfg(target_os = "macos")]
         Endpoint::select(
             path,
             std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
@@ -160,6 +175,7 @@ fn offline_native_peer_driver() {
     report("ready", &snapshot);
     let stdin = io::stdin();
     let mut pending_start = None;
+    let mut admission = None;
     for line in stdin.lock().lines() {
         let line = line.expect("read test command");
         assert!(line.len() <= 1024, "test command too large");
@@ -183,6 +199,11 @@ fn offline_native_peer_driver() {
                 io::stdout().flush().expect("flush pending Start result");
             }
             "start" | "press" | "release" => {
+                if op == "press" && std::env::var_os("KIKI_APPLE_VOICE_ROUTE").is_some() {
+                    let (tx, rx) = oneshot::channel();
+                    worker.owned.lock().input_admission = Some(tx);
+                    admission = Some(rx);
+                }
                 let (tx, rx) = oneshot::channel();
                 worker
                     .send(match op {
@@ -192,9 +213,20 @@ fn offline_native_peer_driver() {
                     })
                     .expect("send worker command");
                 let _ = response(rx);
+                if op == "release" {
+                    // Keep the quick press/release path. The local press result
+                    // alone does not prove Rio admitted the buffered samples.
+                    if let Some(rx) = admission.take() {
+                        let grant = rx.blocking_recv().expect("input admission channel closed");
+                        assert_eq!(
+                            grant,
+                            ("ok".into(), "input_admitted".into()),
+                            "Rio input admission"
+                        );
+                    }
+                }
                 report(op, &snapshot);
             }
-            #[cfg(target_os = "macos")]
             "samples" => {
                 let count = command["count"].as_u64().expect("sample count") as usize;
                 assert!(
@@ -207,7 +239,6 @@ fn offline_native_peer_driver() {
                 report(op, &snapshot);
             }
             "snapshot" => report(op, &snapshot),
-            #[cfg(target_os = "macos")]
             "media" | "output_done" | "played" => {
                 if op != "media" {
                     let (tx, rx) = oneshot::channel();
@@ -231,7 +262,6 @@ fn offline_native_peer_driver() {
                 );
                 io::stdout().flush().expect("flush media report");
             }
-            #[cfg(target_os = "macos")]
             "drain" => {
                 let frames = command["frames"].as_u64().expect("device frames") as usize;
                 assert!((1..=48_000).contains(&frames), "bounded device frames");
@@ -245,7 +275,6 @@ fn offline_native_peer_driver() {
                 worker.send(Command::FailInput).expect("fail input");
                 report(op, &snapshot);
             }
-            #[cfg(target_os = "macos")]
             "idle" => {
                 let state = bounded(
                     Duration::from_secs(2),
