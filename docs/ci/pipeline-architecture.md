@@ -711,8 +711,9 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
   fail the job. The build uses
   `npm --prefix desktop run build` locally and does not package the native app.
 - `contract-validation` retains ownership of root codegen regression tests,
-  generated-contract drift, schema validation, and intent-contract drift; these
-  checks are not duplicated in the frontend job.
+  generated-contract drift, and schema validation. Like `npm run validate:local`,
+  it runs `npm run test:intent-contracts` before checking the repository's intent
+  catalogs for drift. The frontend job does not repeat these checks.
 - `style`, `desktop-tests` and `desktop-ipc-boundary` are independent and do not
   restore LFS. Desktop diagnostic continuation requires successful credential
   cleanup even after a later check fails.

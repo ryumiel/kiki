@@ -34,6 +34,8 @@ async function releaseDesktopBundle() {
 
 const stages = [
   ["node-toolchain", npm("run", "validate:toolchain")],
+  ["intent-contract-tests", npm("run", "test:intent-contracts")],
+  ["intent-contract-drift", script("scripts/validate-intent-contracts.mjs")],
   ["qualification-policy", npm("run", "test:qualification")],
   ["docs-validation", npm("run", "validate:docs")],
   ["format-check", npm("run", "format:check")],
@@ -60,7 +62,6 @@ const stages = [
   ["shared-fixtures", npm("run", "test:shared-fixtures")],
   ["rio-codegen-drift", npm("run", "generate:contracts", "--", "--check")],
   ["rio-contract-validation", npm("run", "validate:contracts")],
-  ["intent-contract-drift", script("scripts/validate-intent-contracts.mjs")],
 ];
 
 function inspect(command, args) {
