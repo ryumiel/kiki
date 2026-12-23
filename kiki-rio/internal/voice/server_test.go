@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -308,6 +310,38 @@ func assertGeneralFallbackBusy(p peer, op any, request, utterance int, interrupt
 	if reply["request_id"] != float64(request) || reply["operation_id"] != op ||
 		reply["result"] != "busy" || reply["reason"] != "media_active" {
 		p.t.Fatalf("expected busy radio fallback in General: %v", reply)
+	}
+}
+
+func TestSharedClientWireCases(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "rio-voice-v4.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures struct {
+		Wire []struct {
+			ID, Direction string
+			Message       json.RawMessage
+			Valid         bool
+		} `json:"wire_cases"`
+	}
+	if err = json.Unmarshal(b, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	for _, f := range fixtures.Wire {
+		if f.Direction == "client" {
+			count++
+			t.Run(f.ID, func(t *testing.T) {
+				_, err := decode(f.Message)
+				if (err == nil) != f.Valid {
+					t.Fatalf("accepted=%v, want %v", err == nil, f.Valid)
+				}
+			})
+		}
+	}
+	if count == 0 {
+		t.Fatal("missing shared client wire cases")
 	}
 }
 
