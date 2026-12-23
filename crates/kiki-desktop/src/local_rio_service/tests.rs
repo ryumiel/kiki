@@ -310,7 +310,8 @@ async fn exercise_original(binary: &Path, listen: &str, instance: &str) -> io::R
         ));
     }
     launch_at(binary, listen).await?;
-    let voice = attach_fixture_voice(listen).await?;
+    let address = listen.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
+    let voice = timed(IO_TIMEOUT, crate::voice_fixture::attach(address)).await?;
     let canceled = preview_stop(None).await?;
     if canceled.ready.instance != instance || canceled.ready.clients.len() != 1 {
         return Err(io::Error::other(
@@ -346,23 +347,6 @@ async fn stop_fixture(listen: &str, instance: &str) -> io::Result<()> {
         ));
     }
     preview.confirm().await
-}
-
-async fn attach_fixture_voice(listen: &str) -> io::Result<BufReader<tokio::net::TcpStream>> {
-    timed(IO_TIMEOUT, async {
-        let mut voice = BufReader::new(tokio::net::TcpStream::connect(listen).await?);
-        voice
-            .write_all(b"{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n")
-            .await?;
-        let mut reply = String::new();
-        voice.read_line(&mut reply).await?;
-        let reply: Value = serde_json::from_str(&reply)?;
-        if reply["type"] != "hello_reply" {
-            return Err(io::Error::other("Fixture voice client was not admitted"));
-        }
-        Ok(voice)
-    })
-    .await
 }
 
 #[tokio::test]

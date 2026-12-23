@@ -761,6 +761,13 @@ impl Write for DeadlineSocket {
 pub(crate) struct AuthenticatedStream(Option<PairStream>);
 
 impl AuthenticatedStream {
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn set_fixture_timeout(&self, timeout: Duration) -> io::Result<()> {
+        let socket = &self.stream().get_ref().sock.tcp;
+        socket.set_nonblocking(false)?;
+        socket.set_read_timeout(Some(timeout))?;
+        socket.set_write_timeout(Some(timeout))
+    }
     pub(super) fn peer_addr(&self) -> io::Result<std::net::SocketAddr> {
         self.stream().get_ref().sock.tcp.peer_addr()
     }
@@ -941,10 +948,7 @@ pub(crate) mod tests {
                 tls.flush().unwrap();
                 line.clear();
                 stream.read_until(b'\n', &mut line).unwrap();
-                assert_eq!(
-                    line,
-                    b"{\"type\":\"hello\",\"version\":3,\"request_id\":1}\n"
-                );
+                assert_eq!(line, b"GET /voice HTTP/1.1\r\n");
             } else {
                 stream.get_mut().write_all(reply.as_bytes()).unwrap();
                 stream.get_mut().flush().unwrap();
@@ -1061,9 +1065,7 @@ pub(crate) mod tests {
         for ((address, join), expected_shared) in [(legacy, false), (shared, true)] {
             let mut stream = reconnect(address, &profile, unavailable_device_id).unwrap();
             assert_eq!(stream.shared_conversation(), expected_shared);
-            stream
-                .write_all(b"{\"type\":\"hello\",\"version\":3,\"request_id\":1}\n")
-                .unwrap();
+            stream.write_all(b"GET /voice HTTP/1.1\r\n").unwrap();
             stream.flush().unwrap();
             let mut line = Vec::new();
             let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -1164,8 +1166,8 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             assert_eq!(stream.alpn(), ProtectedRioAlpn::SharedConversation);
-            let hello = b"{\"type\":\"hello\",\"version\":3,\"request_id\":1}\n";
-            assert_eq!(stream.try_queue_plain(hello).unwrap(), hello.len());
+            let upgrade = b"GET /voice HTTP/1.1\r\n";
+            assert_eq!(stream.try_queue_plain(upgrade).unwrap(), upgrade.len());
             let mut bytes = [0_u8; 64];
             let mut read = ReadBuf::new(&mut bytes);
             poll_fn(|cx| stream.poll_read_plain(cx, &mut read))

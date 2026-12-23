@@ -64,6 +64,8 @@ mod native_client;
 mod native_media;
 #[cfg(any(windows, target_os = "macos"))]
 mod protected_rio;
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod voice_fixture;
 #[cfg(any(windows, target_os = "macos"))]
 mod rio_discovery;
 #[cfg(not(any(windows, target_os = "macos", test)))]
