@@ -453,7 +453,7 @@ when the test exits.
 
 ## Related Documentation
 
-- [`kiki-runtime/src/bridge/`](../../kiki-runtime/src/bridge/) (bridge implementation)
+- [Voice v4 PTT delivery](../../kiki-runtime/src/ptt/event_loop/direct.rs) (live input and buffered radio fallback)
 - [`kiki-runtime/src/ptt/`](../../kiki-runtime/src/ptt/) (PTT implementation)
 - [desktop-settings-and-toolchain.md](desktop-settings-and-toolchain.md)
 - [Speech Pipeline](../../kiki-speech/README.md)
