@@ -43,6 +43,7 @@ parking_lot = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
+uuid = { workspace = true }
 
 [target.'cfg(any(target_os = "ios", windows, target_os = "macos"))'.dependencies]
 getrandom = "0.3"
@@ -59,7 +60,6 @@ cpal = "0.17"
 ringbuf = "0.5.2"
 tokio-tungstenite = "0.21"
 futures-util = { workspace = true }
-uuid = { workspace = true }
 tempfile = "3"
 rubato = "0.14"
 opusic-c = "1.5"
