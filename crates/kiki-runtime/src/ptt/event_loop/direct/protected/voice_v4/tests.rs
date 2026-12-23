@@ -266,6 +266,93 @@ async fn shared_success_requires_version_accepted_before_negotiation() {
 }
 
 #[tokio::test]
+async fn peer_close_is_acknowledged_once_before_disconnect() {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for (pending, stalled) in [(false, false), (true, false), (true, true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let transport = Loopback {
+                stream: Some(TcpStream::connect(address).await.unwrap()),
+                launch: None,
+                pending: Vec::new(),
+                submitted: 0,
+            };
+            let (client, server) = tokio::join!(
+                Voice::upgrade(Box::new(transport), address, false, Arc::default()),
+                async { accept_async(listener.accept().await.unwrap().0).await }
+            );
+            let mut voice = client.unwrap();
+            let submitted = voice.submitted_bytes();
+            let mut ws = server.unwrap();
+            if pending {
+                voice.try_queue_plain(br#"{"type":"heartbeat"}"#).unwrap();
+            }
+            let frame = Some(CloseFrame {
+                code: CloseCode::Away,
+                reason: "offline".into(),
+            });
+            ws.send(Message::Close(frame.clone())).await.unwrap();
+            let mut buf = [0; 1];
+            let mut dst = ReadBuf::new(&mut buf);
+            if pending {
+                // Let the read path see Close while a permitted frame is staged.
+                let closing = poll_fn(|cx| {
+                    let result = voice.poll_read_plain(cx, &mut dst);
+                    if voice.ws.can_read() {
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(result)
+                    }
+                })
+                .await;
+                assert!(
+                    closing.is_pending(),
+                    "disconnect before submitting pending Close: {closing:?}"
+                );
+                if stalled {
+                    // Withhold the application write permit. Closing must not
+                    // take ownership of its frame or wait indefinitely for it.
+                    let started = tokio::time::Instant::now();
+                    let error = poll_fn(|cx| voice.poll_read_plain(cx, &mut dst))
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                    assert!(started.elapsed() < Duration::from_secs(1));
+                    assert_eq!(voice.submitted_bytes(), submitted);
+                    continue;
+                }
+                poll_fn(|cx| loop {
+                    match voice.try_flush_tls() {
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            std::task::ready!(voice.poll_write_ready(cx))?
+                        }
+                        result => return Poll::Ready(result),
+                    }
+                })
+                .await
+                .unwrap();
+                assert_eq!(read(&mut ws).await["type"], "heartbeat");
+            }
+            assert!(poll_fn(|cx| voice.poll_read_plain(cx, &mut dst))
+                .await
+                .is_err());
+            drop(voice);
+            assert_eq!(
+                ws.next()
+                    .await
+                    .unwrap()
+                    .expect("peer Close acknowledgement"),
+                Message::Close(frame)
+            );
+            assert_eq!(ws.get_mut().read(&mut buf).await.unwrap(), 0);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn supervised_shared_relay_recovers_publishes_and_retires_only_its_own_socket() {
     let (other, _other_retire) = RioLaunchRetirement::shared_relay_fixture();
     let source = Arc::new(|| relay::relay_fixture("fixture-core", Arc::default()));

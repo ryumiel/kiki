@@ -17,7 +17,24 @@ mod tests;
 pub(crate) struct Voice {
     socket: WebSocket<ClientStream>,
     flushing: bool,
-    closing: Option<(Instant, usize)>,
+    closing: Option<Closing>,
+}
+
+enum Closing {
+    Oversized(Instant, usize),
+    Peer(Instant),
+}
+
+// read() already queued the peer's reply. Only retry flush, never close()
+// or the application write that may have preceded the reply.
+fn flush_peer_close<S: Read + Write>(socket: &mut WebSocket<S>, deadline: Instant) -> io::Error {
+    if Instant::now() >= deadline {
+        return io::ErrorKind::TimedOut.into();
+    }
+    match socket.flush() {
+        Ok(()) => io::ErrorKind::UnexpectedEof.into(),
+        Err(error) => failure(error),
+    }
 }
 
 fn failure(error: Error) -> io::Error {
@@ -121,8 +138,11 @@ impl Voice {
             reason: "".into(),
         }));
         if code == CloseCode::Size {
-            self.closing = Some((Instant::now() + Duration::from_millis(150), 2 * wire::LIMIT));
-            return self.drain_rejected_frame();
+            self.closing = Some(Closing::Oversized(
+                Instant::now() + Duration::from_millis(150),
+                2 * wire::LIMIT,
+            ));
+            return self.finish_close();
         }
         io::ErrorKind::InvalidData.into()
     }
@@ -131,8 +151,11 @@ impl Voice {
     // can still be in flight: closing on the first WouldBlock races a TCP
     // reset on Windows. Give the peer a bounded opportunity to read Close
     // and hang up. Never dispatch a byte or block the worker during teardown.
-    fn drain_rejected_frame(&mut self) -> io::Error {
-        let (deadline, remaining) = self.closing.as_mut().expect("rejecting an oversized frame");
+    fn finish_close(&mut self) -> io::Error {
+        let (deadline, remaining) = match self.closing.as_mut().expect("closing socket") {
+            Closing::Peer(deadline) => return flush_peer_close(&mut self.socket, *deadline),
+            Closing::Oversized(deadline, remaining) => (deadline, remaining),
+        };
         let mut bytes = [0; 8192];
         while *remaining > 0 && Instant::now() < *deadline {
             if let Err(error) = self.socket.flush().map_err(failure) {
@@ -150,7 +173,7 @@ impl Voice {
 
     fn read_entry(&mut self, decoder: &Decoder) -> io::Result<Option<Value>> {
         if self.closing.is_some() {
-            return Err(self.drain_rejected_frame());
+            return Err(self.finish_close());
         }
         match self.socket.read() {
             Ok(Message::Text(text)) => wire::control(&text, self.transport().shared_conversation())
@@ -172,6 +195,10 @@ impl Voice {
                 ))
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => Ok(None),
+            Ok(Message::Close(_)) => {
+                self.closing = Some(Closing::Peer(Instant::now() + Duration::from_millis(150)));
+                Err(self.finish_close())
+            }
             Err(Error::Utf8) => Err(self.reject(CloseCode::Invalid)),
             Err(Error::Capacity(_)) => Err(self.reject(CloseCode::Size)),
             Err(Error::Protocol(_)) => Err(self.reject(CloseCode::Protocol)),

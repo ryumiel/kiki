@@ -111,6 +111,97 @@ fn ready<S: Read + Write>(ws: &mut WebSocket<S>) {
 }
 
 #[test]
+fn peer_close_retries_only_the_queued_echo_until_deadline() {
+    use tungstenite::protocol::Role;
+    struct Blocked {
+        input: io::Cursor<Vec<u8>>,
+        output: Vec<u8>,
+        blocked: bool,
+    }
+    impl Read for Blocked {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.input.read(buf)
+        }
+    }
+    impl Write for Blocked {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.blocked {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.output.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    for expires in [false, true] {
+        let stream = Blocked {
+            input: io::Cursor::new(vec![0x88, 0x02, 0x03, 0xe8]),
+            output: Vec::new(),
+            blocked: true,
+        };
+        let mut ws = WebSocket::from_raw_socket(stream, Role::Client, None);
+        let close = ws.read().unwrap();
+        assert!(matches!(close, Message::Close(Some(_))));
+        let deadline = Instant::now() + WAIT;
+        for _ in 0..2 {
+            assert_eq!(
+                flush_peer_close(&mut ws, deadline).kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+        ws.get_mut().blocked = false;
+        if expires {
+            assert_eq!(
+                flush_peer_close(&mut ws, Instant::now()).kind(),
+                io::ErrorKind::TimedOut
+            );
+            assert!(ws.get_ref().output.is_empty());
+        } else {
+            assert_eq!(
+                flush_peer_close(&mut ws, deadline).kind(),
+                io::ErrorKind::UnexpectedEof
+            );
+            let output = std::mem::take(&mut ws.get_mut().output);
+            assert_eq!(output.len(), 8); // one masked two-byte Close
+            let mut peer = WebSocket::from_raw_socket(io::Cursor::new(output), Role::Server, None);
+            assert_eq!(peer.read().unwrap(), close);
+        }
+    }
+}
+
+#[test]
+fn peer_close_is_acknowledged_once_before_disconnect() {
+    for frame in [
+        None,
+        Some(CloseFrame {
+            code: CloseCode::Away,
+            reason: "offline".into(),
+        }),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+        w.prepare_media_on_attach = false;
+        let stream = w.connect_socket().unwrap();
+        let server = thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(WAIT)).unwrap();
+            let mut ws = admit(socket, false, 5);
+            ws.close(frame.clone()).unwrap();
+            assert_eq!(
+                ws.read().expect("peer Close acknowledgement"),
+                Message::Close(frame)
+            );
+            assert_eq!(ws.get_mut().read(&mut [0; 1]).unwrap(), 0);
+        });
+        w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
+        drive(&mut w, |w| w.socket.is_none());
+        assert!(!w.hello && w.media.is_none());
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn protected_tls_reconnect_observes_until_explicit_activation() {
     let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
     for shared in [false, true] {

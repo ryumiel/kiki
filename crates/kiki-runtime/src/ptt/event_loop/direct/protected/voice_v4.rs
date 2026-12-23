@@ -266,6 +266,7 @@ struct Voice {
     admission: Arc<DesktopAdmission>,
     incoming: io::Cursor<Vec<u8>>,
     user_write: bool,
+    peer_close: Option<Pin<Box<tokio::time::Sleep>>>,
     rejecting: bool,
     draining: Option<(Pin<Box<tokio::time::Sleep>>, usize)>,
 }
@@ -361,6 +362,7 @@ impl Voice {
                         admission,
                         incoming: io::Cursor::default(),
                         user_write: false,
+                        peer_close: None,
                         rejecting: false,
                         draining: None,
                     });
@@ -402,6 +404,12 @@ impl Voice {
                 ))
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => Ok(None),
+            Ok(Message::Close(_)) => {
+                // tungstenite queued the echo. Leave any application frame
+                // with its existing writer and lease until it is submitted.
+                self.peer_close = Some(Box::pin(tokio::time::sleep(Duration::from_millis(150))));
+                Ok(None)
+            }
             Err(Error::Io(error)) => Err(error),
             Err(Error::Utf8) => Err(self.reject(CloseCode::Invalid)),
             Err(Error::Capacity(_)) => Err(self.reject(CloseCode::Size)),
@@ -432,6 +440,21 @@ impl ProtectedRioIo for Voice {
         dst: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         loop {
+            if let Some(deadline) = &mut self.peer_close {
+                use std::future::Future;
+                if deadline.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+                }
+                if self.user_write {
+                    self.ws.get_mut().reader.clone_from(cx.waker());
+                    return Poll::Pending;
+                }
+                // Flush only the automatic reply into Plain; retries submit
+                // the same bytes under the desktop admission permit.
+                self.ws.flush().map_err(io::Error::other)?;
+                std::task::ready!(self.ws.get_mut().poll_submit(cx, &self.admission))?;
+                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+            }
             if !self.user_write {
                 std::task::ready!(self.ws.get_mut().poll_submit(cx, &self.admission))?;
             }
@@ -472,6 +495,7 @@ impl ProtectedRioIo for Voice {
                     entry.push(b'\n');
                     self.incoming = io::Cursor::new(entry);
                 }
+                Ok(None) if self.peer_close.is_some() => continue,
                 Ok(None) => {
                     self.ws.flush().map_err(io::Error::other)?;
                 }
@@ -482,9 +506,15 @@ impl ProtectedRioIo for Voice {
         }
     }
     fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.peer_close.is_some() && !self.user_write {
+            return Poll::Pending;
+        }
         self.ws.get_ref().stream.poll_write_ready(cx)
     }
     fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.peer_close.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         if self.rejecting {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -504,9 +534,15 @@ impl ProtectedRioIo for Voice {
         self.ws.get_ref().stream.submitted_bytes()
     }
     fn try_flush_tls(&mut self) -> io::Result<()> {
+        if self.peer_close.is_some() && !self.user_write {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         match self.ws.get_mut().step()? {
             FrameStep::Submitted => {
                 self.user_write = false;
+                if self.peer_close.is_some() {
+                    self.ws.get_ref().reader.wake_by_ref();
+                }
                 Ok(())
             }
             FrameStep::Progress | FrameStep::WaitForSocket => Err(io::ErrorKind::WouldBlock.into()),
