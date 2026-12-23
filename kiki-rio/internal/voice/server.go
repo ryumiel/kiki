@@ -4066,7 +4066,6 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 	return nil
 }
 
-// Keep the deadline on the whole frame, including its terminating LF.
 func writeMessage(conn deliveryWriter, message object, timeout time.Duration) error {
 	return conn.writeText(message, timeout)
 }
