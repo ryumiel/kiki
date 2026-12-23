@@ -35,9 +35,9 @@ What remains open:
   `PLT_WARN_RGEN`, `PLT_WARN_LFUELLOW`, `PLT_WARN_RFUELLOW`). Approximately 40 additional
   warning controls remain unmapped — these cover engine fire, oil, hydraulic, oxygen, and canopy
   warnings, many of which are safety-critical.
-- several Group A fields are mapped but consumed only by CLI diagnostic tooling: `hyd_press_comb`,
-  `afcs_pitch`, and `master_caution` are ingested and visible in `kiki-tools` display output but
-  referenced by zero rules, prompts, or voice/AI surfaces.
+- the [kiki-cli status display](../../crates/kiki-cli/src/core_client.rs) reads the Group A
+  fields `hyd_press_comb_psi`, `afcs_pitch`, and `master_caution` when available.
+  These diagnostics have no corresponding rules, prompts, or voice/AI surfaces.
 - Group B slow systems such as electrical, hydraulics, caution lights, and related gaps still
   need reliable source coverage. Group B needs a concrete field manifest with tiers before work
   begins. Suggested breakdown: Tier 1 — approximately 10 safety-critical warnings (engine fire,

@@ -169,15 +169,115 @@ test("preserves the archive exclusion when relative paths use Windows separators
   }
 });
 
+test("omits ignored root and nested .ephemeral drafts before reading or counting inputs", () => {
+  const drafts = [".ephemeral/fixture.md", "docs/.ephemeral/a draft.md"];
+  const root = fixture({
+    ".gitignore": ".ephemeral/\n",
+    "README.md": "# Valid\n",
+    [drafts[0]]: "[draft](missing.md)\n",
+    [drafts[1]]: "[draft](missing.md)\n",
+  });
+  for (const draft of drafts)
+    execFileSync("git", ["check-ignore", draft], { cwd: root });
+
+  const { result, reads } = observeReads(() => analyzeDocPaths(root));
+  assert.deepEqual(
+    reads.map(({ requested }) => requested),
+    [path.join(root, "README.md")],
+  );
+  assert.deepEqual(result, {
+    blocking: [],
+    advisories: [],
+    files: 1,
+    checked: 0,
+  });
+  const cli = spawnSync(process.execPath, [script, "--root", root], {
+    encoding: "utf8",
+  });
+  assert.equal(cli.status, 0, cli.stdout);
+  assert.match(
+    cli.stdout,
+    /Advisory candidates checked: 0; Markdown inputs: 1;/,
+  );
+  assert.doesNotMatch(cli.stdout, /ephemeral|missing\.md/);
+});
+
+for (const [kind, rel, tracked] of [
+  ["tracked", "docs/guide.md", true],
+  ["untracked", "docs/guide.md", false],
+  ["force-tracked", ".ephemeral/guide.md", true],
+  ["unignored", "docs/.ephemeral/guide.md", false],
+  ["ignored outside .ephemeral", "local/guide.md", false],
+]) {
+  test(`keeps broken links blocking in a ${kind} guide`, () => {
+    const root = fixture({ ".gitignore": "/.ephemeral/\nlocal/\n" });
+    const file = path.join(root, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "[draft](missing.md)\n\n![image](missing.png)\n");
+    if (tracked) execFileSync("git", ["add", "-f", rel], { cwd: root });
+
+    const { result, reads } = observeReads(() => analyzeDocPaths(root));
+    assert.ok(reads.some(({ requested }) => requested === file));
+    const finding = `${rel}:1 [link] missing.md → not found`;
+    assert.deepEqual(result.blocking, [finding]);
+    assert.equal(
+      result.advisories.some((item) => item.includes("[image]")),
+      tracked,
+    );
+    const cli = spawnSync(process.execPath, [script, "--root", root], {
+      encoding: "utf8",
+    });
+    assert.equal(cli.status, 1, cli.stdout);
+    assert.ok(cli.stdout.includes(finding));
+  });
+}
+
+test("retains .ephemeral blockers when ignore lookup fails after Git listing", () => {
+  const rel = "module/.ephemeral/guide.md";
+  const root = fixture({
+    ".gitignore": ".ephemeral/\n",
+    [rel]: "[draft](missing.md)\n",
+  });
+  // Git can list a gitlink but refuses check-ignore paths inside it.
+  const oid = execFileSync("git", ["rev-parse", ":.gitignore"], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim();
+  execFileSync(
+    "git",
+    ["update-index", "--add", "--cacheinfo", `160000,${oid},module`],
+    { cwd: root },
+  );
+  assert.equal(
+    spawnSync("git", ["check-ignore", rel], { cwd: root }).status,
+    128,
+  );
+  const { result, reads } = observeReads(() => analyzeDocPaths(root));
+  assert.ok(reads.some(({ requested }) => requested === path.join(root, rel)));
+  const finding = `${rel}:1 [link] missing.md → not found`;
+  assert.deepEqual(result.blocking, [finding]);
+  const cli = spawnSync(process.execPath, [script, "--root", root], {
+    encoding: "utf8",
+  });
+  assert.equal(cli.status, 1, cli.stdout);
+  assert.ok(cli.stdout.includes(finding));
+  assert.doesNotMatch(cli.stdout, /Git tracked input unavailable/i);
+});
+
 test("runs legacy blockers without Git while valid covered references stay clean", () => {
   const withoutGit = filesystemFixture({
     "docs/guide.md": "[broken](missing.md)\n",
+    ".ephemeral/guide.md": "[draft](missing.md)\n",
   });
   const blocked = spawnSync(process.execPath, [script, "--root", withoutGit], {
     encoding: "utf8",
   });
   assert.equal(blocked.status, 1, blocked.stdout);
   assert.match(blocked.stdout, /Git tracked input unavailable/i);
+  assert.match(
+    blocked.stdout,
+    /\.ephemeral\/guide\.md.*missing\.md.*not found/i,
+  );
   assert.match(blocked.stdout, /missing\.md.*not found/i);
 
   const clean = fixture({

@@ -2,13 +2,16 @@
 
 ## Affected Modules
 
-- `crates/kiki-runtime/src/runtime/mod.rs`
+- [Runtime construction](../../crates/kiki-runtime/src/runtime/mod.rs)
+- [Runtime startup](../../crates/kiki-runtime/src/runtime/startup.rs)
 - `crates/kiki-dcs/src/dcs_bios/`
 
 ## Impact
 
 `CoreRuntime::new()` still passes `"F-14B"` to `IngestCoordinator::for_aircraft`, so BIOS control
-definitions are loaded for the F-14B at runtime. The generic aircraft definition and loader
+definitions are loaded for the F-14B at runtime. `CoreRuntime::start_core` also passes
+`"F-14B"` to `StreamBroadcaster::new` and `DcsControlCatalog::for_aircraft`, using the
+controls loaded by ingest to build the catalog. The generic aircraft definition and loader
 architecture exists, but runtime aircraft selection is not yet data-driven.
 
 ## Why It Exists
