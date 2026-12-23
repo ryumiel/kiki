@@ -81,6 +81,52 @@ type characterSession struct {
 	output     int
 }
 
+func (c *characterSession) startPlayback(output int) {
+	c.phase, c.output = "busy", output
+}
+
+func (c *characterSession) finishPlayback() bool {
+	if !c.persistent || c.phase != "drained" {
+		return false
+	}
+	c.retired.Store(int64(c.output))
+	c.phase, c.output = "ready", 0
+	return true
+}
+
+func (c *characterSession) interruptPlayback(output int) {
+	// Fence queued media but keep the ID for cancelled and character_resumed.
+	c.retired.Store(int64(output))
+	c.phase = "cancelling"
+}
+
+func (c *characterSession) resumePlayback(output int) {
+	if c.phase == "muted" && output == c.output {
+		c.phase, c.output = "ready", 0
+	}
+}
+
+func (c *characterSession) matchesCancellation(m object) bool {
+	return m["type"] == "cancelled" && c.phase == "cancelling" && m["output_id"] == float64(c.output)
+}
+
+func (c *characterSession) updatePlayback(m object, samples int, next object) bool {
+	switch {
+	case c.persistent && c.matchesCancellation(m):
+		next["type"], next["output_id"] = "character_cancelled", c.output
+		c.phase = "muted"
+	case m["type"] == "playing" && c.phase == "busy" && m["output_id"] == float64(c.output):
+		next["type"], next["output_id"] = "character_playing", c.output
+		c.phase = "playing"
+	case m["type"] == "drained" && c.phase == "playing" && m["output_id"] == float64(c.output) && m["final_samples"] == float64(samples):
+		next["type"], next["output_id"], next["final_samples"] = "character_drained", c.output, samples
+		c.phase = "drained"
+	default:
+		return false
+	}
+	return true
+}
+
 // Keep control and media ordered and fence both by the same output ID.
 type characterPacket struct {
 	control object
@@ -303,9 +349,7 @@ func (s *voiceService) characterCommand(p *voiceAttachment, cmd command) error {
 		return closed()
 	}
 	if cmd.kind == "character_resumed" && c.persistent {
-		if c.phase == "muted" && cmd.num("output_id") == c.output {
-			c.phase, c.output = "ready", 0
-		}
+		c.resumePlayback(cmd.num("output_id"))
 		return nil
 	}
 	if cmd.kind != "character_answer" || c.phase != "offered" {
@@ -334,8 +378,7 @@ func (s *voiceService) characterUpdate(e characterEvent) {
 	if m["type"] == "playing" || m["type"] == "drained" || m["type"] == "cancelled" {
 		if m["operation_id"] != p.id() || !integer(m["output_id"], 1, maxID) {
 			m = nil
-		} else if m["output_id"].(float64) <= float64(c.retired.Load()) &&
-			!(m["type"] == "cancelled" && c.phase == "cancelling" && m["output_id"] == float64(c.output)) {
+		} else if m["output_id"].(float64) <= float64(c.retired.Load()) && !c.matchesCancellation(m) {
 			return
 		}
 	}
@@ -348,20 +391,13 @@ func (s *voiceService) characterUpdate(e characterEvent) {
 		c.phase = "ready"
 		c.ready <- struct{}{}
 		p.characterState("idle")
-	case c.persistent && m["type"] == "cancelled" && c.phase == "cancelling" && m["output_id"] == float64(c.output):
-		next["type"], next["output_id"] = "character_cancelled", c.output
-		c.phase = "muted"
-	case m["type"] == "playing" && c.phase == "busy" && m["output_id"] == float64(c.output):
-		next["type"], next["output_id"] = "character_playing", c.output
-		c.phase = "playing"
-	case m["type"] == "drained" && c.phase == "playing" && m["output_id"] == float64(c.output) && m["final_samples"] == float64(p.outputSamples):
-		next["type"], next["output_id"], next["final_samples"] = "character_drained", c.output, p.outputSamples
-		c.phase = "drained"
 	default:
-		next["type"] = "character_closed"
-		if s.stopCharacter(p) != nil {
-			s.detach(p)
-			return
+		if !c.updatePlayback(m, p.outputSamples, next) {
+			next["type"] = "character_closed"
+			if s.stopCharacter(p) != nil {
+				s.detach(p)
+				return
+			}
 		}
 	}
 	if !s.shared.fitsFrame(next) {
