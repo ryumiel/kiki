@@ -673,7 +673,10 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
   behavior without maintaining namespace filters or a separate namespace
   inventory validator. Linux retains its full core coverage. Cargo's exit
   status fails the Windows step directly. The job also retains OpenXR smoke and failure
-  propagation, CLI/headless builds, ts-rs drift, Rio build and Windows IPC smoke.
+  propagation, CLI/headless builds and ts-rs drift checks. The Windows IPC smoke
+  test runs `kiki-headless` with a dedicated [Node WebSocket peer](../../scripts/ipc-smoke-peer.cjs).
+  The separate [Kiki Rio v3 workflow](../../.github/workflows/kiki-rio.yml)
+  builds and tests the Go Rio service.
   Windows CI builds all three Desktop executables in a dedicated package-only
   Cargo step. This step catches missing feature declarations that the workspace's
   unified graph can mask. The next step checks role selection using those same
@@ -939,9 +942,9 @@ the end of the job.
 Windows Checks on TORRENTNANO use the service account's
 `%LOCALAPPDATA%/Kiki/npm-cache` for npm downloads across jobs. The shared Node
 setup action logs the effective npm cache path and skips the GitHub Actions npm
-cache on this route. GitHub-hosted Windows uses the Actions npm cache keyed by
-the root and Rio lockfiles. Both routes verify the declared Node and npm versions
-and install from the lockfiles with `npm ci`.
+cache on this route. GitHub-hosted Windows Rust checks key the Actions npm
+cache on the root `package-lock.json`. Both routes verify the declared Node
+and npm versions and run `npm ci` at the repository root.
 
 Native tests check window show/hide state on the service desktop. Interactive
 presentation remains part of desktop qualification.
@@ -1166,9 +1169,10 @@ revision and downloaded tool are separate inputs.
 and npm (`packageManager`) versions. Package engine ranges state compatibility.
 Every Node job uses [the Node setup composite](../../.github/actions/setup-node/action.yml),
 which reads that manifest and runs [the shared version check](../../scripts/validate-toolchain.mjs)
-used by local aggregate validation, then prints runner platform diagnostics. A baseline change must qualify cold
-`npm ci` installs for root, Rio, and desktop, then their focused checks without
-incidental resolution changes across the separate lockfiles.
+used by local aggregate validation, then prints runner platform diagnostics.
+For a baseline change, run a cold `npm ci` at the repository root and in
+`desktop/`, then run each project's focused checks. Verify that neither
+lockfile contains incidental resolution changes.
 
 [`rust-toolchain.toml`](../../rust-toolchain.toml) owns the Rust release and local
 components. [The Rust setup composite](../../.github/actions/setup-rust/action.yml)
@@ -1179,10 +1183,11 @@ updating Cargo.lock. Formatting needs no dependency resolution.
 
 Windows generated-binding validation installs root dependencies with `npm ci`
 after workspace cleanup and before invoking the committed Biome tool. The
-existing generated-file diff remains the drift gate. npm caching stores package
-downloads, keyed by each consumer's lockfiles; it does not replace `npm ci` or
-cache `node_modules`. The Windows Rust job keys both root and Rio locks, and
-E2E keys the desktop lock. Retained Rust target and LFS caching are independent.
+existing generated-file diff remains the drift gate. The Actions npm cache
+stores package downloads; it does not replace `npm ci` or cache `node_modules`.
+Hosted Windows Rust checks use `package-lock.json` as the cache key input,
+and Shared Desktop Checks use `desktop/package-lock.json`. Retained Rust
+target and LFS caching are independent.
 
 The reviewed Node 24 Action families require Actions runner >=2.327.1; checkout
 credential use inside Docker container Actions requires >=2.329.0. The existing

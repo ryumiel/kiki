@@ -56,12 +56,13 @@ The contribution rules in this section are reviewed under the
 
 - Use Conventional Commits with `type(scope): subject` or `type: subject`; scope is optional but recommended when it adds signal.
 - Allowed types: `feat`, `fix`, `refactor`, `perf`, `style`, `test`, `docs`, `build`, `ops`, `chore`.
-- Keep the subject imperative, do not end it with a period, and keep it at or under 80 characters.
-- If you add a body, leave one blank line after the subject and wrap each body line at 80 characters.
+- Limit the full header to 80 characters, including the type, optional scope and parentheses, colon, space, and subject.
+- Use the imperative mood for the subject and omit the trailing period.
+- If you add a body, leave one blank line after the header and wrap each body line at 80 characters.
 - A blank body is only acceptable when the change is too trivial to need extra context. If the reader might ask why, what changed behavior, or what follow-up is implied, add a body.
 - Use the body for intent, behavior changes, follow-up context, or migration notes. Explain why the change exists and any behavior shifts; do not just restate file moves.
 - If you add footers, separate them from the body with one blank line. Use footers for issue links, follow-ups, or breaking-change notes.
-- The shared [`commit-msg` hook](scripts/hooks/commit-msg) enforces the header format, the no-trailing-period rule, the 80-character subject cap, the blank line after the subject, and 80-character body wrapping. It does not require a body because triviality is a judgment call.
+- The shared [`commit-msg` hook](scripts/hooks/commit-msg) enforces the header format, the 80-character limit on the full header, the no-trailing-period rule, the blank line after the header, and 80-character body wrapping. It does not require a body because triviality is a judgment call.
 
 ## Implementation and Verification
 
