@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { posix } from "node:path";
 import { test } from "node:test";
 import {
   CODE_JOBS,
@@ -310,6 +311,40 @@ test("enumeration refuses unavailable, truncated, excessive or failed output", (
         args[0] === "cat-file" ? { status: 0 } : diff,
       ),
     );
+  }
+});
+
+test("Rio selects Go and active voice contracts on main pushes and pull requests", () => {
+  const file = ".github/workflows/kiki-rio.yml";
+  const workflow = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+  const triggers = workflow.split("permissions:")[0];
+  assert.match(triggers, /^ {2}push:\s+branches: \[main\]\s+paths:/m);
+  assert.match(triggers, /^ {2}pull_request:\s+paths:/m);
+  for (const event of ["push", "pull_request"]) {
+    const block = triggers.split(`  ${event}:`)[1].split(/\n {2}\w/)[0];
+    const paths = [...block.matchAll(/^ {6}- "(.+)"$/gm)].map((m) => m[1]);
+    const selects = (path) =>
+      paths.some((glob) => posix.matchesGlob(path, glob));
+    for (const path of [
+      file,
+      "kiki-rio/internal/voice/server.go",
+      "contracts/rio-voice-v4.json",
+      "contracts/rio-voice-v4.schema.json",
+      "contracts/fixtures/rio-voice-v4.json",
+      "contracts/rio-shared-conversation-voice-v4.schema.json",
+      "contracts/rio-shared-conversation-v1.schema.json",
+      "contracts/fixtures/rio-shared-conversation-v1.json",
+    ]) {
+      assert.ok(selects(path), `${event}: ${path}`);
+    }
+    for (const path of [
+      "README.md",
+      "contracts/unified-state.schema.json",
+      "contracts/rio-voice-v3.json",
+      "contracts/fixtures/rio-voice-v3.json",
+    ]) {
+      assert.ok(!selects(path), `${event}: ${path}`);
+    }
   }
 });
 
