@@ -36,9 +36,11 @@ pub enum Payload {
 /// the existing private queue representation, never a peer text payload.
 pub fn outgoing(
     mut value: Value,
+    shared: bool,
     samples: impl FnOnce(&str) -> Option<Vec<i16>>,
 ) -> io::Result<Payload> {
     match value["type"].as_str().ok_or_else(invalid)? {
+        "manual_core_auth_begin" | "manual_core_auth_prove" if shared => return Err(invalid()),
         "input_audio" => {
             let number = |key: &str| {
                 value[key]
@@ -84,8 +86,12 @@ pub fn output(bytes: &[u8]) -> io::Result<Frame> {
 
 /// Validate the resulting control with the selected shared or plain client
 /// schema before dispatch. Message length includes all original whitespace.
-pub fn control(text: &str) -> io::Result<Value> {
-    checked_control(text, |_| true)
+pub fn control(text: &str, shared: bool) -> io::Result<Value> {
+    // The native shared validator extends the plain control set. Shared v4
+    // excludes the manual Core exchange even when its fields are valid.
+    checked_control(text, |v| {
+        !shared || v["type"] != "manual_core_auth_challenge"
+    })
 }
 
 /// Apply a wire schema before adapting the hello to the local state machine.
@@ -161,6 +167,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manual_core_authorization_is_plain_only() {
+        let challenge =
+            json!({"type":"manual_core_auth_challenge","request_id":1,"nonce":"01".repeat(32)})
+                .to_string();
+        assert!(control(&challenge, false).is_ok());
+        assert!(control(&challenge, true).is_err());
+        for message in [
+            json!({"type":"manual_core_auth_begin","request_id":1}),
+            json!({"type":"manual_core_auth_prove","request_id":2,"proof":"01".repeat(32)}),
+        ] {
+            assert!(outgoing(message.clone(), false, |_| None).is_ok());
+            assert!(outgoing(message, true, |_| None).is_err());
+        }
+    }
+
+    #[test]
     fn strict_text_and_authority() {
         for text in [
             r#"{"type":"output_audio"}"#,
@@ -169,13 +191,13 @@ mod tests {
             "[]",
             "{}{}",
         ] {
-            assert!(control(text).is_err());
+            assert!(control(text, false).is_err());
         }
         let mut text = r#"{"type":"transcript","text":"한"}"#.to_string();
         text.push_str(&" ".repeat(LIMIT - text.len()));
-        assert!(control(&text).is_ok());
+        assert!(control(&text, false).is_ok());
         text.push(' ');
-        assert!(control(&text).is_err());
+        assert!(control(&text, false).is_err());
         assert!(resource("192.0.2.1:99".parse().unwrap(), false).is_err());
         assert_eq!(
             resource("[::1]:99".parse().unwrap(), false).unwrap(),

@@ -267,6 +267,7 @@ struct Voice {
     incoming: io::Cursor<Vec<u8>>,
     user_write: bool,
     rejecting: bool,
+    draining: Option<(Pin<Box<tokio::time::Sleep>>, usize)>,
 }
 
 /// Compile the selected directional schema once, resolving every dependency
@@ -361,6 +362,7 @@ impl Voice {
                         incoming: io::Cursor::default(),
                         user_write: false,
                         rejecting: false,
+                        draining: None,
                     });
                 }
             }
@@ -374,6 +376,12 @@ impl Voice {
                 reason: "".into(),
             }));
             self.rejecting = true;
+            if code == CloseCode::Size {
+                self.draining = Some((
+                    Box::pin(tokio::time::sleep(Duration::from_millis(150))),
+                    2 * wire::LIMIT,
+                ));
+            }
         }
         io::ErrorKind::InvalidData.into()
     }
@@ -428,16 +436,25 @@ impl ProtectedRioIo for Voice {
                 std::task::ready!(self.ws.get_mut().poll_submit(cx, &self.admission))?;
             }
             if self.rejecting {
-                // A frame-size failure leaves unread TCP bytes behind. On
-                // Windows dropping that socket can reset the connection and
-                // erase the Close we just submitted. Consume at most one
-                // window of immediately available plaintext, never wait for it.
-                let mut bytes = [0; 8192];
-                for _ in 0..=wire::LIMIT / bytes.len() {
-                    let mut dst = ReadBuf::new(&mut bytes);
-                    if !matches!(self.ws.get_mut().stream.poll_read_plain(cx, &mut dst), Poll::Ready(Ok(())) if !dst.filled().is_empty())
-                    {
-                        break;
+                // Frame-size rejection occurs before reading the payload.
+                // A TCP reset can erase the submitted Close on Windows if
+                // we tear down while the payload is still arriving. Bound
+                // both discard work and time, including across Pending.
+                if let Some((deadline, remaining)) = &mut self.draining {
+                    use std::future::Future;
+                    let mut bytes = [0; 8192];
+                    while *remaining > 0 && deadline.as_mut().poll(cx).is_pending() {
+                        let n = bytes.len().min(*remaining);
+                        let mut dst = ReadBuf::new(&mut bytes[..n]);
+                        let result = std::task::ready!(self
+                            .ws
+                            .get_mut()
+                            .stream
+                            .poll_read_plain(cx, &mut dst));
+                        if result.is_err() || dst.filled().is_empty() {
+                            break;
+                        }
+                        *remaining -= dst.filled().len();
                     }
                 }
                 return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
@@ -471,7 +488,11 @@ impl ProtectedRioIo for Voice {
         if self.rejecting {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let message = match wire::outgoing(serde_json::from_slice(bytes)?, decode_pcm)? {
+        let message = match wire::outgoing(
+            serde_json::from_slice(bytes)?,
+            self.alpn() == ProtectedRioAlpn::SharedConversation,
+            decode_pcm,
+        )? {
             Payload::Text(text) => Message::Text(text),
             Payload::Binary(data) => Message::Binary(data),
         };

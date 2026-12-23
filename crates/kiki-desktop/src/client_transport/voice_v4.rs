@@ -17,6 +17,7 @@ mod tests;
 pub(crate) struct Voice {
     socket: WebSocket<ClientStream>,
     flushing: bool,
+    closing: Option<(Instant, usize)>,
 }
 
 fn failure(error: Error) -> io::Error {
@@ -77,10 +78,14 @@ impl Voice {
         Ok(Self {
             socket,
             flushing: false,
+            closing: None,
         })
     }
 
     pub(super) fn write_entry(&mut self, entry: &[u8]) -> io::Result<usize> {
+        if self.closing.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         // tungstenite owns the message after WouldBlock. Keep the worker's
         // entry marked started until flush succeeds so cleanup cannot drop
         // or resubmit a partially written request.
@@ -90,15 +95,16 @@ impl Voice {
             return Ok(entry.len());
         }
         let value = serde_json::from_slice(entry)?;
-        let message = match wire::outgoing(value, |encoded| {
-            let bytes = STANDARD.decode(encoded).ok()?;
-            let (samples, rest) = bytes.as_chunks::<2>();
-            rest.is_empty()
-                .then(|| samples.iter().copied().map(i16::from_le_bytes).collect())
-        })? {
-            Payload::Text(text) => Message::Text(text),
-            Payload::Binary(bytes) => Message::Binary(bytes),
-        };
+        let message =
+            match wire::outgoing(value, self.transport().shared_conversation(), |encoded| {
+                let bytes = STANDARD.decode(encoded).ok()?;
+                let (samples, rest) = bytes.as_chunks::<2>();
+                rest.is_empty()
+                    .then(|| samples.iter().copied().map(i16::from_le_bytes).collect())
+            })? {
+                Payload::Text(text) => Message::Text(text),
+                Payload::Binary(bytes) => Message::Binary(bytes),
+            };
         match self.socket.send(message).map_err(failure) {
             Ok(()) => Ok(entry.len()),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -115,21 +121,39 @@ impl Voice {
             reason: "".into(),
         }));
         if code == CloseCode::Size {
-            // Discard only already queued plaintext. Unread frame bytes can
-            // otherwise turn a submitted Close into a TCP reset on Windows.
-            let mut bytes = [0; 8192];
-            for _ in 0..=wire::LIMIT / bytes.len() {
-                if !matches!(self.socket.get_mut().read(&mut bytes), Ok(n) if n > 0) {
-                    break;
-                }
+            self.closing = Some((Instant::now() + Duration::from_millis(150), 2 * wire::LIMIT));
+            return self.drain_rejected_frame();
+        }
+        io::ErrorKind::InvalidData.into()
+    }
+
+    // tungstenite rejects an excessive length at the header. Its payload
+    // can still be in flight: closing on the first WouldBlock races a TCP
+    // reset on Windows. Give the peer a bounded opportunity to read Close
+    // and hang up. Never dispatch a byte or block the worker during teardown.
+    fn drain_rejected_frame(&mut self) -> io::Error {
+        let (deadline, remaining) = self.closing.as_mut().expect("rejecting an oversized frame");
+        let mut bytes = [0; 8192];
+        while *remaining > 0 && Instant::now() < *deadline {
+            if let Err(error) = self.socket.flush().map_err(failure) {
+                return error;
+            }
+            let n = bytes.len().min(*remaining);
+            match self.socket.get_mut().read(&mut bytes[..n]) {
+                Ok(0) => break,
+                Ok(count) => *remaining -= count,
+                Err(error) => return error,
             }
         }
         io::ErrorKind::InvalidData.into()
     }
 
     fn read_entry(&mut self, decoder: &Decoder) -> io::Result<Option<Value>> {
+        if self.closing.is_some() {
+            return Err(self.drain_rejected_frame());
+        }
         match self.socket.read() {
-            Ok(Message::Text(text)) => wire::control(&text)
+            Ok(Message::Text(text)) => wire::control(&text, self.transport().shared_conversation())
                 .ok()
                 .filter(|value| decoder.accepts_control(value))
                 .map(Some)

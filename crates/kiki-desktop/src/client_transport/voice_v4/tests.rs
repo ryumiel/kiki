@@ -147,6 +147,101 @@ fn protected_tls_reconnect_observes_until_explicit_activation() {
 }
 
 #[test]
+fn shared_frontend_rejects_manual_core_challenge_with_protocol_close() {
+    let (addr, stream, server) = crate::protected_rio::tests::voice_v4_pair(true, |tls| {
+        let mut ws = admit(tls, true, 1);
+        send(
+            &mut ws,
+            json!({"type":"manual_core_auth_challenge","request_id":1,"nonce":"01".repeat(32)}),
+        );
+        assert!(
+            matches!(ws.read(), Ok(Message::Close(Some(frame))) if frame.code == CloseCode::Protocol)
+        );
+    });
+    let mut w = worker(Endpoint::ProtectedV3(addr, Default::default()));
+    w.prepare_media_on_attach = false;
+    w.attach_voice_v4(
+        ClientStream::Protected(Box::new(stream)),
+        Instant::now() + WAIT,
+    )
+    .unwrap();
+    let Some(ClientStream::Voice(ws)) = w.socket.as_mut() else {
+        panic!("expected upgraded socket")
+    };
+    for request in [
+        json!({"type":"manual_core_auth_begin","request_id":1}),
+        json!({"type":"manual_core_auth_prove","request_id":2,"proof":"01".repeat(32)}),
+    ] {
+        assert_eq!(
+            ws.write_entry(&serde_json::to_vec(&request).unwrap())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+    drive(&mut w, |w| w.socket.is_none());
+    assert!(w.media.is_none());
+    server.join().unwrap();
+}
+
+#[test]
+fn plain_transport_preserves_manual_core_exchange_for_eligible_attachments() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+    w.prepare_media_on_attach = false;
+    let stream = w.connect_socket().unwrap();
+    let server = thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        let mut ws = tungstenite::accept(socket).unwrap();
+        let hello = read(&mut ws);
+        send(
+            &mut ws,
+            json!({"type":"hello_reply","version":4,"mode":"dcs","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        send(
+            &mut ws,
+            json!({"type":"status","mode":"dcs","operation_id":null,"core":"ready",
+            "provider":"unavailable","input_active":false,"output_active":false,"reason":"connected"}),
+        );
+        assert_eq!(read(&mut ws)["type"], "manual_core_auth_begin");
+        send(
+            &mut ws,
+            json!({"type":"manual_core_auth_challenge","request_id":2,"nonce":"01".repeat(32)}),
+        );
+        assert_eq!(read(&mut ws)["type"], "manual_core_auth_prove");
+    });
+    w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
+    drive(&mut w, |w| w.v3.status_seen);
+    let Some(ClientStream::Voice(ws)) = w.socket.as_mut() else {
+        panic!("expected upgraded socket")
+    };
+    let decoder = w.decoder.as_ref().unwrap();
+    ws.write_entry(br#"{"type":"manual_core_auth_begin","request_id":2}"#)
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        assert!(Instant::now() < deadline);
+        match ws.read_entry(decoder) {
+            Ok(Some(value)) => {
+                assert_eq!(value["type"], "manual_core_auth_challenge");
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::yield_now(),
+            other => panic!("expected challenge: {other:?}"),
+        }
+    }
+    ws.write_entry(
+        &serde_json::to_vec(
+            &json!({"type":"manual_core_auth_prove","request_id":3,"proof":"01".repeat(32)}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    server.join().unwrap();
+}
+
+#[test]
 fn managed_pending_reconnect_uses_new_cursor_and_bounds_upload() {
     let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -321,11 +416,48 @@ fn explicit_loopback_rejects_old_or_oversized_hello_without_opening_audio() {
             "version":3,"result":"ok","mode":"general","reason":"version_accepted"}),
                 );
             }
-            assert!(matches!(ws.read(), Ok(Message::Close(Some(frame))) if frame.code == expected));
+            let close = ws.read();
+            assert!(
+                matches!(&close, Ok(Message::Close(Some(frame))) if frame.code == expected),
+                "expected {expected:?}, received {close:?}"
+            );
         });
         w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
         drive(&mut w, |w| w.socket.is_none());
         assert!(w.media.is_none() && !w.hello);
         server.join().unwrap();
     }
+}
+
+#[test]
+fn excessive_header_closes_before_delayed_payload_and_never_dispatches_it() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+    let stream = w.connect_socket().unwrap();
+    let (resume, delayed) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        let mut ws = tungstenite::accept(socket).unwrap();
+        assert_eq!(read(&mut ws)["version"], 4);
+        let mut header = vec![0x81, 127];
+        header.extend_from_slice(&(wire::LIMIT as u64 + 1).to_be_bytes());
+        ws.get_mut().write_all(&header).unwrap();
+        delayed.recv_timeout(WAIT).unwrap();
+        ws.get_mut()
+            .write_all(&vec![b' '; wire::LIMIT + 1])
+            .unwrap();
+        assert!(
+            matches!(ws.read(), Ok(Message::Close(Some(frame))) if frame.code == CloseCode::Size)
+        );
+    });
+    w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
+    drive(
+        &mut w,
+        |w| matches!(&w.socket, Some(ClientStream::Voice(ws)) if ws.closing.is_some()),
+    );
+    resume.send(()).unwrap();
+    drive(&mut w, |w| w.socket.is_none());
+    assert!(w.media.is_none() && !w.hello);
+    server.join().unwrap();
 }
