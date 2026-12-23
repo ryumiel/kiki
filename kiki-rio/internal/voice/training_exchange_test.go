@@ -3,6 +3,8 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
@@ -24,7 +27,24 @@ func fallonSource(t *testing.T) *memory.Source {
 func lessonSource(t *testing.T, legacy bool) *memory.Source {
 	t.Helper()
 	src := stationFiles(t, "fallon", "ordinary")
-	for _, path := range []string{"common.md", "instructor.md", "lessons/intro/guidance.md", "assessment/rubric.md", "curriculum.md", "lessons/intro/material.md"} {
+	for _, doc := range lessonDocuments(t, legacy) {
+		dest := filepath.Join(src.Root, doc.path)
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			t.Fatal(err)
+		}
+		memoryWrite(t, dest, doc.text)
+	}
+	memoryGit(t, src.Root, "init", "-q", "-b", "main")
+	memoryGit(t, src.Root, "add", ".")
+	memoryGit(t, src.Root, "commit", "-qm", "lesson")
+	grantInstructions(t, src, "training", fallonInstructions()...)
+	return src
+}
+
+func lessonDocuments(t *testing.T, legacy bool) []gitDocument {
+	t.Helper()
+	var docs []gitDocument
+	for i, path := range []string{"common.md", "instructor.md", "lessons/intro/guidance.md", "assessment/rubric.md", "curriculum.md", "lessons/intro/material.md"} {
 		from := filepath.Join("../../training/fallon", path)
 		if path == "lessons/intro/material.md" {
 			from = "../../../docs/specs/radio-training-fallon-departure.md"
@@ -36,17 +56,9 @@ func lessonSource(t *testing.T, legacy bool) *memory.Source {
 		if legacy && path == "lessons/intro/material.md" {
 			data = append(data, []byte("\n**Tower clearance:** “"+sampleClearance+"”\n\n**Coach:** “"+sampleCompletion+"”\n")...)
 		}
-		dest := filepath.Join(src.Root, path)
-		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-			t.Fatal(err)
-		}
-		memoryWrite(t, dest, string(data))
+		docs = append(docs, gitDocument{path, strings.Repeat(strconv.Itoa(i+1), 40), string(data)})
 	}
-	memoryGit(t, src.Root, "init", "-q", "-b", "main")
-	memoryGit(t, src.Root, "add", ".")
-	memoryGit(t, src.Root, "commit", "-qm", "lesson")
-	grantInstructions(t, src, "training", fallonInstructions()...)
-	return src
+	return docs
 }
 
 type lessonFrontendListener struct {
@@ -415,18 +427,26 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 	}()
 
-	src := fallonSource(t)
-
-	primary, _ := changeRepositories(t)
-	saveGeneralNickname(t, primary)
-	if intent == "partial" {
-		for _, name := range []string{"a.md", "b.md", "c.md"} {
-			memoryWrite(t, filepath.Join(src.Root, name), "checkpoint "+name)
+	var reg *memory.Registry
+	var src, primary *memory.Source
+	var before string
+	var withdrawal *setupWithdrawal
+	if intent == "forget-during-setup" {
+		reg, withdrawal = newSetupWithdrawal(t)
+	} else {
+		src = fallonSource(t)
+		primary, _ = changeRepositories(t)
+		saveGeneralNickname(t, primary)
+		if intent == "partial" {
+			for _, name := range []string{"a.md", "b.md", "c.md"} {
+				memoryWrite(t, filepath.Join(src.Root, name), "checkpoint "+name)
+			}
+			memoryGit(t, src.Root, "add", ".")
+			memoryGit(t, src.Root, "commit", "-qm", "comparison")
 		}
-		memoryGit(t, src.Root, "add", ".")
-		memoryGit(t, src.Root, "commit", "-qm", "comparison")
+		reg = memoryFixture(t, src, primary)
+		before = memoryGit(t, primary.Root, "rev-parse", "HEAD")
 	}
-	reg := memoryFixture(t, src, primary)
 	if intent == "partial" {
 		reg.Limits.Hits = 2
 	}
@@ -457,7 +477,6 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	}
 	const freshClearance = "Gunfighter eleven, Navy Fallon Tower. Wind three zero zero at eight knots. Runway three one left, cleared for takeoff. After departure fly heading zero four zero and contact Departure on three six zero decimal two."
 	var lessonCalls, assessments, deliveries, replayDecisions atomic.Int32
-	before := memoryGit(t, primary.Root, "rev-parse", "HEAD")
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		if standalone {
 			return lessonFrontendListener{ln, t.Context()}
@@ -877,6 +896,21 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				case data.Result.Text == "Call me Indigo":
 					return object{"tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary"}`, "line": ""}, nil
 				case strings.Contains(data.Result.Text, "ordinary"):
+					if withdrawal != nil {
+						if !strings.Contains(input, "Call me Indigo") || !activitySourcesValid(ctx) {
+							t.Error("expected live nickname in pending comparison")
+						}
+						result, err := adapter.setup.runClientActivityModel(ctx, instructions, input, schema, nil)
+						if ctx.Err() != nil || activitySourcesValid(ctx) {
+							t.Error("expected withdrawal with live model context")
+						}
+						select {
+						case withdrawal.finished <- err:
+						case <-adapter.ctx.Done():
+							t.Error("comparison did not finish before fixture deadline")
+						}
+						return result, err
+					}
 					return adapter.setup.runClientActivityModel(ctx, instructions, input, schema, nil)
 				default:
 					t.Error("unexpected comparison result", input)
@@ -1115,12 +1149,14 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		return
 	}
 	if compare {
-		checkMemoryAdapter(t, adapter, reg, intent == "forget-during-setup")
-		if intent == "compare" {
-			play()
-			send(2, "again")
-			play()
+		if withdrawal != nil {
+			withdrawal.check(t, adapter, reg)
+			return
 		}
+		checkMemoryAdapter(t, adapter)
+		play()
+		send(2, "again")
+		play()
 		return
 	}
 	if intent == "empty" || intent == "partial" || limit != 0 {
@@ -1356,9 +1392,92 @@ func TestTrainingReviewProviderEvents(t *testing.T) {
 	}
 }
 
+type setupWithdrawal struct {
+	g        *gitRequests
+	note     gitDocument
+	finished chan error
+}
+
+// A saved nickname and the lesson are already present at registration.
+// Keep Git process startup out of the interval between update and ACK.
+func newSetupWithdrawal(t *testing.T) (*memory.Registry, *setupWithdrawal) {
+	t.Helper()
+	g := newGitRequests(t)
+	src := stationFiles(t, "fallon", "ordinary")
+	gitDirectory(t, src)
+	grantInstructions(t, src, "training", fallonInstructions()...)
+	p := stationFiles(t, "personal", "Call me Indigo")
+	p.Kind, p.Permission = "primary", "read_write"
+	gitDirectory(t, p)
+	lesson, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	r := g.openSources(memoryConfig(t, src, p), map[string]string{src.ID: lesson, p.ID: base})
+	g.Expect(src.Root, 1, "commit\n", "cat-file", "-t", lesson)
+	for _, doc := range lessonDocuments(t, false) {
+		g.document(src.Root, lesson, doc)
+	}
+	guide := gitDocument{"guide.md", strings.Repeat("7", 40), "# Station\n\n## Lobby\nordinary\n"}
+	note := gitDocument{"guide.md", strings.Repeat("1", 40), "# Station\n\n## Lobby\nCall me Indigo\n"}
+	g.search(src.Root, lesson, false, guide)
+	g.search(p.Root, base, true, note)
+	g.read(p.Root, base, note)
+	g.enumerate(src.Root, lesson, true, guide)
+	g.read(src.Root, lesson, guide)
+	g.Expect(p.Root, 1, "commit\n", "cat-file", "-t", base)
+	g.Expect(src.Root, 2, "commit\n", "cat-file", "-t", lesson)
+	return r, &setupWithdrawal{g, note, make(chan error, 1)}
+}
+
+func (w *setupWithdrawal) check(t *testing.T, f *setupFixture, reg *memory.Registry) {
+	t.Helper()
+	select {
+	case f.wire = <-f.peers:
+		defer f.wire.CloseNow()
+	case <-f.ctx.Done():
+		t.Fatal("no model connection")
+	}
+	kind, raw, err := f.wire.Read(f.ctx)
+	var update object
+	if err != nil || kind != websocket.MessageText || json.Unmarshal(raw, &update) != nil || update["type"] != "session.update" {
+		t.Fatal("expected session.update", err)
+	}
+	session := update["session"].(object)
+	instructions := session["instructions"].(string)
+	if strings.Contains(instructions, "Indigo") || strings.Contains(instructions, "ordinary") {
+		t.Fatal("lookup text in session.update")
+	}
+	g := w.g
+	g.Check()
+	p := reg.Sources[1]
+	g.Expect(p.Root, 1, "commit\n", "cat-file", "-t", p.Baseline())
+	job := admittedJob(t, reg, "forget-during-setup")
+	g.enumerate(p.Root, job.Base(), true, w.note)
+	edited := editedGuide()
+	next := strings.Repeat("c", 40)
+	g.publication(job, memory.Edit{Action: "forget", Original: "Call me Indigo"}, w.note, edited, next, edited.entry())
+	if result := saveMemory(f.ctx, job, `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed || p.Baseline() != next {
+		t.Fatal(result)
+	}
+	g.Check()
+	f.provider(object{"type": "session.updated", "session": session})
+	// Read the wire directly: the normal command watcher also closes its
+	// channel on malformed frames, cancellation and other read failures.
+	_, _, err = f.wire.Reader(f.ctx)
+	if !errors.Is(err, io.EOF) {
+		t.Fatal("expected model EOF without another command", err)
+	}
+	select {
+	case err := <-w.finished:
+		if err != errPrivateTextTask || f.ctx.Err() != nil {
+			t.Fatal("expected rejection after successful setup", err, f.ctx.Err())
+		}
+	case <-f.ctx.Done():
+		t.Fatal("model did not retire")
+	}
+}
+
 // Drive the production isolated Activity adapter through a local WebSocket.
 // The acknowledgment separates the two source-bearing write boundaries.
-func checkMemoryAdapter(t *testing.T, f *setupFixture, reg *memory.Registry, withdraw bool) {
+func checkMemoryAdapter(t *testing.T, f *setupFixture) {
 	t.Helper()
 	f.watch(f.peers)
 	session := f.wsCommand("session.update")["session"].(object)
@@ -1366,23 +1485,7 @@ func checkMemoryAdapter(t *testing.T, f *setupFixture, reg *memory.Registry, wit
 	if strings.Contains(instructions, "Indigo") || strings.Contains(instructions, "ordinary") {
 		t.Fatal("lookup text in session instructions")
 	}
-	if withdraw {
-		if result := saveMemory(t.Context(), admittedJob(t, reg, "forget-during-setup"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed {
-			t.Fatal(result)
-		}
-	}
 	f.provider(object{"type": "session.updated", "session": session})
-	if withdraw {
-		select {
-		case frame, ok := <-f.commands:
-			if ok {
-				t.Fatal("withdrawn passage reached provider", frame["type"])
-			}
-		case <-f.ctx.Done():
-			t.Fatal("model connection did not retire")
-		}
-		return
-	}
 	frame := f.wsCommand("response.create")
 	input := frame["response"].(object)["input"].([]any)[0].(object)["content"].([]any)[0].(object)["text"].(string)
 	for _, want := range []string{"Call me Indigo", "ordinary", "memories/", "guide.md"} {
