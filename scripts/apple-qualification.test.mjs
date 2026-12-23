@@ -17,7 +17,10 @@ import test from "node:test";
 import timers, { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { runOwnedCommand } from "./apple-command.mjs";
-import { nativeSmoke } from "./apple-native-smoke.mjs";
+import {
+  nativeSmoke,
+  validateRuntimeResources,
+} from "./apple-native-smoke.mjs";
 import {
   desktopTestArtifact,
   IGNORED,
@@ -1032,48 +1035,24 @@ test("runtime input fixtures preserve valid contents and reject one corrupted re
       }),
     ],
   ];
-  // RawIntentEntry and DirectCommand numeric kinds, including u8 sequences.
-  const numericFields = [
-    ["cooldown_seconds", "18446744073709551615"],
-    ["vaicom_message_id", "4294967295"],
-    ["direct_command.device", "4294967295"],
-    ["direct_command.command", "4294967295"],
-    ["sequence", "255"],
-    ["key_sequence", "255"],
-  ];
-  for (const [field, maximum] of numericFields) {
-    const contentsFor = (raw) => {
-      const value = structuredClone(catalog);
-      const intent = value.intents[0];
-      if (field.startsWith("direct_command.")) {
-        intent.direct_command = { device: 0, command: 0, value: -1.5 };
-        intent.direct_command[field.split(".")[1]] = JSON.rawJSON(raw);
-      } else {
-        intent[field] = field.endsWith("sequence")
-          ? [JSON.rawJSON(raw)]
-          : JSON.rawJSON(raw);
-      }
-      return JSON.stringify(value);
-    };
-    for (const raw of ["0", maximum]) {
-      const fixture = resourceFixture();
-      writeFileSync(join(fixture, resources[2]), contentsFor(raw));
-      assert.equal(
-        (
-          await nativeSmoke({
-            name: `valid-${field}-${raw}`,
-            executable: process.execPath,
-            args: ["-e", source],
-            workspace: fixture,
-            diagnostics,
-            timeoutMs: 2000,
-          })
-        ).success,
-        true,
-      );
-    }
-    for (const raw of ["-1", String(BigInt(maximum) + 1n), "1.5", "1.0", "1e0"])
-      cases.push([resources[2], contentsFor(raw)]);
+  const { valid, invalid } = numericResourceCases(catalog);
+  cases.push(...invalid);
+  for (const [name, contents] of valid) {
+    const fixture = resourceFixture();
+    writeFileSync(join(fixture, resources[2]), contents);
+    assert.equal(
+      (
+        await nativeSmoke({
+          name,
+          executable: process.execPath,
+          args: ["-e", source],
+          workspace: fixture,
+          diagnostics,
+          timeoutMs: 2000,
+        })
+      ).success,
+      true,
+    );
   }
   for (const [index, [resource, contents]] of cases.entries()) {
     await t.test(`${index}: reject ${resource}`, async () => {
@@ -1107,6 +1086,63 @@ test("runtime input fixtures preserve valid contents and reject one corrupted re
         false,
       );
     });
+  }
+});
+
+function numericResourceCases(catalog) {
+  const valid = [],
+    invalid = [];
+  const numericFields = [
+    ["cooldown_seconds", "4294967295"],
+    ["vaicom_message_id", "4294967295"],
+    ["direct_command.device", "4294967295"],
+    ["direct_command.command", "4294967295"],
+    ["sequence", "255"],
+    ["key_sequence", "255"],
+  ];
+  for (const [field, maximum] of numericFields) {
+    const contentsFor = (raw) => {
+      const value = structuredClone(catalog);
+      const intent = value.intents[0];
+      if (raw === undefined) {
+        delete intent[field];
+      } else if (field.startsWith("direct_command.")) {
+        intent.direct_command = { device: 0, command: 0, value: -1.5 };
+        intent.direct_command[field.split(".")[1]] = JSON.rawJSON(raw);
+      } else {
+        intent[field] = field.endsWith("sequence")
+          ? [JSON.rawJSON(raw)]
+          : JSON.rawJSON(raw);
+      }
+      return JSON.stringify(value);
+    };
+    for (const raw of ["0", maximum])
+      valid.push([`valid-${field}-${raw}`, contentsFor(raw)]);
+    if (field === "cooldown_seconds") {
+      valid.push(["valid-cooldown-86401", contentsFor("86401")]);
+      valid.push(["valid-cooldown-omitted", contentsFor(undefined)]);
+      invalid.push([resources[2], contentsFor("18446744073709551615")]);
+    }
+    for (const raw of ["-1", String(BigInt(maximum) + 1n), "0.5", "1.0", "1e0"])
+      invalid.push([resources[2], contentsFor(raw)]);
+  }
+  return { valid, invalid };
+}
+
+test("runtime resource numeric bounds before POSIX process launch", (t) => {
+  const fixture = resourceFixture();
+  t.after(() => rmSync(fixture, { recursive: true }));
+  const path = join(fixture, resources[2]);
+  const { valid, invalid } = numericResourceCases(
+    JSON.parse(readFileSync(path, "utf8")),
+  );
+  for (const [name, contents] of valid) {
+    writeFileSync(path, contents);
+    assert.doesNotThrow(() => validateRuntimeResources(fixture), name);
+  }
+  for (const [, contents] of invalid) {
+    writeFileSync(path, contents);
+    assert.throws(() => validateRuntimeResources(fixture), /common\/atc.json/);
   }
 });
 

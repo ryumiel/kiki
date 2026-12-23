@@ -72,6 +72,8 @@
           },
           "vaicom_message_id": {
             "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
             "description": "Canonical VAICOM message numeric ID"
           },
           "routing_category": {
@@ -97,6 +99,8 @@
           },
           "cooldown_seconds": {
             "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
             "description": "Cooldown period in seconds before intent can be triggered again"
           },
           "recipient_type": {
@@ -143,8 +147,16 @@
           "direct_command": {
             "type": "object",
             "properties": {
-              "device": { "type": "integer" },
-              "command": { "type": "integer" },
+              "device": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "command": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
               "value": { "type": "number" }
             },
             "required": ["device", "command", "value"],
@@ -195,9 +207,12 @@
       "then": {
         "properties": {
           "intents": {
+            "type": "array",
             "items": {
+              "type": "object",
               "properties": {
                 "id": {
+                  "type": "string",
                   "pattern": "^JESTER\\.[A-Z0-9_]+$"
                 }
               }
@@ -217,9 +232,12 @@
       "then": {
         "properties": {
           "intents": {
+            "type": "array",
             "items": {
+              "type": "object",
               "properties": {
                 "id": {
+                  "type": "string",
                   "pattern": "^COMMS\\.[A-Z0-9_]+$"
                 }
               }
