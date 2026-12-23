@@ -33,7 +33,7 @@ validation, revision tokens and application results belong to
 - Observed occurrence reducer, Binding and final-dispatch authority in
   `mission_context.rs`; [wire and transition semantics](../../../docs/ipc/core-rio.md#observed-mission-context)
   remain with the IPC owner.
-- `ControlCatalog` and subscription `ControlValue` in `control_catalog.rs`
+- `ControlCatalog` and raw `ControlValue` in `control_catalog.rs`
 - Bounded captured-radio ledger, monotonic capture IDs and opaque history/replay
   cursor state in `transcript/radio.rs`, consumed under the WorldModel lock;
   [radio history IPC](../../../docs/ipc/core-rio.md#captured-radio-history-and-replay)

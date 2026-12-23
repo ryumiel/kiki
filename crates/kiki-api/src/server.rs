@@ -31,7 +31,6 @@ use kiki_core::config_registry::NetworkConfig;
 use super::stream::{StreamBroadcaster, StreamRegistrationError};
 use crate::runtime_trait::ApiRuntime;
 use crate::state_contract::{comms_response_data, CommsResponseData};
-use crate::subscriptions::SubscriptionError;
 use crate::world_model::{
     SourceStatus, WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS,
     SOURCE_VAICOM_STATE,
@@ -124,19 +123,6 @@ pub struct UnifiedStateResponse {
 struct StreamQuery {
     subscribe: Option<String>,
     client_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SubscriptionQuery {
-    client_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct SubscriptionUpdateRequest {
-    #[serde(default)]
-    subscribe: Vec<String>,
-    #[serde(default)]
-    unsubscribe: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -255,7 +241,6 @@ pub async fn serve_http_listener_with_scoped_reads(
     let authed = Router::new()
         .route("/v1/state", get(state_handler))
         .route("/v1/stream", get(stream_handler))
-        .route("/v1/subscriptions", post(subscriptions_handler))
         .route("/v1/command", post(command_handler))
         .route("/v1/tools", get(local_tools_handler))
         .route("/v1/tools/call", post(local_tool_call_handler))
@@ -758,44 +743,6 @@ async fn stream_handler(
             StatusCode::BAD_REQUEST,
             "SSE_REGISTRATION_FAILED",
             "Failed to register SSE stream client",
-            Value::String(error.to_string()),
-        ),
-    }
-}
-
-async fn subscriptions_handler(
-    State(state): State<HttpServerState>,
-    Query(query): Query<SubscriptionQuery>,
-    payload: Result<Json<SubscriptionUpdateRequest>, JsonRejection>,
-) -> Response {
-    let payload = match payload {
-        Ok(Json(payload)) => payload,
-        Err(rejection) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "INVALID_JSON",
-                "Malformed JSON request body",
-                Value::String(rejection.to_string()),
-            );
-        }
-    };
-
-    match state.stream_broadcaster.update_subscriptions(
-        &query.client_id,
-        payload.subscribe,
-        payload.unsubscribe,
-    ) {
-        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
-        Err(SubscriptionError::UnknownClient(client_id)) => error_response(
-            StatusCode::NOT_FOUND,
-            "UNKNOWN_SUBSCRIPTION_CLIENT",
-            "Client is not connected to /v1/stream",
-            Value::String(client_id),
-        ),
-        Err(error) => error_response(
-            StatusCode::BAD_REQUEST,
-            "SUBSCRIPTION_UPDATE_FAILED",
-            "Subscription update was rejected",
             Value::String(error.to_string()),
         ),
     }
@@ -1330,7 +1277,7 @@ mod tests {
     use jsonschema::JSONSchema;
     use kiki_core::context::FlightPhase;
     use kiki_core::context_v2::ContextSnapshotV2;
-    use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
+    use kiki_dcs::dcs_bios::DcsControlCatalog;
 
     fn load_contract_schema(file: &str) -> serde_json::Value {
         let path = std::env::current_dir()
@@ -1651,6 +1598,77 @@ mod tests {
     /// Minimal ApiRuntime stub for HTTP auth tests — returns no-op responses.
     struct StubRuntime;
 
+    #[tokio::test]
+    async fn authenticated_stream_selectors_and_retired_routes() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpStream;
+        use tokio::time::{timeout, Duration};
+
+        async fn next_frame(reader: &mut BufReader<TcpStream>) -> Value {
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if let Some(data) = line.strip_prefix("data: ") {
+                    return serde_json::from_str(data).unwrap();
+                }
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let world = Arc::new(RwLock::new(WorldModel::default()));
+        let streams = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(Default::default())));
+        let (shutdown, stop) = broadcast::channel(1);
+        let server = tokio::spawn(serve_http_listener(
+            listener,
+            Arc::new(RwLock::new(StubRuntime)),
+            world.clone(),
+            streams.clone(),
+            Arc::new(AtomicBool::new(false)),
+            stop,
+            Some(Arc::from("test-secret")),
+        ));
+
+        for (request, status) in [
+            ("POST /v1/subscriptions?client_id=old", 404),
+            ("GET /v1/stream?subscribe=PLT_GEAR_LEVER", 400),
+            ("GET /v1/stream?subscribe=context%2CPLT_GEAR_LEVER", 400),
+            ("GET /v1/stream?subscribe=A,B", 400),
+            ("GET /v1/stream", 200),
+            ("GET /v1/stream?subscribe=telemetry", 200),
+            ("GET /v1/stream?subscribe=context", 200),
+        ] {
+            timeout(Duration::from_secs(3), async {
+                let mut client = TcpStream::connect(addr).await.unwrap();
+                client.write_all(format!("{request} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test-secret\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                let mut reader = BufReader::new(client);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with(&format!("HTTP/1.1 {status} ")), "{request}: {line}");
+                if status != 200 {
+                    assert_eq!(streams.client_count(), 0);
+                    return;
+                }
+                let bootstrap = next_frame(&mut reader).await;
+                assert_eq!(bootstrap["payload"]["event"]["kind"], "snapshot");
+                let model = world.read().await;
+                if request.ends_with("subscribe=context") {
+                    streams.emit_event("other", json!({}), &model);
+                    streams.emit_context(&model);
+                    let live = next_frame(&mut reader).await;
+                    assert_eq!(live["payload"]["kind"], "context_event");
+                    assert_eq!(live["payload"]["event"]["kind"], "snapshot");
+                } else {
+                    streams.emit_telemetry(&model);
+                    assert_eq!(next_frame(&mut reader).await["type"], "telemetry");
+                }
+            }).await.unwrap_or_else(|_| panic!("timed out: {request}"));
+        }
+        shutdown.send(()).unwrap();
+        server.await.unwrap();
+        assert_eq!(streams.client_count(), 0);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn local_tool_timeout_never_dispatches_after_deadline() {
         use std::sync::atomic::AtomicUsize;
@@ -1691,11 +1709,9 @@ mod tests {
         let state = HttpServerState {
             runtime: Arc::new(RwLock::new(CountRuntime(calls.clone()))),
             world_model: world.clone(),
-            stream_broadcaster: StreamBroadcaster::new(
-                Box::new(DcsBiosParser::new()),
-                "F-14B".into(),
-                Box::new(DcsControlCatalog::new(Default::default())),
-            ),
+            stream_broadcaster: StreamBroadcaster::new(Box::new(DcsControlCatalog::new(
+                Default::default(),
+            ))),
             rio_connected: Arc::new(AtomicBool::new(false)),
             started_at: Arc::new(Instant::now()),
             token: Some(Arc::from("fixture")),
@@ -1758,11 +1774,7 @@ mod tests {
             listener,
             Arc::new(RwLock::new(StubRuntime)),
             world,
-            StreamBroadcaster::new(
-                Box::new(DcsBiosParser::new()),
-                "F-14B".into(),
-                Box::new(DcsControlCatalog::new(Default::default())),
-            ),
+            StreamBroadcaster::new(Box::new(DcsControlCatalog::new(Default::default()))),
             Arc::new(AtomicBool::new(false)),
             stop,
             Some(Arc::from("fixture-secret")),
@@ -1856,14 +1868,9 @@ mod tests {
         });
         let (shutdown, rx) = broadcast::channel(1);
         let world = Arc::new(RwLock::new(WorldModel::default()));
-        let (model, _) = WorldModel::new_with_active_tx_sender();
-        let broadcaster = StreamBroadcaster::new(
-            Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
-            model.context.lifecycle.core_instance_id,
-            Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(
-                std::collections::HashMap::new(),
-            )),
-        );
+        let broadcaster = StreamBroadcaster::new(Box::new(
+            kiki_dcs::dcs_bios::DcsControlCatalog::new(std::collections::HashMap::new()),
+        ));
         let server = tokio::spawn(serve_http_listener_with_scoped_reads(
             listener,
             Arc::new(RwLock::new(StubRuntime)),
@@ -1994,11 +2001,7 @@ mod tests {
             listener,
             Arc::new(RwLock::new(StubRuntime)),
             world.clone(),
-            StreamBroadcaster::new(
-                Box::new(DcsBiosParser::new()),
-                "F-14B".into(),
-                Box::new(DcsControlCatalog::new(Default::default())),
-            ),
+            StreamBroadcaster::new(Box::new(DcsControlCatalog::new(Default::default()))),
             Arc::new(AtomicBool::new(false)),
             stop,
             Some(Arc::from("context-secret")),
@@ -2238,11 +2241,7 @@ mod tests {
             listener,
             Arc::new(RwLock::new(StubRuntime)),
             world.clone(),
-            StreamBroadcaster::new(
-                Box::new(DcsBiosParser::new()),
-                "F-14B".into(),
-                Box::new(catalog),
-            ),
+            StreamBroadcaster::new(Box::new(catalog)),
             Arc::new(AtomicBool::new(false)),
             stop,
             Some(Arc::from("query-secret")),
@@ -2524,11 +2523,7 @@ mod tests {
             listener,
             Arc::new(RwLock::new(NoCommands)),
             Arc::new(RwLock::new(WorldModel::default())),
-            StreamBroadcaster::new(
-                Box::new(DcsBiosParser::new()),
-                "F-14B".into(),
-                Box::new(DcsControlCatalog::for_aircraft("F-14B", controls)),
-            ),
+            StreamBroadcaster::new(Box::new(DcsControlCatalog::for_aircraft("F-14B", controls))),
             Arc::new(AtomicBool::new(false)),
             stop,
             Some(Arc::from("test-secret")),
@@ -2599,11 +2594,7 @@ mod tests {
             listener,
             Arc::new(RwLock::new(StubRuntime)),
             Arc::new(RwLock::new(world)),
-            StreamBroadcaster::new(
-                Box::new(DcsBiosParser::new()),
-                String::new(),
-                Box::new(DcsControlCatalog::new(Default::default())),
-            ),
+            StreamBroadcaster::new(Box::new(DcsControlCatalog::new(Default::default()))),
             Arc::new(AtomicBool::new(false)),
             stop,
             None,
@@ -2735,11 +2726,9 @@ mod tests {
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: Arc::new(RwLock::new(world_model)),
-            stream_broadcaster: crate::stream::StreamBroadcaster::new(
-                Box::new(DcsBiosParser::new()),
-                String::new(),
-                Box::new(DcsControlCatalog::new(std::collections::HashMap::new())),
-            ),
+            stream_broadcaster: crate::stream::StreamBroadcaster::new(Box::new(
+                DcsControlCatalog::new(std::collections::HashMap::new()),
+            )),
             rio_connected: Arc::new(AtomicBool::new(false)),
             started_at: Arc::new(std::time::Instant::now()),
             token,
@@ -2851,11 +2840,9 @@ mod tests {
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: world_model.clone(),
-            stream_broadcaster: crate::stream::StreamBroadcaster::new(
-                Box::new(DcsBiosParser::new()),
-                String::new(),
-                Box::new(DcsControlCatalog::new(std::collections::HashMap::new())),
-            ),
+            stream_broadcaster: crate::stream::StreamBroadcaster::new(Box::new(
+                DcsControlCatalog::new(std::collections::HashMap::new()),
+            )),
             rio_connected: rio_connected.clone(),
             started_at: Arc::new(std::time::Instant::now()),
             token: None,

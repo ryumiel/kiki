@@ -77,7 +77,6 @@ export function generateEnums(rootDir, outputRoot = rootDir) {
   const blockedReasons = readJson("blocked-reasons.json");
   const toolContract = readJson("tool-contract.json");
   const streamFrame = readJson("stream-frame.schema.json");
-  const dcsBiosDelta = readJson("dcs-bios-delta.schema.json");
   const unifiedState = readJson("unified-state.schema.json");
 
   const requireVersion = (value, owner) => {
@@ -95,10 +94,6 @@ export function generateEnums(rootDir, outputRoot = rootDir) {
   const streamSchemaVersion = requireVersion(
     streamFrame.$defs?.schemaVersion?.default,
     "stream-frame.schema.json.$defs.schemaVersion.default",
-  );
-  const deltaSchemaVersion = requireVersion(
-    dcsBiosDelta.properties?.version?.default,
-    "dcs-bios-delta.schema.json.properties.version.default",
   );
   const unifiedStateVersion = requireVersion(
     unifiedState.properties?.version?.default,
@@ -120,7 +115,6 @@ export function generateEnums(rootDir, outputRoot = rootDir) {
     "",
     `export const CONTRACT_VERSION = ${JSON.stringify(contractVersion)};`,
     `export const STREAM_SCHEMA_VERSION = ${JSON.stringify(streamSchemaVersion)};`,
-    `export const DELTA_SCHEMA_VERSION = ${JSON.stringify(deltaSchemaVersion)};`,
     `export const UNIFIED_STATE_VERSION = ${JSON.stringify(unifiedStateVersion)};`,
     "",
     toTsConst("BLOCKED_REASONS", blockedReasons.blocked_reasons),
@@ -213,7 +207,6 @@ export function generateEnums(rootDir, outputRoot = rootDir) {
     "",
     `pub const CONTRACT_VERSION: &str = ${JSON.stringify(contractVersion)};`,
     `pub const STREAM_SCHEMA_VERSION: &str = ${JSON.stringify(streamSchemaVersion)};`,
-    `pub const DELTA_SCHEMA_VERSION: &str = ${JSON.stringify(deltaSchemaVersion)};`,
     `pub const UNIFIED_STATE_VERSION: &str = ${JSON.stringify(unifiedStateVersion)};`,
     "",
     toRustConstArray("BLOCKED_REASONS", blockedReasons.blocked_reasons),

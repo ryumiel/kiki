@@ -294,7 +294,7 @@ impl IngestCoordinator {
         generic_extract::extract_one(control, self.parser.memory())
     }
 
-    /// Access parser memory directly (for subscriptions delta engine).
+    /// Access parser memory directly.
     pub fn parser_memory(&self) -> &[u8] {
         self.parser.memory()
     }

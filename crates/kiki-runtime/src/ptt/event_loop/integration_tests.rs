@@ -947,7 +947,7 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
 async fn check_legacy_mission_start_radio_packets() {
     use crate::runtime::{run_vaicom_manager, VaicomManagerContext};
     use kiki_api::StreamBroadcaster;
-    use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
+    use kiki_dcs::dcs_bios::DcsControlCatalog;
     use kiki_dcs::dcs_lua::{protocol::CommAudience, DcsCommand};
     use kiki_dcs::vaicom::{MissionLifecycleEvent, VaicomClient, VaicomState, VaicomStateUpdate};
     use tokio::sync::{broadcast, mpsc};
@@ -970,11 +970,7 @@ async fn check_legacy_mission_start_radio_packets() {
     let (_events, event_rx) = mpsc::channel(1);
     let (radio_tx, _radio) = mpsc::channel(1);
     let (shutdown, shutdown_rx) = broadcast::channel(1);
-    let stream = StreamBroadcaster::new(
-        Box::new(DcsBiosParser::new()),
-        "F-14B".into(),
-        Box::new(DcsControlCatalog::new(Default::default())),
-    );
+    let stream = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(Default::default())));
     let mut frames = stream.subscribe();
     let manager = tokio::spawn(run_vaicom_manager(VaicomManagerContext {
         catalog: Arc::new(kiki_core::intents::catalog::IntentCatalog::load_default().unwrap()),

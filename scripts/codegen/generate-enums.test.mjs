@@ -78,9 +78,6 @@ test("generates each wire version constant from its independent contract owner",
         default: "stream-owner",
       };
     });
-    updateJson(root, "dcs-bios-delta.schema.json", (document) => {
-      document.properties.version.default = "delta-owner";
-    });
     updateJson(root, "unified-state.schema.json", (document) => {
       document.properties.version.default = "unified-owner";
     });
@@ -91,7 +88,6 @@ test("generates each wire version constant from its independent contract owner",
     for (const output of [generated.rust, generated.typescript]) {
       assert.match(output, /CONTRACT_VERSION[^\n]*envelope-owner/);
       assert.match(output, /STREAM_SCHEMA_VERSION[^\n]*stream-owner/);
-      assert.match(output, /DELTA_SCHEMA_VERSION[^\n]*delta-owner/);
       assert.match(output, /UNIFIED_STATE_VERSION[^\n]*unified-owner/);
     }
   } finally {
@@ -115,13 +111,6 @@ test("rejects invalid wire-version owners before it writes generated output", ()
       },
     },
     {
-      name: "non-string delta version",
-      diagnostic: /dcs-bios-delta\.schema\.json.*properties\.version\.default/i,
-      update: (document) => {
-        document.properties.version.default = 1;
-      },
-    },
-    {
       name: "missing unified-state version",
       diagnostic: /unified-state\.schema\.json.*properties\.version\.default/i,
       update: (document) => {
@@ -140,9 +129,7 @@ test("rejects invalid wire-version owners before it writes generated output", ()
         ? "tool-contract.json"
         : invalid.name.includes("stream")
           ? "stream-frame.schema.json"
-          : invalid.name.includes("delta")
-            ? "dcs-bios-delta.schema.json"
-            : "unified-state.schema.json";
+          : "unified-state.schema.json";
       updateJson(root, file, invalid.update);
 
       assert.throws(
@@ -166,8 +153,6 @@ test("stream fixture examples use their owning version defaults", () => {
     JSON.parse(fs.readFileSync(path.join(repoRoot, "contracts", file), "utf8"));
   const streamVersion = readContract("stream-frame.schema.json").$defs
     .schemaVersion.default;
-  const deltaVersion = readContract("dcs-bios-delta.schema.json").properties
-    .version.default;
   const fixturesDir = path.join(repoRoot, "contracts", "fixtures");
 
   for (const file of fs.readdirSync(fixturesDir)) {
@@ -178,8 +163,5 @@ test("stream fixture examples use their owning version defaults", () => {
       fs.readFileSync(path.join(fixturesDir, file), "utf8"),
     );
     assert.equal(frame.schema_version, streamVersion, file);
-    if (frame.payload.kind === "dcs_bios_delta") {
-      assert.equal(frame.payload.version, deltaVersion, file);
-    }
   }
 });

@@ -30,8 +30,6 @@ ajv.addSchema(loadJson("context.schema.json"));
 ajv.addSchema(loadJson("schemas/callability-entry.schema.json"));
 ajv.addSchema(loadJson("schemas/telemetry-payload.schema.json"));
 ajv.addSchema(loadJson("schemas/state-comms-payload.schema.json"));
-ajv.addSchema(loadJson("schemas/state-delta-payload.schema.json"));
-ajv.addSchema(loadJson("dcs-bios-delta.schema.json"));
 
 const validateFile = (
   schemaFile,
@@ -258,10 +256,6 @@ const run = () => {
   validateFile(
     "stream-frame.schema.json",
     "fixtures/stream-frame-state-comms.json",
-  );
-  validateFile(
-    "stream-frame.schema.json",
-    "fixtures/stream-frame-state-delta.json",
   );
   validateFile("stream-frame.schema.json", "fixtures/stream-frame-event.json");
   validateFile("stream-frame.schema.json", "fixtures/stream-frame-status.json");

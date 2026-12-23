@@ -69,12 +69,7 @@ These values are verified against the reference runtime export in
 **Decision:** `DcsBiosParser` implements the `BiosMemorySource` trait from
 `kiki-core`, and `IngestCoordinator` produces `HashMap<String, ControlValue>`
 via the generic extraction pipeline.
-**Rationale:**
-- Lets `kiki-api` depend on the trait rather than on `DcsBiosParser` directly,
-  removing the production `kiki-dcs` dependency from the API layer.
-- `DcsBiosParser::parse_packet` (inherent method returning `Vec<ParsedUpdate>`)
-  is delegated from the trait's `parse_packet(&mut self, &[u8])` method, which
-  discards the return value since `DeltaEngine` only reads memory snapshots.
+The trait exposes updated memory. Callers needing individual parsed updates use the inherent `DcsBiosParser::parse_packet` method.
 
 ## Non-Obvious Constraints
 
