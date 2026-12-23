@@ -451,7 +451,20 @@ func (d relayPayloadPolicy) decodeCapabilityPublication(line []byte, shared bool
 // Normalize an already syntax-checked JSON number without rounding a
 // fractional request ID to a neighboring integer.
 func publicationRequestID(raw json.RawMessage) (uint64, bool) {
+	return exactVoiceInteger(raw, false)
+}
+
+func exactVoiceInteger(raw json.RawMessage, allowZero bool) (uint64, bool) {
 	number := string(raw)
+	if allowZero {
+		mantissa := number
+		if i := strings.IndexAny(number, "eE"); i >= 0 {
+			mantissa = number[:i]
+		}
+		if mantissa != "" && strings.Trim(mantissa, "-0.") == "" {
+			return 0, true
+		}
+	}
 	if number == "" || number[0] < '0' || number[0] > '9' {
 		return 0, false
 	}

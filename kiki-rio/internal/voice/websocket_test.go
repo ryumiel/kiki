@@ -200,6 +200,44 @@ func TestVoiceSocketRejectText(t *testing.T) {
 	}
 }
 
+func TestVoiceSocketExactCounts(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"request_id":0.22e2,"version":4.0}`:                                      true,
+		`{"final_samples":0,"interruption":{"output_id":1,"played_samples":-0.0}}`: true,
+		`{"final_samples":1e-999}`:                                                 false,
+		`{"utterance_id":1.00000000000000001}`:                                     false,
+		`{"interruption":{"played_samples":1.00000000000000001}}`:                  false,
+	} {
+		if exactVoiceNumbers([]byte(raw)) != want {
+			t.Fatal(raw)
+		}
+	}
+}
+
+func TestVoiceSocketExactHelloNumbers(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		for _, raw := range []string{
+			`{"type":"hello","request_id":1.00000000000000001,"version":4}`,
+			`{"type":"hello","request_id":1,"version":4.00000000000000001}`,
+			`{"type":"hello","request_id":1.00000000000000001,"version":3}`,
+		} {
+			t.Run(fmt.Sprintf("shared=%t/%s", shared, raw), func(t *testing.T) {
+				f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+					if shared {
+						return &sharedFixtureListener{Listener: ln}
+					}
+					return ln
+				}, nil, useVoiceSocket)
+				s := dialSocket(t, f.ln).c.(*socketPeer)
+				s.text(t, []byte(raw))
+				if _, _, err := s.ws.Read(s.ctx); websocket.CloseStatus(err) != 1002 {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
 func TestVoiceSocketUpgradeBoundary(t *testing.T) {
 	for _, header := range []string{"raw", "Origin: https://example.com", "Sec-WebSocket-Extensions: permessage-deflate", "Sec-WebSocket-Protocol: voice"} {
 		t.Run(header, func(t *testing.T) {

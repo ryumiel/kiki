@@ -107,7 +107,7 @@ func (s *voiceSocket) readCommands(d relayPayloadPolicy, shared, requireShared b
 			if !utf8.Valid(raw) {
 				return s.reject(websocket.StatusInvalidFramePayloadData)
 			}
-			if !uniqueCapabilityFields(raw) || !realtimeTranscript(raw).hasPairedSurrogates() {
+			if !uniqueCapabilityFields(raw) || !realtimeTranscript(raw).hasPairedSurrogates() || !exactVoiceNumbers(raw) {
 				return s.reject(websocket.StatusProtocolError)
 			}
 			c, err = d.decodeControl(raw, shared, socketVersion)
@@ -127,6 +127,31 @@ func (s *voiceSocket) readCommands(d relayPayloadPolicy, shared, requireShared b
 			return nil
 		}
 	}
+}
+
+// Check identities and playback positions before the control decoder rounds
+// JSON numbers to float64. The rest of the payload can contain real numbers.
+func exactVoiceNumbers(raw []byte) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	var stop map[string]json.RawMessage
+	if report := fields["interruption"]; report != nil {
+		if json.Unmarshal(report, &stop) != nil {
+			return false
+		}
+	}
+	for _, envelope := range []map[string]json.RawMessage{fields, stop} {
+		for _, key := range []string{"version", "request_id", "utterance_id", "output_id", "played_samples", "final_samples"} {
+			if value := envelope[key]; value != nil {
+				if _, ok := exactVoiceInteger(value, key == "played_samples" || key == "final_samples"); !ok {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 func (s *voiceSocket) admitHello(c command, shared, requireShared bool) error {
