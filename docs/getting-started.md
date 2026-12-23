@@ -921,10 +921,13 @@ Clear both overrides with
 `Remove-Item Env:CARGO_PROFILE_DEV_DEBUG, Env:CARGO_PROFILE_TEST_DEBUG`
 to return to the workspace defaults.
 
-Windows developers keep full local workspace testing:
+Windows supports both workspace tests and full local validation:
 
 ```sh
+# Rust tests across the workspace
 cargo test --locked --workspace --verbose
+
+# Full local validation before pushing
 npm run validate:local
 ```
 
@@ -989,10 +992,10 @@ troubleshooting.
 Run these commands from the repository root:
 
 ```bash
-# Rust core tests (Cross-platform)
+# Rust tests across the workspace (cross-platform)
 cargo test --locked --workspace
 
-# Rust core tests (Windows alternative)
+# Windows: kiki-core only, with or without -Filter
 powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 
 # Shared fixture and IPC tests

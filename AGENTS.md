@@ -16,11 +16,12 @@ Load the guidance relevant to the work you are doing; these links are not a mand
 ## Golden Path
 1. **Telemetry ingestion**: DCS-BIOS exports cockpit state over UDP multicast to the Core runtime. See [docs/arch/overview.md](docs/arch/overview.md).
 2. **Voice capture and recognition**: local speech handling and optional agent-side voice services feed recognition and dispatch. See [docs/ipc/desktop-rio-audio.md](docs/ipc/desktop-rio-audio.md) and [docs/arch/rio-boundary.md](docs/arch/rio-boundary.md).
-3. **Contract-defined IPC**: Rio sends `tool_request` payloads to the Core over the canonical interfaces in [docs/ipc/core-rio.md](docs/ipc/core-rio.md) and [contracts/](contracts/).
+3. **DCS tool calls**: Rio sends `core_relay_invoke` over Voice v4 to Integration, which uses its verified Core attachment. Direct Core clients can use the local HTTP and WebSocket interfaces. See [Core–Rio IPC](docs/ipc/core-rio.md#local-core-tool-discovery-and-invocation).
 4. **Intent execution and state updates**: the Core applies rules, executes actions, updates unified state, and emits overlay or UX events. See [docs/arch/overview.md](docs/arch/overview.md) and [contracts/unified-state.schema.json](contracts/unified-state.schema.json).
 5. **Pilot feedback**: desktop UI and Windows VR overlay consumers render results and health feedback. See [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md) and [desktop/README.md](desktop/README.md).
 
 ## How to run
+- Before launching Integration on Windows for the first time, follow the [Windows desktop setup](docs/getting-started.md#windows-desktop-roles) to initialize its identity. If a matching identity is pending, finish it while Integration is stopped.
 - GUI: `npm exec --prefix desktop -- tauri dev`; Core CLI: `cargo run --bin kiki-cli`; headless runtime: `cargo run --bin kiki-headless`; start Rio separately with `cd kiki-rio && go run ./cmd/kiki-rio -provider deterministic`. See [getting started](docs/getting-started.md#running-the-system).
 
 ## How to test
