@@ -62,12 +62,7 @@
         "snapshot_seq": { "type": ["integer", "null"], "minimum": 0 },
         "observed_at": { "type": ["string", "null"], "format": "date-time" },
         "source_epoch": { "$ref": "#/$defs/source_epoch" },
-        "payload": {
-          "oneOf": [
-            { "$ref": "urn:kiki:state-comms-payload" },
-            { "$ref": "urn:kiki:state-delta-payload" }
-          ]
-        }
+        "payload": { "$ref": "urn:kiki:state-comms-payload" }
       },
       "required": [
         "type",

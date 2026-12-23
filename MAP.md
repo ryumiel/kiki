@@ -78,7 +78,6 @@
 - Where is the callability entry sub-schema? → [contracts/schemas/callability-entry.schema.json](contracts/schemas/callability-entry.schema.json)
 - Where is the telemetry payload sub-schema? → [contracts/schemas/telemetry-payload.schema.json](contracts/schemas/telemetry-payload.schema.json)
 - Where is the state comms payload sub-schema? → [contracts/schemas/state-comms-payload.schema.json](contracts/schemas/state-comms-payload.schema.json)
-- Where is the state delta payload sub-schema? → [contracts/schemas/state-delta-payload.schema.json](contracts/schemas/state-delta-payload.schema.json)
 
 ## Product, Domain, and Planning
 

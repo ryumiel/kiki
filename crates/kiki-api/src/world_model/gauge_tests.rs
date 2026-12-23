@@ -1,7 +1,7 @@
 use super::*;
 use crate::{server::build_unified_state, StreamBroadcaster};
 use kiki_core::gauges::GaugeSnapshot;
-use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
+use kiki_dcs::dcs_bios::DcsControlCatalog;
 
 fn sample() -> GaugeSnapshot {
     serde_json::from_value(serde_json::json!({"source":null,"unavailable_reason":null,"outputs":[{
@@ -59,11 +59,7 @@ async fn silent_stream_withdraws_readings_on_http_sse_and_cached_world() {
     assert_eq!(http["gauges"]["outputs"][0]["raw"], 32768);
     assert!(http["gauges"]["outputs"][0]["categorical_state"].is_null());
     assert!(http["gauges"]["outputs"][0]["reading_bracket"].is_null());
-    let stream = StreamBroadcaster::new(
-        Box::new(DcsBiosParser::new()),
-        "F-14B".into(),
-        Box::new(DcsControlCatalog::new(HashMap::new())),
-    );
+    let stream = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
     let mut receiver = stream.subscribe();
     stream.emit_telemetry(&world);
     let frame = receiver.recv().await.unwrap();

@@ -6,7 +6,7 @@ Bucket index for `docs/arch/`: system architecture and runtime topology — the 
 |---|---|
 | [audio-and-ptt.md](audio-and-ptt.md) | Voice capture, resampling, and the PTT-gated path from microphone to recognition |
 | [contracts.md](contracts.md) | The two TypeScript codegen pipelines, their inputs and outputs, and cross-pipeline identifiers |
-| [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md) | Narrowing DCS-BIOS cockpit state to a catalog, subscriptions, and change sets |
+| [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md) | DCS-BIOS control definitions, receiver receipts and read-only cockpit metadata |
 | [dcs-data-source-implementation.md](dcs-data-source-implementation.md) | Multi-source reconciliation, unit normalization, and cold-dark detection |
 | [overview.md](overview.md) | High-level system shape, runtime topology, and the end-to-end data flow |
 | [rio-boundary.md](rio-boundary.md) | Core/Rio authority, session lifecycle, Memory storage and lookup, provider boundary and intended Rio-owned native-client topology |

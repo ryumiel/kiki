@@ -1755,13 +1755,9 @@ mod tests {
             listener,
             runtime,
             world.clone(),
-            kiki_api::StreamBroadcaster::new(
-                Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
-                "F-14B".into(),
-                Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(
-                    Default::default(),
-                )),
-            ),
+            kiki_api::StreamBroadcaster::new(Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(
+                Default::default(),
+            ))),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             stop,
             Some(Arc::from("fixture-secret")),

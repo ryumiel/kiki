@@ -30,7 +30,7 @@ The three-source model is semantic rather than source-loyal. DCS-BIOS remains th
 session mapping. `runtime/context_task.rs` applies admitted producer observations,
 clears invalidated current projections and publishes their new context snapshot
 under the same WorldModel write boundary. Snapshot queries read that revision
-atomically. Stream publication retires old pending telemetry/deltas before the
+atomically. Stream publication retires old pending telemetry before the
 new Binding becomes visible. The [IPC owner](../ipc/core-rio.md#observed-mission-context)
 defines wire identity and comparison semantics.
 
@@ -74,14 +74,8 @@ Freshness is explicit. Each source tracks whether it is connected, when it was l
 
 - Contract: [../../contracts/stream-frame.schema.json](../../contracts/stream-frame.schema.json)
 - Frame lanes: `telemetry`, `state`, `event`, `status`
-- Used by Rio to maintain an authoritative local cache without re-deriving DCS semantics
-
-### Subscription Surface
-
-The stream registration path and the explicit update path are both implemented.
-
-- `GET /v1/stream` accepts optional `client_id` and `subscribe` query parameters during first registration
-- `POST /v1/subscriptions` applies incremental subscribe or unsubscribe updates for a connected SSE client without reconnecting
+- Rio requests the context stream for a bootstrap snapshot and subsequent context events.
+- The CLI monitors telemetry on the shared stream. See [Core–Rio SSE](../ipc/core-rio.md#sse-state-streaming) for selectors and reconnect behavior.
 
 ### Command Surface Relationship
 
@@ -113,4 +107,4 @@ The state stream is reconnect-safe and bounded.
 - [../adr/dcs-source-selection.md](../adr/dcs-source-selection.md) — durable source-selection rationale
 - [../knowledge/README.md](../knowledge/README.md) — external-system integration notes
 - [dcs-data-source-implementation.md](dcs-data-source-implementation.md) — implementation-specific merge and rollout notes
-- [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md) — catalog and subscription design details
+- [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md) — catalog and receipt details

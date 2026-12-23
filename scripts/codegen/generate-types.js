@@ -20,9 +20,7 @@ export async function generateTypes(rootDir, outputRoot = rootDir) {
     path.join(contractsDir, "cockpit-catalog.schema.json"),
     path.join(contractsDir, "schemas", "telemetry-payload.schema.json"),
     path.join(contractsDir, "schemas", "state-comms-payload.schema.json"),
-    path.join(contractsDir, "schemas", "state-delta-payload.schema.json"),
     path.join(contractsDir, "schemas", "callability-entry.schema.json"),
-    path.join(contractsDir, "dcs-bios-delta.schema.json"),
   ];
 
   /** @type {Map<string, object>} */
@@ -129,7 +127,7 @@ export async function generateTypes(rootDir, outputRoot = rootDir) {
   // Order matters: earlier schemas' types win during deduplication.
   // stream-frame is first because it generates the most named sub-types
   // (TelemetryFrame, StateFrame, EventFrame, StatusFrame, plus inlined
-  //  TelemetryPayload, StateDeltaPayload, DcsBiosDelta, StateCommsPayload).
+  //  TelemetryPayload, StateCommsPayload).
   // ---------------------------------------------------------------------------
 
   const schemasToGenerate = [
@@ -156,10 +154,6 @@ export async function generateTypes(rootDir, outputRoot = rootDir) {
     {
       file: path.join(contractsDir, "schemas", "telemetry-payload.schema.json"),
       title: "TelemetryPayload",
-    },
-    {
-      file: path.join(contractsDir, "dcs-bios-delta.schema.json"),
-      title: "DcsBiosDelta",
     },
     {
       file: path.join(contractsDir, "schemas", "callability-entry.schema.json"),
@@ -218,21 +212,12 @@ export async function generateTypes(rootDir, outputRoot = rootDir) {
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Post-process: combine, rename, deduplicate
+  // 5. Post-process: combine and deduplicate
   // ---------------------------------------------------------------------------
   let combined = generatedBlocks.join("\n\n");
 
-  // Rename map: JSTS-generated name -> desired name
-  const renameMap = [["Op", "DcsBiosDeltaOp"]];
-
   // Types to remove entirely (JSTS artifacts from unreachableDefinitions)
   const typesToRemove = new Set(["CallabilityEntry1"]);
-
-  for (const [from, to] of renameMap) {
-    if (from !== to) {
-      combined = combined.replace(new RegExp(`\\b${from}\\b`, "g"), to);
-    }
-  }
 
   // Deduplicate: keep only the first export of each type name.
   // We track brace depth to correctly skip multi-line blocks.
@@ -333,13 +318,6 @@ export async function generateTypes(rootDir, outputRoot = rootDir) {
       name: "StateCommsFrame",
       definition:
         "export type StateCommsFrame = StateFrame & {\n  payload: StateCommsPayload;\n};",
-      reason:
-        "discriminated union variant — JSTS does not produce named intersection types",
-    },
-    {
-      name: "StateDeltaFrame",
-      definition:
-        "export type StateDeltaFrame = StateFrame & {\n  payload: StateDeltaPayload;\n};",
       reason:
         "discriminated union variant — JSTS does not produce named intersection types",
     },

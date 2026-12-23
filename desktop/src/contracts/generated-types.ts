@@ -527,12 +527,6 @@ export type StreamFrame =
   | EventFrame
   | StatusFrame;
 export type SchemaVersion = string;
-/**
- * State frame payload for DCS-BIOS delta updates. Wraps dcs-bios-delta with a required kind discriminator.
- */
-export type StateDeltaPayload = DcsBiosDelta & {
-  kind: "dcs_bios_delta";
-};
 export type StatusKind =
   | "resync_required"
   | "source_connected"
@@ -742,7 +736,7 @@ export interface StateFrame {
   snapshot_seq: number | null;
   observed_at: string | null;
   source_epoch: SourceEpoch;
-  payload: StateCommsPayload | StateDeltaPayload;
+  payload: StateCommsPayload;
 }
 /**
  * State frame payload for VAICOM communications context updates.
@@ -770,30 +764,6 @@ export interface StateCommsPayload {
           }[]
         | undefined;
     };
-  } | null;
-}
-export interface DcsBiosDelta {
-  kind?: string;
-  version: string;
-  aircraft: string;
-  seq: number;
-  snapshot_seq: number | null;
-  epoch: number;
-  observed_at: string | null;
-  ops: (
-    | {
-        op: "upsert";
-        id: string;
-        value: unknown;
-      }
-    | {
-        op: "remove";
-        id: string;
-      }
-  )[];
-  checksum: {
-    algo: string;
-    value: string;
   } | null;
 }
 export interface EventFrame {
@@ -1058,29 +1028,6 @@ export interface DerivedState {
  */
 export type PowerState = "unknown" | "unpowered" | "running";
 
-/**
- * This interface was referenced by `DcsBiosDelta`'s JSON-Schema
- * via the `definition` "op".
- */
-export type DcsBiosDeltaOp =
-  | {
-      op: "upsert";
-      id: string;
-      value: unknown;
-    }
-  | {
-      op: "remove";
-      id: string;
-    };
-/**
- * This interface was referenced by `DcsBiosDelta`'s JSON-Schema
- * via the `definition` "deltaChecksum".
- */
-export interface DeltaChecksum {
-  algo: string;
-  value: string;
-}
-
 export interface CallabilityEntry {
   id: string;
   kind: "comms" | "jester" | "checklist" | "system";
@@ -1176,8 +1123,4 @@ export interface CapabilityRequest {
 
 export type StateCommsFrame = StateFrame & {
   payload: StateCommsPayload;
-};
-
-export type StateDeltaFrame = StateFrame & {
-  payload: StateDeltaPayload;
 };

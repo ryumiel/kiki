@@ -4,7 +4,6 @@ pub mod runtime_trait;
 pub mod server;
 mod state_contract;
 pub mod stream;
-pub mod subscriptions;
 pub mod world_model;
 
 pub use runtime_trait::ApiRuntime;

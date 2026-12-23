@@ -250,6 +250,6 @@ were current.
 - [F-14 PROXY Device Architecture](../../crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - [Unified DCS Data Plane Architecture](../arch/unified-dcs-data-plane.md)
 - [VAICOM Comms Model Design](../arch/vaicom-comms-model.md)
-- [DCS-BIOS Catalog and Subscriptions](../arch/dcs-bios-catalog-and-subscriptions.md)
+- [DCS-BIOS cockpit catalog](../arch/dcs-bios-catalog-and-subscriptions.md)
 - [DCS Data Source Implementation](../arch/dcs-data-source-implementation.md)
 - [Debugging Case Studies](vaicom-debugging-case-studies.md)
