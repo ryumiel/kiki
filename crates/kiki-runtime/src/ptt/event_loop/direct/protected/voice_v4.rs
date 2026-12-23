@@ -266,9 +266,35 @@ struct Voice {
     admission: Arc<DesktopAdmission>,
     incoming: io::Cursor<Vec<u8>>,
     user_write: bool,
-    peer_close: Option<Pin<Box<tokio::time::Sleep>>>,
-    rejecting: bool,
-    draining: Option<(Pin<Box<tokio::time::Sleep>>, usize)>,
+    closing: Option<Closing>,
+}
+
+struct Closing {
+    deadline: Pin<Box<tokio::time::Sleep>>,
+    rejection: Option<CloseCode>,
+    submitted: bool,
+    terminal: io::ErrorKind,
+    remaining: usize,
+}
+
+impl Closing {
+    fn new(rejection: Option<CloseCode>) -> Self {
+        Self {
+            deadline: Box::pin(tokio::time::sleep(Duration::from_millis(150))),
+            rejection,
+            submitted: false,
+            terminal: if rejection.is_some() {
+                io::ErrorKind::InvalidData
+            } else {
+                io::ErrorKind::UnexpectedEof
+            },
+            remaining: if rejection == Some(CloseCode::Size) {
+                2 * wire::LIMIT
+            } else {
+                0
+            },
+        }
+    }
 }
 
 /// Compile the selected directional schema once, resolving every dependency
@@ -362,9 +388,7 @@ impl Voice {
                         admission,
                         incoming: io::Cursor::default(),
                         user_write: false,
-                        peer_close: None,
-                        rejecting: false,
-                        draining: None,
+                        closing: None,
                     });
                 }
             }
@@ -372,20 +396,56 @@ impl Voice {
     }
 
     fn reject(&mut self, code: CloseCode) -> io::Error {
-        if !self.user_write {
-            let _ = self.ws.close(Some(CloseFrame {
-                code,
-                reason: "".into(),
-            }));
-            self.rejecting = true;
-            if code == CloseCode::Size {
-                self.draining = Some((
-                    Box::pin(tokio::time::sleep(Duration::from_millis(150))),
-                    2 * wire::LIMIT,
-                ));
-            }
-        }
+        self.closing = Some(Closing::new(Some(code)));
         io::ErrorKind::InvalidData.into()
+    }
+
+    fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        use std::future::Future;
+        let closing = self.closing.as_mut().expect("closing socket");
+        if closing.deadline.as_mut().poll(cx).is_ready() {
+            let kind = if closing.submitted {
+                closing.terminal
+            } else {
+                io::ErrorKind::TimedOut
+            };
+            return Poll::Ready(Err(kind.into()));
+        }
+        // A previously started frame still belongs to its original writer
+        // and lease. Do not let the Close acquire its write permission.
+        if self.user_write {
+            self.ws.get_mut().reader.clone_from(cx.waker());
+            return Poll::Pending;
+        }
+        // Plain only stages bytes. Enqueue the local rejection once, or
+        // flush tungstenite's automatic reply, then submit under admission.
+        if !closing.submitted {
+            if let Some(code) = closing.rejection.take() {
+                self.ws.close(Some(CloseFrame {
+                    code,
+                    reason: "".into(),
+                }))
+            } else {
+                self.ws.flush()
+            }
+            .map_err(io::Error::other)?;
+            std::task::ready!(self.ws.get_mut().poll_submit(cx, &self.admission))?;
+            closing.submitted = true;
+        }
+
+        // An oversize header can leave a payload in flight. Avoid a Windows
+        // reset erasing the Close, without extending the submission deadline.
+        let mut bytes = [0; 8192];
+        while closing.remaining > 0 && closing.deadline.as_mut().poll(cx).is_pending() {
+            let n = bytes.len().min(closing.remaining);
+            let mut dst = ReadBuf::new(&mut bytes[..n]);
+            let result = std::task::ready!(self.ws.get_mut().stream.poll_read_plain(cx, &mut dst));
+            if result.is_err() || dst.filled().is_empty() {
+                break;
+            }
+            closing.remaining -= dst.filled().len();
+        }
+        Poll::Ready(Err(closing.terminal.into()))
     }
 
     fn next(&mut self) -> io::Result<Option<Value>> {
@@ -405,9 +465,7 @@ impl Voice {
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => Ok(None),
             Ok(Message::Close(_)) => {
-                // tungstenite queued the echo. Leave any application frame
-                // with its existing writer and lease until it is submitted.
-                self.peer_close = Some(Box::pin(tokio::time::sleep(Duration::from_millis(150))));
+                self.closing = Some(Closing::new(None));
                 Ok(None)
             }
             Err(Error::Io(error)) => Err(error),
@@ -440,47 +498,11 @@ impl ProtectedRioIo for Voice {
         dst: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         loop {
-            if let Some(deadline) = &mut self.peer_close {
-                use std::future::Future;
-                if deadline.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
-                }
-                if self.user_write {
-                    self.ws.get_mut().reader.clone_from(cx.waker());
-                    return Poll::Pending;
-                }
-                // Flush only the automatic reply into Plain; retries submit
-                // the same bytes under the desktop admission permit.
-                self.ws.flush().map_err(io::Error::other)?;
-                std::task::ready!(self.ws.get_mut().poll_submit(cx, &self.admission))?;
-                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+            if self.closing.is_some() {
+                return self.poll_close(cx);
             }
             if !self.user_write {
                 std::task::ready!(self.ws.get_mut().poll_submit(cx, &self.admission))?;
-            }
-            if self.rejecting {
-                // Frame-size rejection occurs before reading the payload.
-                // A TCP reset can erase the submitted Close on Windows if
-                // we tear down while the payload is still arriving. Bound
-                // both discard work and time, including across Pending.
-                if let Some((deadline, remaining)) = &mut self.draining {
-                    use std::future::Future;
-                    let mut bytes = [0; 8192];
-                    while *remaining > 0 && deadline.as_mut().poll(cx).is_pending() {
-                        let n = bytes.len().min(*remaining);
-                        let mut dst = ReadBuf::new(&mut bytes[..n]);
-                        let result = std::task::ready!(self
-                            .ws
-                            .get_mut()
-                            .stream
-                            .poll_read_plain(cx, &mut dst));
-                        if result.is_err() || dst.filled().is_empty() {
-                            break;
-                        }
-                        *remaining -= dst.filled().len();
-                    }
-                }
-                return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
             }
             let count = self.incoming.read(dst.initialize_unfilled())?;
             if count != 0 {
@@ -495,28 +517,24 @@ impl ProtectedRioIo for Voice {
                     entry.push(b'\n');
                     self.incoming = io::Cursor::new(entry);
                 }
-                Ok(None) if self.peer_close.is_some() => continue,
+                Ok(None) | Err(_) if self.closing.is_some() => continue,
                 Ok(None) => {
                     self.ws.flush().map_err(io::Error::other)?;
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Poll::Pending,
-                Err(_) if self.rejecting => continue,
                 Err(error) => return Poll::Ready(Err(error)),
             }
         }
     }
     fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.peer_close.is_some() && !self.user_write {
+        if self.closing.is_some() && !self.user_write {
             return Poll::Pending;
         }
         self.ws.get_ref().stream.poll_write_ready(cx)
     }
     fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.peer_close.is_some() {
+        if self.closing.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
-        }
-        if self.rejecting {
-            return Err(io::ErrorKind::InvalidData.into());
         }
         let message = match wire::outgoing(
             serde_json::from_slice(bytes)?,
@@ -534,13 +552,13 @@ impl ProtectedRioIo for Voice {
         self.ws.get_ref().stream.submitted_bytes()
     }
     fn try_flush_tls(&mut self) -> io::Result<()> {
-        if self.peer_close.is_some() && !self.user_write {
+        if self.closing.is_some() && !self.user_write {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         match self.ws.get_mut().step()? {
             FrameStep::Submitted => {
                 self.user_write = false;
-                if self.peer_close.is_some() {
+                if self.closing.is_some() {
                     self.ws.get_ref().reader.wake_by_ref();
                 }
                 Ok(())

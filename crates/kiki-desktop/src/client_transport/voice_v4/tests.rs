@@ -110,30 +110,77 @@ fn ready<S: Read + Write>(ws: &mut WebSocket<S>) {
     );
 }
 
+use tungstenite::protocol::Role;
+
+struct Blocked {
+    input: io::Cursor<Vec<u8>>,
+    output: Vec<u8>,
+    blocked: bool,
+}
+impl Read for Blocked {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.input.read(buf)
+    }
+}
+impl Write for Blocked {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.blocked {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.output.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+#[test]
+fn local_close_retries_only_queued_bytes_until_deadline() {
+    for code in [CloseCode::Protocol, CloseCode::Invalid, CloseCode::Size] {
+        for expires in [false, true] {
+            let stream = Blocked {
+                input: io::Cursor::default(),
+                output: Vec::new(),
+                blocked: true,
+            };
+            let mut voice = Voice {
+                socket: WebSocket::from_raw_socket(
+                    stream,
+                    Role::Client,
+                    Some(WebSocketConfig {
+                        write_buffer_size: 0,
+                        ..Default::default()
+                    }),
+                ),
+                flushing: false,
+                closing: None,
+            };
+            assert_eq!(
+                voice.reject(code).kind(),
+                io::ErrorKind::WouldBlock,
+                "{code:?}"
+            );
+            assert_eq!(voice.finish_close().kind(), io::ErrorKind::WouldBlock);
+            if expires {
+                voice.closing.as_mut().unwrap().deadline = Instant::now();
+                assert_eq!(voice.finish_close().kind(), io::ErrorKind::TimedOut);
+                assert!(voice.socket.get_ref().output.is_empty());
+            } else {
+                voice.socket.get_mut().blocked = false;
+                assert_eq!(voice.finish_close().kind(), io::ErrorKind::InvalidData);
+                let output = std::mem::take(&mut voice.socket.get_mut().output);
+                assert_eq!(output.len(), 8);
+                let mut peer =
+                    WebSocket::from_raw_socket(io::Cursor::new(output), Role::Server, None);
+                assert!(
+                    matches!(peer.read(), Ok(Message::Close(Some(reply))) if reply.code == code)
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn peer_close_retries_only_the_queued_echo_until_deadline() {
-    use tungstenite::protocol::Role;
-    struct Blocked {
-        input: io::Cursor<Vec<u8>>,
-        output: Vec<u8>,
-        blocked: bool,
-    }
-    impl Read for Blocked {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.input.read(buf)
-        }
-    }
-    impl Write for Blocked {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if self.blocked {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            self.output.write(buf)
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
     for expires in [false, true] {
         let stream = Blocked {
             input: io::Cursor::new(vec![0x88, 0x02, 0x03, 0xe8]),
@@ -143,26 +190,22 @@ fn peer_close_retries_only_the_queued_echo_until_deadline() {
         let mut ws = WebSocket::from_raw_socket(stream, Role::Client, None);
         let close = ws.read().unwrap();
         assert!(matches!(close, Message::Close(Some(_))));
-        let deadline = Instant::now() + WAIT;
+        let mut voice = Voice {
+            socket: ws,
+            flushing: false,
+            closing: Some(Closing::new(None)),
+        };
         for _ in 0..2 {
-            assert_eq!(
-                flush_peer_close(&mut ws, deadline).kind(),
-                io::ErrorKind::WouldBlock
-            );
+            assert_eq!(voice.finish_close().kind(), io::ErrorKind::WouldBlock);
         }
-        ws.get_mut().blocked = false;
+        voice.socket.get_mut().blocked = false;
         if expires {
-            assert_eq!(
-                flush_peer_close(&mut ws, Instant::now()).kind(),
-                io::ErrorKind::TimedOut
-            );
-            assert!(ws.get_ref().output.is_empty());
+            voice.closing.as_mut().unwrap().deadline = Instant::now();
+            assert_eq!(voice.finish_close().kind(), io::ErrorKind::TimedOut);
+            assert!(voice.socket.get_ref().output.is_empty());
         } else {
-            assert_eq!(
-                flush_peer_close(&mut ws, deadline).kind(),
-                io::ErrorKind::UnexpectedEof
-            );
-            let output = std::mem::take(&mut ws.get_mut().output);
+            assert_eq!(voice.finish_close().kind(), io::ErrorKind::UnexpectedEof);
+            let output = std::mem::take(&mut voice.socket.get_mut().output);
             assert_eq!(output.len(), 8); // one masked two-byte Close
             let mut peer = WebSocket::from_raw_socket(io::Cursor::new(output), Role::Server, None);
             assert_eq!(peer.read().unwrap(), close);
@@ -489,8 +532,8 @@ fn supervised_socket_keeps_launch_fence_after_upgrade() {
 }
 
 #[test]
-fn explicit_loopback_rejects_old_or_oversized_hello_without_opening_audio() {
-    for expected in [CloseCode::Protocol, CloseCode::Size] {
+fn explicit_loopback_rejects_invalid_hello_without_opening_audio() {
+    for expected in [CloseCode::Protocol, CloseCode::Invalid, CloseCode::Size] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
         let stream = w.connect_socket().unwrap();
@@ -498,7 +541,9 @@ fn explicit_loopback_rejects_old_or_oversized_hello_without_opening_audio() {
             let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
             let hello = read(&mut ws);
             assert_eq!(hello["version"], 4);
-            if expected == CloseCode::Size {
+            if expected == CloseCode::Invalid {
+                ws.get_mut().write_all(&[0x81, 1, 0xff]).unwrap();
+            } else if expected == CloseCode::Size {
                 ws.send(Message::Text(" ".repeat(wire::LIMIT + 1))).unwrap();
             } else {
                 send(

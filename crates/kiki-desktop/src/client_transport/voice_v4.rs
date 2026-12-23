@@ -14,26 +14,35 @@ use tungstenite::{
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
 
-pub(crate) struct Voice {
-    socket: WebSocket<ClientStream>,
+pub(crate) struct Voice<S = ClientStream> {
+    socket: WebSocket<S>,
     flushing: bool,
     closing: Option<Closing>,
 }
 
-enum Closing {
-    Oversized(Instant, usize),
-    Peer(Instant),
+struct Closing {
+    deadline: Instant,
+    flushed: bool,
+    terminal: io::ErrorKind,
+    remaining: usize,
 }
 
-// read() already queued the peer's reply. Only retry flush, never close()
-// or the application write that may have preceded the reply.
-fn flush_peer_close<S: Read + Write>(socket: &mut WebSocket<S>, deadline: Instant) -> io::Error {
-    if Instant::now() >= deadline {
-        return io::ErrorKind::TimedOut.into();
-    }
-    match socket.flush() {
-        Ok(()) => io::ErrorKind::UnexpectedEof.into(),
-        Err(error) => failure(error),
+impl Closing {
+    fn new(rejection: Option<CloseCode>) -> Self {
+        Self {
+            deadline: Instant::now() + Duration::from_millis(150),
+            flushed: false,
+            terminal: if rejection.is_some() {
+                io::ErrorKind::InvalidData
+            } else {
+                io::ErrorKind::UnexpectedEof
+            },
+            remaining: if rejection == Some(CloseCode::Size) {
+                2 * wire::LIMIT
+            } else {
+                0
+            },
+        }
     }
 }
 
@@ -131,20 +140,21 @@ impl Voice {
             Err(error) => Err(error),
         }
     }
+}
 
+impl<S: Read + Write> Voice<S> {
     fn reject(&mut self, code: CloseCode) -> io::Error {
-        let _ = self.socket.close(Some(CloseFrame {
+        let closing = self.closing.insert(Closing::new(Some(code)));
+        if let Err(error) = self.socket.close(Some(CloseFrame {
             code,
             reason: "".into(),
-        }));
-        if code == CloseCode::Size {
-            self.closing = Some(Closing::Oversized(
-                Instant::now() + Duration::from_millis(150),
-                2 * wire::LIMIT,
-            ));
-            return self.finish_close();
+        })) {
+            // WouldBlock retains the queued Close. The next read retries
+            // only flush, just as it does for the automatic peer echo.
+            return failure(error);
         }
-        io::ErrorKind::InvalidData.into()
+        closing.flushed = true;
+        self.finish_close()
     }
 
     // tungstenite rejects an excessive length at the header. Its payload
@@ -152,25 +162,30 @@ impl Voice {
     // reset on Windows. Give the peer a bounded opportunity to read Close
     // and hang up. Never dispatch a byte or block the worker during teardown.
     fn finish_close(&mut self) -> io::Error {
-        let (deadline, remaining) = match self.closing.as_mut().expect("closing socket") {
-            Closing::Peer(deadline) => return flush_peer_close(&mut self.socket, *deadline),
-            Closing::Oversized(deadline, remaining) => (deadline, remaining),
-        };
-        let mut bytes = [0; 8192];
-        while *remaining > 0 && Instant::now() < *deadline {
-            if let Err(error) = self.socket.flush().map_err(failure) {
-                return error;
+        let closing = self.closing.as_mut().expect("closing socket");
+        if Instant::now() >= closing.deadline {
+            return io::ErrorKind::TimedOut.into();
+        }
+        if !closing.flushed {
+            if let Err(error) = self.socket.flush() {
+                return failure(error);
             }
-            let n = bytes.len().min(*remaining);
+            closing.flushed = true;
+        }
+        let mut bytes = [0; 8192];
+        while closing.remaining > 0 && Instant::now() < closing.deadline {
+            let n = bytes.len().min(closing.remaining);
             match self.socket.get_mut().read(&mut bytes[..n]) {
                 Ok(0) => break,
-                Ok(count) => *remaining -= count,
+                Ok(count) => closing.remaining -= count,
                 Err(error) => return error,
             }
         }
-        io::ErrorKind::InvalidData.into()
+        closing.terminal.into()
     }
+}
 
+impl Voice {
     fn read_entry(&mut self, decoder: &Decoder) -> io::Result<Option<Value>> {
         if self.closing.is_some() {
             return Err(self.finish_close());
@@ -196,7 +211,7 @@ impl Voice {
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => Ok(None),
             Ok(Message::Close(_)) => {
-                self.closing = Some(Closing::Peer(Instant::now() + Duration::from_millis(150)));
+                self.closing = Some(Closing::new(None));
                 Err(self.finish_close())
             }
             Err(Error::Utf8) => Err(self.reject(CloseCode::Invalid)),

@@ -266,10 +266,110 @@ async fn shared_success_requires_version_accepted_before_negotiation() {
 }
 
 #[tokio::test]
+async fn local_close_retries_only_queued_bytes_until_deadline() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio_tungstenite::tungstenite::{protocol::Role, WebSocket};
+
+    #[derive(Default)]
+    struct Wire {
+        writable: AtomicBool,
+        output: std::sync::Mutex<Vec<u8>>,
+    }
+    struct Blocked(Arc<Wire>, Vec<u8>);
+    impl ProtectedRioIo for Blocked {
+        fn alpn(&self) -> ProtectedRioAlpn {
+            ProtectedRioAlpn::VoiceV3
+        }
+        fn validate_shared_server_frame(&self, _: &Value) -> io::Result<()> {
+            unreachable!()
+        }
+        fn poll_read_plain(
+            &mut self,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_write_ready(&self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+        fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.1.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn try_flush_tls(&mut self) -> io::Result<()> {
+            if !self.0.writable.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.0.output.lock().unwrap().append(&mut self.1);
+            Ok(())
+        }
+        fn abort(&mut self) {}
+    }
+    tokio::time::pause();
+    for code in [CloseCode::Protocol, CloseCode::Invalid, CloseCode::Size] {
+        for expires in [false, true] {
+            let wire = Arc::new(Wire::default());
+            let plain = Plain {
+                stream: Box::new(Blocked(wire.clone(), Vec::new())),
+                reader: Waker::noop().clone(),
+                staged: Vec::new(),
+                writing: None,
+            };
+            let mut voice = Voice {
+                ws: WebSocket::from_raw_socket(plain, Role::Client, None),
+                server: server_contract(false).unwrap(),
+                admission: Arc::default(),
+                incoming: io::Cursor::default(),
+                user_write: false,
+                closing: None,
+            };
+            let _ = voice.reject(code);
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut bytes = [0; 1];
+            let mut dst = ReadBuf::new(&mut bytes);
+            assert!(voice.poll_read_plain(&mut cx, &mut dst).is_pending());
+            tokio::time::advance(Duration::from_millis(149)).await;
+            assert!(voice.poll_read_plain(&mut cx, &mut dst).is_pending());
+            if expires {
+                tokio::time::advance(Duration::from_millis(2)).await;
+                assert!(
+                    matches!(
+                        voice.poll_read_plain(&mut cx, &mut dst),
+                        Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::TimedOut
+                    ),
+                    "{code:?} did not expire"
+                );
+                assert!(wire.output.lock().unwrap().is_empty());
+            } else {
+                wire.writable.store(true, Ordering::Relaxed);
+                assert!(matches!(
+                    voice.poll_read_plain(&mut cx, &mut dst),
+                    Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::InvalidData
+                ));
+                let output = std::mem::take(&mut *wire.output.lock().unwrap());
+                assert_eq!(output.len(), 8);
+                let mut peer =
+                    WebSocket::from_raw_socket(io::Cursor::new(output), Role::Server, None);
+                assert!(
+                    matches!(peer.read(), Ok(Message::Close(Some(reply))) if reply.code == code)
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn peer_close_is_acknowledged_once_before_disconnect() {
     use tokio::io::AsyncReadExt;
     tokio::time::timeout(Duration::from_secs(5), async {
-        for (pending, stalled) in [(false, false), (true, false), (true, true)] {
+        for (pending, stalled, reject) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let transport = Loopback {
@@ -288,18 +388,27 @@ async fn peer_close_is_acknowledged_once_before_disconnect() {
             if pending {
                 voice.try_queue_plain(br#"{"type":"heartbeat"}"#).unwrap();
             }
-            let frame = Some(CloseFrame {
-                code: CloseCode::Away,
-                reason: "offline".into(),
-            });
-            ws.send(Message::Close(frame.clone())).await.unwrap();
+            let frame = if reject {
+                ws.send(Message::Text("{}".into())).await.unwrap();
+                Some(CloseFrame {
+                    code: CloseCode::Protocol,
+                    reason: "".into(),
+                })
+            } else {
+                let frame = Some(CloseFrame {
+                    code: CloseCode::Away,
+                    reason: "offline".into(),
+                });
+                ws.send(Message::Close(frame.clone())).await.unwrap();
+                frame
+            };
             let mut buf = [0; 1];
             let mut dst = ReadBuf::new(&mut buf);
             if pending {
-                // Let the read path see Close while a permitted frame is staged.
+                // Observe either close path while a permitted frame is staged.
                 let closing = poll_fn(|cx| {
                     let result = voice.poll_read_plain(cx, &mut dst);
-                    if voice.ws.can_read() {
+                    if voice.closing.is_none() {
                         Poll::Pending
                     } else {
                         Poll::Ready(result)
