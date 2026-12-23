@@ -161,12 +161,10 @@ Schema/codec tests register the context schema when validating producer referenc
 
 Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level, every schema under `schemas/`, the intent catalog and grammar data under `intents/` other than the `_example.json` template (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, and the data files `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, `intent-ux.json`, `tool-contract.json`, and `rio-audio-output-v1.json`. Where a schema and a data file are paired (`checklists`, `intent-ux`), the schema is authoritative for the shape and the data file for the content; the root `validate:contracts` command checks each pair. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
 
-Generated control and state wire versions have four independent owners: [`tool-contract.json`](tool-contract.json)
+Generated control and state wire versions have three independent owners: [`tool-contract.json`](tool-contract.json)
 `version` for handshake and tool envelopes,
 [`stream-frame.schema.json`](stream-frame.schema.json) `$defs.schemaVersion.default`
-for outer SSE frames,
-[`dcs-bios-delta.schema.json`](dcs-bios-delta.schema.json)
-`properties.version.default` for nested DCS-BIOS deltas, and
+for outer SSE frames, and
 [`unified-state.schema.json`](unified-state.schema.json)
 `properties.version.default` for unified state. `scripts/codegen/generate-enums.js`
 translates those owner values into the generated Core and fixture constants. These

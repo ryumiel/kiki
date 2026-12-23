@@ -4,7 +4,7 @@ use kiki_api::world_model::WorldModel;
 use kiki_api::{ReplayPlan, StreamBroadcaster, StreamFrame};
 use kiki_core::comms::{CommsRadio, MissionContext, VaicomSnapshot};
 use kiki_core::context_v2::ControlValue;
-use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
+use kiki_dcs::dcs_bios::DcsControlCatalog;
 
 #[tokio::test]
 async fn test_world_model_revision_increments_on_telemetry() {
@@ -57,11 +57,7 @@ async fn test_world_model_vaicom_integration() {
 
 #[tokio::test]
 async fn test_stream_broadcaster_monotonic_seq() {
-    let broadcaster = StreamBroadcaster::new(
-        Box::new(DcsBiosParser::new()),
-        "F-14B".to_string(),
-        Box::new(DcsControlCatalog::new(HashMap::new())),
-    );
+    let broadcaster = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
     let model = WorldModel::default();
 
     // Use emit_event as it always broadcasts
@@ -82,11 +78,7 @@ async fn test_stream_broadcaster_monotonic_seq() {
 
 #[tokio::test]
 async fn test_stream_broadcaster_ring_buffer_replay() {
-    let broadcaster = StreamBroadcaster::new(
-        Box::new(DcsBiosParser::new()),
-        "F-14B".to_string(),
-        Box::new(DcsControlCatalog::new(HashMap::new())),
-    );
+    let broadcaster = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
     let model = WorldModel::default();
 
     // Emit 5 frames: seq 0, 1, 2, 3, 4

@@ -436,7 +436,7 @@ mod legacy_radio_tests {
     use super::*;
     use kiki_api::world_model::{CommsState, SOURCE_VAICOM_EVENTS};
     use kiki_dcs::{
-        dcs_bios::{DcsBiosParser, DcsControlCatalog},
+        dcs_bios::DcsControlCatalog,
         producer::{OwnerHandshake, PeerWelcome, ProducerEvent},
     };
     use serde_json::json;
@@ -447,11 +447,7 @@ mod legacy_radio_tests {
     }
 
     fn stream() -> Arc<StreamBroadcaster> {
-        StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            "F-14B".into(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        )
+        StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())))
     }
 
     #[tokio::test]

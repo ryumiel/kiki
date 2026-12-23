@@ -151,11 +151,10 @@ impl CoreRuntime {
         world_model.write().await.snapshot_v2.gauges =
             runtime.read().await.ingest.reconstructed_gauges();
         let bios_controls = runtime.read().await.ingest.controls().clone();
-        let stream_broadcaster = StreamBroadcaster::new(
-            Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
-            "F-14B".to_string(),
-            Box::new(DcsControlCatalog::for_aircraft("F-14B", bios_controls)),
-        );
+        let stream_broadcaster = StreamBroadcaster::new(Box::new(DcsControlCatalog::for_aircraft(
+            "F-14B",
+            bios_controls,
+        )));
         world_model
             .write()
             .await

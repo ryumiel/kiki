@@ -363,11 +363,7 @@ impl CommandHarness {
                 .await
                 .expect("create isolated VAICOM client"),
         );
-        let stream = StreamBroadcaster::new(
-            Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
-            "F-14B".into(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        );
+        let stream = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
         let manager = tokio::spawn(run_vaicom_manager(VaicomManagerContext {
             catalog: runtime.catalog.clone(),
             vaicom_client: client,

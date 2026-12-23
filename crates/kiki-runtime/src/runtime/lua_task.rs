@@ -121,7 +121,7 @@ mod radio_delivery_tests {
     use super::*;
     use kiki_api::{world_model::WorldModel, StreamBroadcaster};
     use kiki_dcs::{
-        dcs_bios::{DcsBiosParser, DcsControlCatalog},
+        dcs_bios::DcsControlCatalog,
         producer::{OwnerHandshake, PeerWelcome, ProducerEnvelope, ProducerEvent, ProducerSession},
     };
     use serde_json::json;
@@ -322,11 +322,7 @@ mod radio_delivery_tests {
         let welcome: PeerWelcome = serde_json::from_value(json!({"protocol":1,"challenge":handshake.hello().challenge,"registration_id":"core-peer","phase":"active","epoch":"E1","player_epoch":"pilot","lifecycle_sequence":1,"owner_snapshot":{"owner_control_sequence":0,"epoch":"E1","player_epoch":"pilot","registrations":[{"registration_id":"radio-registration","producer_id":"vaicom","stream_id":"E1:radio","epoch":"E1","player_epoch":"pilot"}]}})).unwrap();
         let session = ProducerSession::new(handshake.accept(&welcome).unwrap());
         let world = Arc::new(tokio::sync::RwLock::new(WorldModel::default()));
-        let stream = StreamBroadcaster::new(
-            Box::new(DcsBiosParser::new()),
-            "F-14B".into(),
-            Box::new(DcsControlCatalog::new(HashMap::new())),
-        );
+        let stream = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
         (world, stream, session, welcome)
     }
     fn envelope(sequence: u64) -> ProducerEnvelope {
