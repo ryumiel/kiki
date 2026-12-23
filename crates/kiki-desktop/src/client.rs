@@ -560,8 +560,10 @@ impl ClientState {
             Some(selected) => selected,
             None => Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
                 .map_err(|_| {
-                    #[cfg(any(windows, target_os = "macos"))]
-                    let message = "Invalid Rio Host: use a numeric tcp:// endpoint with a nonzero port, or ws://127.0.0.1:7202/voice (v4 loopback only)";
+                    #[cfg(target_os = "macos")]
+                    let message = "Invalid Rio Host: use ws://127.0.0.1:7202/voice for loopback, wss://192.168.1.20:7202/voice for paired Rio, or a numeric legacy tcp:// endpoint";
+                    #[cfg(windows)]
+                    let message = "Invalid Rio Host: use the managed local target, wss://192.168.1.20:7202/voice for paired Rio, or a numeric legacy tcp:// endpoint";
                     #[cfg(target_os = "ios")]
                     let message = "Invalid Rio Host: use a numeric address and nonzero port, such as wss://192.168.1.20:7202/voice for paired Rio or an existing tcp:// endpoint";
                     denied(message)

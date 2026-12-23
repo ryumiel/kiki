@@ -25,7 +25,7 @@ impl VoicePeer {
             retirement: None,
         })
     }
-    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) async fn accept(stream: TcpStream) -> io::Result<Self> {
         let ws = tokio_tungstenite::accept_async(stream)
             .await

@@ -2444,8 +2444,12 @@ fn voice_status_child() {
         }
         frame
     };
-    for (connection, socket) in listener.incoming().enumerate() {
-        let mut socket = accept(socket.unwrap()).unwrap();
+    // The capture-retirement fixture verifies the launch and drops its TCP
+    // socket before upgrade. Only count established Voice connections.
+    let sessions = listener
+        .incoming()
+        .filter_map(|socket| accept(socket.unwrap()).ok());
+    for (connection, mut socket) in sessions.enumerate() {
         'requests: while let Ok(Message::Text(line)) = socket.read() {
             let frame: Value = serde_json::from_str(&line).unwrap();
             let request = &frame["request_id"];
@@ -3013,6 +3017,8 @@ async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss
             })
         }
     };
+    // A launch-only check must not consume the first Voice session.
+    drop(manager.connect_integration_foreground_rio().await.unwrap());
     let mut peer = open(1).await;
 
     async fn receive(peer: &mut Peer, handler: &PttHandler, admission: &DesktopAdmission) -> Value {
