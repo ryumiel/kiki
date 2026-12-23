@@ -969,11 +969,22 @@ pub(crate) fn encode_for(
     encode_stream(direction, message, v3, false)
 }
 
+#[cfg(test)]
 pub(crate) fn encode_stream(
     direction: Direction,
     message: &Value,
     v3: bool,
     shared: bool,
+) -> Result<Vec<u8>, CodecError> {
+    encode_entry(direction, message, v3, shared, true)
+}
+
+pub(crate) fn encode_entry(
+    direction: Direction,
+    message: &Value,
+    v3: bool,
+    shared: bool,
+    line: bool,
 ) -> Result<Vec<u8>, CodecError> {
     static V2: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
     static V3: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
@@ -988,10 +999,12 @@ pub(crate) fn encode_stream(
         return Err(CodecError::Message);
     }
     let mut encoded = serde_json::to_vec(message).map_err(|_| CodecError::Message)?;
-    if encoded.len() + 1 > contract.max_line {
+    if encoded.len() + usize::from(line) > contract.max_line {
         return Err(CodecError::Length);
     }
-    encoded.push(b'\n');
+    if line {
+        encoded.push(b'\n');
+    }
     Ok(encoded)
 }
 
@@ -1002,6 +1015,9 @@ pub(crate) struct Decoder {
     failed: bool,
 }
 impl Decoder {
+    pub(crate) fn accepts_control(&self, value: &Value) -> bool {
+        valid_message(self.direction, value, &self.contract)
+    }
     #[cfg(test)]
     pub(crate) fn new(direction: Direction) -> Result<Self, CodecError> {
         Self::new_for(direction, false)

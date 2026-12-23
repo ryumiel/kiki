@@ -1969,16 +1969,16 @@ fn trusted_output_route(sink: &dyn super::AudioPlaybackSink) -> Option<u64> {
 }
 
 #[cfg(test)]
-mod output_tests {
+pub(crate) mod output_tests {
     use super::*;
     use crate::runtime::{
         AudioAbortReason, AudioPlaybackSink, AudioTerminal, AudioTerminalSnapshot,
     };
     use std::sync::Mutex;
     #[derive(Default)]
-    pub(super) struct Sink {
-        pub(super) terminal: Mutex<Option<AudioTerminalSnapshot>>,
-        bytes: Mutex<Vec<u8>>,
+    pub(crate) struct Sink {
+        pub(crate) terminal: Mutex<Option<AudioTerminalSnapshot>>,
+        pub(crate) bytes: Mutex<Vec<u8>>,
         next_owner: std::sync::atomic::AtomicU64,
         pub(super) releases: std::sync::atomic::AtomicU64,
         finish_fails: bool,

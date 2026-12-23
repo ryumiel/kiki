@@ -3,6 +3,7 @@
 
 const HEADER: usize = 25;
 pub const MAX_SAMPLES: usize = 480;
+pub const MAX_FRAME_BYTES: usize = HEADER + 2 * MAX_SAMPLES;
 
 #[cfg(test)]
 mod tests;

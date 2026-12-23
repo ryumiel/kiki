@@ -761,6 +761,9 @@ impl Write for DeadlineSocket {
 pub(crate) struct AuthenticatedStream(Option<PairStream>);
 
 impl AuthenticatedStream {
+    pub(super) fn peer_addr(&self) -> io::Result<std::net::SocketAddr> {
+        self.stream().get_ref().sock.tcp.peer_addr()
+    }
     fn stream(&self) -> &PairStream {
         self.0.as_ref().expect("authenticated Rio stream owns TLS")
     }
@@ -860,7 +863,7 @@ pub(super) fn account(folder: &Path, create: bool) -> Result<[u8; 22], PairingEr
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use base64::engine::general_purpose::STANDARD;
     use rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig, ServerConnection};
@@ -962,6 +965,42 @@ mod tests {
 
     fn unavailable_device_id() -> Result<[u8; 16], PairingError> {
         Err(PairingError::Storage)
+    }
+
+    pub(crate) fn voice_v4_pair(
+        shared: bool,
+        serve: impl FnOnce(StreamOwned<ServerConnection, std::net::TcpStream>) + Send + 'static,
+    ) -> (SocketAddr, AuthenticatedStream, thread::JoinHandle<()>) {
+        let (mut config, pin) = fixture();
+        if shared {
+            Arc::make_mut(&mut config)
+                .alpn_protocols
+                .insert(0, SHARED_ALPN.to_vec());
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let join = thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(CONNECT_TIMEOUT)).unwrap();
+            let mut tls = BufReader::new(StreamOwned::new(
+                ServerConnection::new(config).unwrap(),
+                socket,
+            ));
+            let mut line = String::new();
+            tls.read_line(&mut line).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(value["type"], "reconnect");
+            assert_eq!(value["installation"], URL_SAFE_NO_PAD.encode([1; 16]));
+            assert_eq!(value["credential"], URL_SAFE_NO_PAD.encode([2; 32]));
+            tls.get_mut()
+                .write_all(b"{\"type\":\"reconnect\",\"status\":\"ok\"}\n")
+                .unwrap();
+            tls.get_mut().flush().unwrap();
+            assert!(tls.buffer().is_empty());
+            serve(tls.into_inner());
+        });
+        let stream = reconnect(address, &pairing(pin), unavailable_device_id).unwrap();
+        (address, stream, join)
     }
 
     fn pairing_script(

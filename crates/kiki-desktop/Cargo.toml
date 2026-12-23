@@ -52,6 +52,9 @@ ring = "0.17"
 spake2p = { git = "https://github.com/9Reg/spake2p.git", rev = "4644823db62469380d1bdc6876e99fcd66cb32a1" }
 zeroize = { version = "1.9", features = ["alloc"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+tungstenite = { version = "0.21", default-features = false, features = ["handshake"] }
+
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 kiki-desktop-app = { path = "../kiki-desktop-app" }
 tauri = { version = "=2.12.0", features = ["tray-icon"] }
@@ -98,9 +101,11 @@ windows = { version = "0.58", features = [
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+kiki-runtime = { path = "../kiki-runtime", features = ["desktop-lifecycle-test"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 tauri = { version = "=2.12.0", features = ["test"] }
-kiki-runtime = { path = "../kiki-runtime", features = ["desktop-lifecycle-test"] }
 windows = { version = "0.58", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [target.'cfg(target_os = "ios")'.dev-dependencies]

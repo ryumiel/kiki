@@ -27,6 +27,10 @@ use crate::runtime::rio_v3_attachment::{Attachment, Framed};
 #[cfg(windows)]
 use super::voice_trace::VoiceTrace;
 
+// Only test entry points construct the candidate transport before #1429.
+#[cfg_attr(not(test), allow(dead_code))]
+mod voice_v4;
+
 /// Validate the feature offer before passing the remaining hello to v3.
 pub(super) fn strip_shared_hello_features(reply: &mut Value) -> io::Result<()> {
     let Some(offer) = reply
@@ -172,12 +176,20 @@ impl PeerSocket {
 }
 
 impl ProtectedFramed {
+    pub(super) fn encode_entry(&self, value: &Value) -> io::Result<Vec<u8>> {
+        if self.websocket {
+            // The WebSocket adapter checks the final payload after encoding.
+            return serde_json::to_vec(value).map_err(io::Error::other);
+        }
+        Framed::encode_line(value)
+    }
+
     pub(super) async fn send_control(
         &mut self,
         value: &Value,
         admission: Option<&DesktopAdmission>,
     ) -> io::Result<()> {
-        let mut frame = ProtectedRioFrame::new(Framed::encode_line(value)?);
+        let mut frame = ProtectedRioFrame::new(self.encode_entry(value)?);
         loop {
             if value["type"] == "activity_request" && !self.activity_write_is_current(value) {
                 if self.retire(frame) {
@@ -333,6 +345,7 @@ impl<T> TurnFocus<T> {
     }
 }
 pub(super) struct ProtectedFramed {
+    websocket: bool,
     general: Option<kiki_desktop_contracts::general_settings::Channel>,
     pub(super) launch: Option<RioLaunchRetirement>,
     reader: BufReader<PlainReader>,
@@ -415,6 +428,7 @@ impl ProtectedFramed {
             .as_ref()
             .and_then(|_| stream.take_verified_core_relay());
         Self {
+            websocket: false,
             launch: None,
             reader: BufReader::new(PlainReader(stream)),
             incoming: Vec::new(),
@@ -1413,7 +1427,8 @@ impl ProtectedFramed {
             }
             let newline = available.iter().position(|byte| *byte == b'\n');
             let count = newline.map_or(available.len(), |index| index + 1);
-            if self.incoming.len() + count > 65_536 {
+            // The private queue delimiter is outside a WebSocket payload.
+            if self.incoming.len() + count > 65_536 + usize::from(self.websocket) {
                 return Poll::Ready(Err(io::Error::other("line too large")));
             }
             self.incoming.extend_from_slice(&available[..count]);
