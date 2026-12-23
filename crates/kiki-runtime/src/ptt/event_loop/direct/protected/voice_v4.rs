@@ -4,6 +4,7 @@
 use super::*;
 use crate::protected_rio_transport::VerifiedCoreRelay;
 use crate::runtime::rio_v3_attachment::{decode_pcm, encode_pcm};
+use kiki_desktop_contracts::rio_voice_pcm::MAX_FRAME_BYTES;
 use kiki_desktop_contracts::rio_voice_v4::{self as wire, Payload};
 use std::io::{Read, Write};
 use std::net::SocketAddr;
@@ -454,6 +455,9 @@ impl Voice {
                 wire::checked_control(&text, |value| self.server.is_valid(value))
                     .map(Some)
                     .map_err(|_| self.reject(CloseCode::Protocol))
+            }
+            Ok(Message::Binary(bytes)) if bytes.len() > MAX_FRAME_BYTES => {
+                Err(self.reject(CloseCode::Size))
             }
             Ok(Message::Binary(bytes)) => {
                 let frame = wire::output(&bytes).map_err(|_| self.reject(CloseCode::Protocol))?;

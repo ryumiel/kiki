@@ -660,6 +660,59 @@ async fn pending_context_limits_and_terminal_order() {
 }
 
 #[tokio::test]
+async fn binary_pcm_size_boundary_preserves_protocol_errors() {
+    for (length, expected) in [
+        (984, CloseCode::Protocol),
+        (986, CloseCode::Size),
+        (987, CloseCode::Size),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = Route::Loopback(listener.local_addr().unwrap());
+        let (peer, mut ws) = tokio::join!(
+            route.attach(Arc::default(), Arc::new(Sink::default()), 1, None),
+            admit(listener, 1, false)
+        );
+        let mut peer = peer.unwrap();
+        let heartbeat = r#"{"type":"heartbeat"}"#;
+        ws.send(Message::Text(
+            heartbeat.to_owned() + &" ".repeat(65_536 - heartbeat.len()),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(peer.socket.read().await.unwrap()["type"], "heartbeat");
+        let mut bytes = Frame {
+            kind: Kind::Output,
+            operation_id: OP.into(),
+            stream_id: 9,
+            start_sample: 0,
+            samples: vec![1; 480],
+        }
+        .encode()
+        .unwrap();
+        assert_eq!(bytes.len(), 985);
+        ws.send(Message::Binary(bytes.clone())).await.unwrap();
+        let output = peer.socket.read().await.unwrap();
+        assert_eq!(
+            decode_pcm(output["pcm_base64"].as_str().unwrap()).unwrap(),
+            vec![1; 480]
+        );
+        bytes.resize(length, 0);
+        ws.send(Message::Binary(bytes)).await.unwrap();
+        let (result, close) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(peer.socket.read(), ws.next())
+        })
+        .await
+        .unwrap();
+        assert!(result.is_err());
+        let close = close.unwrap().unwrap();
+        assert!(
+            matches!(&close, Message::Close(Some(frame)) if frame.code == expected),
+            "{length}: {close:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn output_offsets_drain_and_local_interruption() {
     for heard in [None, Some(1), Some(2)] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

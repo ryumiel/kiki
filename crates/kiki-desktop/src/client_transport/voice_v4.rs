@@ -1,6 +1,7 @@
 //! Native worker transport. Upgrade only the socket returned by the selected
 //! connector. In particular, wss uses the already pinned and paired TLS stream.
 use super::*;
+use kiki_desktop_contracts::rio_voice_pcm::MAX_FRAME_BYTES;
 use kiki_desktop_contracts::rio_voice_v4::{self as wire, Payload};
 use std::io;
 #[cfg(not(target_os = "ios"))]
@@ -196,6 +197,9 @@ impl Voice {
                 .filter(|value| decoder.accepts_control(value))
                 .map(Some)
                 .ok_or_else(|| self.reject(CloseCode::Protocol)),
+            Ok(Message::Binary(bytes)) if bytes.len() > MAX_FRAME_BYTES => {
+                Err(self.reject(CloseCode::Size))
+            }
             Ok(Message::Binary(bytes)) => {
                 let frame = wire::output(&bytes).map_err(|_| self.reject(CloseCode::Protocol))?;
                 let pcm: Vec<_> = frame

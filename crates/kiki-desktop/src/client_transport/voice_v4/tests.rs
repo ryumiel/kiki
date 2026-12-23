@@ -532,6 +532,79 @@ fn supervised_socket_keeps_launch_fence_after_upgrade() {
 }
 
 #[test]
+fn binary_pcm_size_boundary_preserves_protocol_errors() {
+    for (length, expected) in [
+        (984, CloseCode::Protocol),
+        (986, CloseCode::Size),
+        (987, CloseCode::Size),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+        w.prepare_media_on_attach = false;
+        let stream = w.connect_socket().unwrap();
+        let (start, wait) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(WAIT)).unwrap();
+            let mut ws = admit(socket, false, 1);
+            wait.recv_timeout(WAIT).unwrap();
+            let heartbeat = r#"{"type":"heartbeat"}"#;
+            ws.send(Message::Text(
+                heartbeat.to_owned() + &" ".repeat(65_536 - heartbeat.len()),
+            ))
+            .unwrap();
+            let mut bytes = Frame {
+                kind: Kind::Output,
+                operation_id: OP.into(),
+                stream_id: 9,
+                start_sample: 0,
+                samples: vec![1; 480],
+            }
+            .encode()
+            .unwrap();
+            assert_eq!(bytes.len(), 985);
+            ws.send(Message::Binary(bytes.clone())).unwrap();
+            bytes.resize(length, 0);
+            ws.send(Message::Binary(bytes)).unwrap();
+            let close = ws.read().unwrap();
+            assert!(
+                matches!(&close, Message::Close(Some(frame)) if frame.code == expected),
+                "{length}: {close:?}"
+            );
+        });
+        w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
+        drive(&mut w, |w| w.v3.status_seen);
+        start.send(()).unwrap();
+        let Some(ClientStream::Voice(ws)) = w.socket.as_mut() else {
+            panic!("expected upgraded socket")
+        };
+        let deadline = Instant::now() + WAIT;
+        let mut heartbeat_seen = false;
+        loop {
+            assert!(Instant::now() < deadline);
+            match ws.read_entry(w.decoder.as_ref().unwrap()) {
+                Ok(Some(message)) if message["type"] == "heartbeat" => heartbeat_seen = true,
+                Ok(Some(output)) => {
+                    assert!(heartbeat_seen);
+                    assert_eq!(output["type"], "output_audio");
+                    assert_eq!(
+                        STANDARD
+                            .decode(output["pcm_base64"].as_str().unwrap())
+                            .unwrap(),
+                        [1, 0].repeat(480)
+                    );
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::yield_now(),
+                other => panic!("expected maximum PCM message: {other:?}"),
+            }
+        }
+        drive(&mut w, |w| w.socket.is_none());
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn explicit_loopback_rejects_invalid_hello_without_opening_audio() {
     for expected in [CloseCode::Protocol, CloseCode::Invalid, CloseCode::Size] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
