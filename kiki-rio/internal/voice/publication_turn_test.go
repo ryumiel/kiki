@@ -291,6 +291,74 @@ func TestPublicationReplacementUpdatesProviderToolSets(t *testing.T) {
 	}
 }
 
+func TestDeviceReadDispatchAfterLocalRevocation(t *testing.T) {
+	t.Run("implicit", func(t *testing.T) {
+		testDeviceReadAfterRevocation(t, "Read workspace status", false)
+	})
+	t.Run("named", func(t *testing.T) {
+		testDeviceReadAfterRevocation(t, "Read workspace status on Hangar PC", true)
+	})
+}
+
+func testDeviceReadAfterRevocation(t *testing.T, text string, wantRemote bool) {
+	s, capture := requestFixture(t)
+	s.state = s.operation.state
+	s.config.mode = "general"
+	s.activities.selection = activitySelection{}
+	capture.capabilityNegotiated = true
+	capture.capabilityEnrollment.device = [16]byte{1}
+	provider := func(id byte, revoked <-chan struct{}) *voiceAttachment {
+		p := &voiceAttachment{
+			attachment: &attachment{hello: true, shared: true}, out: make(chan deliveryItem, 1),
+			capabilityNegotiated: true, capabilityEnrollment: capabilityEnrollment{[16]byte{id}, revoked},
+		}
+		p.publication = &capabilityPublication{peer: p, descriptors: []object{
+			{"id": "workspace-status", "readOnly": true, "tool": clientActivityFixtureTool()},
+		}}
+		s.peers[p] = struct{}{}
+		return p
+	}
+	localRevoked := make(chan struct{})
+	provider(1, localRevoked)
+	remote := provider(2, make(chan struct{}))
+	remote.publication.descriptors = append(remote.publication.descriptors,
+		object{"id": "update", "readOnly": false, "tool": dcsTool("update_workspace", "Update workspace.", object{})})
+	s.deviceLabels = map[[16]byte]string{remote.capabilityEnrollment.device: "hangar pc"}
+	close(localRevoked)
+
+	g := s.reserveGeneration(1, capture)
+	g.dcs = s.publicationTurnForFlight(capture, nil)
+	if g.dcs == nil || len(g.dcs.catalog.tools) != 1 {
+		t.Fatal("expected only the remote read after local revocation")
+	}
+	if tool := g.dcs.published("workspace_status"); tool == nil || tool.device != remote.publication {
+		t.Fatal("remote read missing from catalog")
+	}
+	s.pilot = &pilotTurn{origin: capture, epoch: g.epoch, published: true, text: text}
+	call := &calls.Call{CallID: "read", Name: "workspace_status", Arguments: "{}"}
+	if !g.tools.Admit(call, nil, false) {
+		t.Fatal("read admission failed")
+	}
+	s.dispatchPublishedTool(g, s.operation, call, false)
+	if wantRemote {
+		if len(remote.out) != 1 {
+			t.Fatal("explicitly named remote read was not queued")
+		}
+		invocation := (<-remote.out).capability
+		if invocation == nil || invocation.selection.publication != remote.publication {
+			t.Fatal("expected an invocation on the remote publication")
+		}
+		invocation.timer.Stop()
+		return
+	}
+	if len(remote.out) != 0 || len(s.operation.writes) != 1 {
+		t.Fatal("expected rejection without a remote invocation")
+	}
+	if result := (<-s.operation.writes).toolResult; result["reason"] != "device_rejected" {
+		t.Fatal(result)
+	}
+}
+
 func TestDeviceReadTargetsAndRefreshDestination(t *testing.T) {
 	device := func(id byte, label string) *voiceAttachment {
 		p := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{device: [16]byte{id}, revoked: make(chan struct{})}, capabilityNegotiated: true}
