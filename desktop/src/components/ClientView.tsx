@@ -38,7 +38,6 @@ import { AudioStatusPanel } from "./AudioStatusPanel";
 import { CharacterPlayer } from "./CharacterPlayer";
 import { ConversationView } from "./ConversationView";
 import { conversationDisplay } from "./conversationDisplay";
-import { DeploymentSettings } from "./DeploymentSettings";
 import { MarkdownInspector } from "./MarkdownInspector";
 import { RioActivityControls } from "./RioActivityControls";
 import { ConversationPromptSettings } from "./settings/ConversationPromptSettings";
@@ -83,7 +82,6 @@ function sourceIsCurrent(source: string | null) {
 
 export function ClientView({
   bootstrap,
-  onBootstrap,
   eligible,
   surfaceVisible,
   desktopFrontend,
@@ -93,7 +91,6 @@ export function ClientView({
   clearConnectError,
 }: {
   bootstrap: BootstrapSnapshot;
-  onBootstrap: (next: BootstrapSnapshot) => void;
   eligible: boolean;
   surfaceVisible: boolean;
   desktopFrontend: boolean;
@@ -465,9 +462,6 @@ export function ClientView({
       {canRetryObservation && (
         <IonButton onClick={retryObservation}>Retry</IonButton>
       )}
-      {restartRequired && (
-        <span> Restart Kiki to apply the saved deployment mode.</span>
-      )}
     </div>
   );
   const end = () => {
@@ -829,9 +823,6 @@ export function ClientView({
                 Open Kiki Integration for cockpit audio, PTT and VR settings.
               </p>
             </section>
-          )}
-          {!desktopFrontend && bootstrap.config_path !== "ios-client-only" && (
-            <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
           )}
           <p>
             Core and Rio runtime controls, patching, local capture, VR and

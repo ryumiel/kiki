@@ -53,6 +53,8 @@ it("offers restart without Retry after native observation listener removal fails
           error: null,
           config_path: "/tmp/kiki/config/desktop-client.json",
         };
+      case "get_frontend_selection":
+        return { last_view: "native" };
       case "subscribe_native_state":
         return { identity };
       case "read_native_state":

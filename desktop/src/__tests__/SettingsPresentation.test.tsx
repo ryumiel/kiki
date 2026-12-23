@@ -277,9 +277,12 @@ it.each([
       if (command === "get_bootstrap")
         return {
           current_mode: "local_runtime",
-          config_path: "/fixture/settings.json",
-          pending_restart_mode: null,
-          restart_required: false,
+          config_path:
+            destination === "Dashboard"
+              ? "/fixture/settings.json"
+              : "/fixture/renamed.json",
+          pending_restart_mode: "rio_client",
+          restart_required: true,
           error: null,
         };
       if (command === "get_rio_preferences")
@@ -352,6 +355,10 @@ it.each([
     const tab = await screen.findByRole("button", { name: "AI provider" });
     fireEvent.click(tab);
     const provider = await screen.findByLabelText("AI provider");
+    expect(screen.getByText("Running: Local runtime")).toBeVisible();
+    expect(screen.queryByLabelText("Mode after restart")).toBeNull();
+    expect(screen.queryByText(/Restart Kiki to apply the saved/)).toBeNull();
+    expect(callArgs("get_frontend_selection")).toHaveLength(0);
     fireEvent.change(provider, { target: { value: "openai" } });
     fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
       target: { value: "C:/fixture/inactive.json" },
@@ -448,6 +455,7 @@ it.each([
       step === "Rio Apply" ? 1 : 0,
     );
     expect(callArgs("retire_settings_view")).toHaveLength(2);
+    expect(callArgs("save_deployment_mode")).toHaveLength(0);
   } finally {
     release();
     cleanup();
