@@ -134,6 +134,9 @@ export const createIntentDefinitionValidator = (schema) => {
     return findings;
   };
 
+  const isU32 = (value) =>
+    Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+
   const validateDirectCommand = (value, location) => {
     const findings = [];
     if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -146,8 +149,10 @@ export const createIntentDefinitionValidator = (schema) => {
       }
     }
     for (const key of ["device", "command"]) {
-      if (!Number.isInteger(value[key])) {
-        findings.push(`${location}/direct_command/${key} must be an integer`);
+      if (!isU32(value[key])) {
+        findings.push(
+          `${location}/direct_command/${key} must be an integer from 0 to 4294967295`,
+        );
       }
     }
     if (typeof value.value !== "number" || !Number.isFinite(value.value)) {
@@ -272,17 +277,12 @@ export const createIntentDefinitionValidator = (schema) => {
           `${location}/command_type must be one of ${[...commandTypes].join(", ")}`,
         );
       }
-      if (
-        Object.hasOwn(intent, "vaicom_message_id") &&
-        !Number.isInteger(intent.vaicom_message_id)
-      ) {
-        findings.push(`${location}/vaicom_message_id must be an integer`);
-      }
-      if (
-        Object.hasOwn(intent, "cooldown_seconds") &&
-        !Number.isInteger(intent.cooldown_seconds)
-      ) {
-        findings.push(`${location}/cooldown_seconds must be an integer`);
+      for (const field of ["vaicom_message_id", "cooldown_seconds"]) {
+        if (Object.hasOwn(intent, field) && !isU32(intent[field])) {
+          findings.push(
+            `${location}/${field} must be an integer from 0 to 4294967295`,
+          );
+        }
       }
       if (Object.hasOwn(intent, "triggers")) {
         findings.push(

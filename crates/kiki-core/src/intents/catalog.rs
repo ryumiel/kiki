@@ -31,7 +31,7 @@ pub struct IntentEntry {
     pub vaicom_message_id: Option<u32>,
     pub routing_category: Option<RoutingCategory>,
     pub triggers: Option<Vec<String>>,
-    pub cooldown_seconds: Option<u64>,
+    pub cooldown_seconds: Option<u32>,
     pub recipient_type: Option<String>,
     pub allowed_phases: Option<Vec<FlightPhase>>,
     /// Optional Vosk-format JSON grammar for the second recognition stage.
@@ -81,7 +81,7 @@ struct RawIntentEntry {
     #[serde(default)]
     triggers: Option<Vec<String>>,
     #[serde(default)]
-    cooldown_seconds: Option<u64>,
+    cooldown_seconds: Option<u32>,
     #[serde(default)]
     recipient_type: Option<String>,
     #[serde(default)]
@@ -803,6 +803,49 @@ mod tests {
         assert!(entry.cooldown_seconds.is_none());
         assert!(entry.recipient_type.is_none());
         assert!(entry.allowed_phases.is_none());
+    }
+
+    #[test]
+    fn catalog_loads_only_u32_cooldowns_and_command_ids() {
+        let dir = make_temp_dir("kiki-catalog-u32-");
+        for field in ["cooldown_seconds", "vaicom_message_id", "device", "command"] {
+            let load = |value: serde_json::Value| {
+                let mut intent = serde_json::json!({
+                    "id": "COMMS.TEST", "description": "test", "phrases": ["test phrase"]
+                });
+                if matches!(field, "device" | "command") {
+                    intent["direct_command"] =
+                        serde_json::json!({"device": 1, "command": 2, "value": -1.5});
+                    intent["direct_command"][field] = value;
+                } else {
+                    intent[field] = value;
+                }
+                let doc = serde_json::json!({"recipient_class": "ATC", "intents": [intent]});
+                std::fs::write(dir.path().join("atc.json"), doc.to_string()).unwrap();
+                IntentCatalog::load(dir.path())
+            };
+            for value in [0, 86401, u32::MAX] {
+                let catalog = load(value.into()).unwrap();
+                let entry = catalog.find_by_id("COMMS.TEST").unwrap();
+                let actual = match field {
+                    "cooldown_seconds" => entry.cooldown_seconds,
+                    "vaicom_message_id" => entry.vaicom_message_id,
+                    "device" => entry.direct_command.as_ref().map(|cmd| cmd.device),
+                    "command" => entry.direct_command.as_ref().map(|cmd| cmd.command),
+                    _ => unreachable!(),
+                };
+                assert_eq!(actual, Some(value), "{field}");
+            }
+            for value in serde_json::json!([-1, 0.5, 4294967296_u64, u64::MAX])
+                .as_array()
+                .unwrap()
+            {
+                assert!(
+                    matches!(load(value.clone()), Err(CoreError::CatalogParse { .. })),
+                    "{field}: {value}"
+                );
+            }
+        }
     }
 
     #[test]
