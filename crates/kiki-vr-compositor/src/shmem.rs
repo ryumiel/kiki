@@ -285,6 +285,10 @@ impl ShmConsumer {
         let size = mem::size_of::<ShmBlock>();
         let wide_name = HSTRING::from(name);
 
+        // SAFETY: Windows aligns offset-zero views to the allocation granularity.
+        // Only the two u32 fields before `flags` in the repr(C) header are read
+        // from the prefix, and both are copied before unmapping. The same handle
+        // stays open until failure or transfer with a full-sized view to Self.
         unsafe {
             let handle = OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, &wide_name)
                 .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e.to_string()))?;
