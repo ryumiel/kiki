@@ -81,10 +81,10 @@ applicability through the registered TypeScript mirror. Mode is unknown before
 authorization and after loss. [ClientView](../../../desktop/src/components/ClientView.tsx)
 shows General Core actions as not applicable and preserves DCS action feedback;
 neither UI nor Rust local readiness consumers infer General from absent Core.
-The [socket worker](client_transport.rs) selects private Unix or explicit TCP
+The [socket worker](client_transport.rs) selects the Voice v4 route
 through [client_endpoint.rs](client_endpoint.rs); the
 [remote guide](../../../docs/ipc/remote-client.md) owns configuration, trust and
-separate qualification. Both use the same bounded worker, codec and device owner.
+separate qualification. All routes share the bounded worker and device owner.
 The worker orders device calls and wire writes. Its [input state](client_input.rs)
 tracks press admission and advances the upload cursor after each queued frame.
 Its [output state](client_output.rs) buffers pending samples and derives playback
@@ -96,7 +96,7 @@ provider operation readiness. Start and reattachment do not capture audio.
 Provider failure/retirement guidance points to Rio configuration, credentials
 and connectivity; media failures point to microphone permission and devices.
 Ordinary provider status cannot hide revoked local media readiness. Operation
-loss stops owned media, and restored connectivity requires explicit fresh Start.
+loss stops owned media. Recover Rio's current state and Start only when idle.
 The [desktop module](../../../desktop/README.md#rio-client-mode) owns the operator
 run guidance. Production transport peer fixtures cover General/DCS controls and
 recovery; device fixtures and frontend tests establish software behavior only.

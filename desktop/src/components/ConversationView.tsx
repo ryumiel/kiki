@@ -139,7 +139,7 @@ export function ConversationView({
               placeholder={
                 iosProtectedRio
                   ? "192.168.1.20:7202"
-                  : "tcp://192.168.1.20:7202"
+                  : "wss://192.168.1.20:7202/voice"
               }
               value={endpoint}
               onChange={(event) => onEndpointChange(event.target.value)}

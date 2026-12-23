@@ -7,8 +7,6 @@ import { prepareUnifiedStateFixture } from "../prepare-unified-state-fixture.cjs
 import { validateCharacterAVContract } from "./validate-character-av-v3.cjs";
 import { validateFrontendActivationContract } from "./validate-frontend-activation-contract.cjs";
 import { validateIntegrationAdminContract } from "./validate-integration-admin-contract.cjs";
-import { validateNativeClientContract } from "./validate-native-client-contract.cjs";
-import { validateRemoteClientContract } from "./validate-remote-client-contract.cjs";
 import { validateRioLocalLifecycleContract } from "./validate-rio-local-lifecycle.cjs";
 import { validateRioVoiceV4Contract } from "./validate-rio-voice-v4.cjs";
 
@@ -171,7 +169,6 @@ const run = () => {
   ) {
     throw new Error("Playback checkpoint must be terminal-only");
   }
-  validateNativeClientContract();
   validateRioVoiceV4Contract();
   validateCharacterAVContract();
   validateFile(
@@ -192,7 +189,6 @@ const run = () => {
   validateRioLocalLifecycleContract(ajv);
   validateIntegrationAdminContract();
   validateFrontendActivationContract();
-  validateRemoteClientContract();
   validateFile("checklists.schema.json", "checklists.json");
   validateFile(
     "capabilities-catalog.schema.json",

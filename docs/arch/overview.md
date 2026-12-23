@@ -33,7 +33,7 @@ The system follows a **domain crates + runtime wrappers** architecture with a se
 On Windows, Integration and headless use the same [live feedback and VR worker](vr-system.md#8-overlay-channel-ownership). Integration turns Core results, checklist state and radio content into typed overlay payloads. The host owns the worker independently of Frontend connections. `kiki-vr` renders those payloads via `kiki-vr-compositor` and publishes frames to shared memory for the OpenXR API layer (`openxr-layer/`).
 
 The iOS entry in `kiki-desktop` initializes only Rio client commands and shared
-presentation. The Rust worker connects to the Host over TCP. Native Swift owns
+presentation. The Rust worker connects to the paired Host over protected Voice v4. Native Swift owns
 iOS permissions and foreground audio. Rio manages provider sessions, and the
 Rio Training Activity owns the drill across device changes.
 Integration connects to Core and publishes scoped capabilities to Rio.

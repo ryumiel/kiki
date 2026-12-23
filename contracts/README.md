@@ -222,33 +222,6 @@ contract validator checks its examples. There are no generated mirrors.
 enrollment and reconnect messages exchanged before [Rio voice v4](../docs/ipc/rio-voice-v4.md#protected-entry).
 The Rio contract validator checks both directions. There are no generated mirrors.
 
-`native-client.schema.json` owns the implemented shared v2 desktop–Rio JSON messages,
-including DCS, General and Training mode reporting and optional Training
-transcript display roles. Role-bearing transcripts require updated peers; strict
-older clients reject the additional property. Training extends the enum;
-older clients reject it before media, while the fixed v2 media profile is retained.
-`native-client-v2.json` owns its supported version, shared audio profile and wire
-limits, plus Unix-only transport/path settings. `remote-client-v2.json` is a
-consumer-facing data contract owning TCP binding defaults and explicit
-plaintext/operator-managed-network trust metadata. It references the shared
-profile without duplicating messages, version, audio or bounds. The
-[remote guide](../docs/ipc/remote-client.md) owns network setup and access.
-`scripts/contracts/validate-remote-client-contract.cjs`, invoked by `validate:contracts`,
-checks the remote metadata and its shared-profile reference. No generated wire
-mirror changes for the TCP binding. Directional `NativeClientMessage` and
-`NativeServerMessage` types
-in Rio and desktop `generated-types.ts` are generated from the schema definitions
-by `scripts/codegen/generate-types.js`; codecs remain authoritative for runtime
-conditional validation.
-These are consumer-facing data contracts. The stateless Rio and desktop codecs
-load them for directional validation, bounded serialization and framing.
-The [local client IPC guide](../docs/ipc/native-client.md) owns ordering and lifecycle
-semantics and the required codec/allowlist formats. The existing
-`npm run validate:contracts` command compiles this schema, exercises
-[`fixtures/native-client.json`](fixtures/native-client.json) and checks the profile
-wire bounds. Codec tests beside `crates/kiki-desktop/src/native_client.rs` run the shared
-fixtures through the client receive and send APIs. Runtime consumers own admission checks and behavioral tests.
-
 The F-14 [gauge reconstruction profile](aircraft/f-14/gauge-reconstruction.json)
 is consumer-facing data for `kiki-dcs::dcs_bios::reconstruction`. Its Rust loader
 and module tests verify the source guards, output domains and coverage. The
@@ -295,15 +268,6 @@ wire schema. Artifact-mode readers enter through
 and verify the pair against independently supplied checkout expectations before
 Rio tests or contract validation consume the payload. This registry identifies
 the owner and consumers; the helper remains authoritative for the format.
-
-
-`fixtures/native-client.json` also belongs to this generated-verification tier.
-It is a hand-maintained set of positive and negative message instances; the
-native-client schema/profile and their required formats remain authoritative.
-`scripts/contracts/validate-native-client-contract.cjs`, invoked by `validate:contracts`,
-checks these fixtures and profile/schema consistency. The instances verify the
-intended contract and do not independently define it. The codec tests provide
-runtime evidence for stateless wire parsing and serialization only.
 
 ### Test fixtures that are not contracts
 

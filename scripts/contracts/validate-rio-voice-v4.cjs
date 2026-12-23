@@ -11,7 +11,7 @@ const { audio, limits, version } = profile;
 function validators() {
   const ajv = new Ajv({ strict: true });
   addFormats(ajv, ["uuid"]);
-  addNativeClientFormats(ajv, profile);
+  addNativeClientFormats(ajv);
   ajv.addFormat(
     "kiki-prompt-utf8",
     (s) => Buffer.byteLength(s) <= limits.max_prompt_field_bytes,

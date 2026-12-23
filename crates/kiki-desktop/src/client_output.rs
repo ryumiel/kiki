@@ -56,25 +56,17 @@ impl Playback {
         });
     }
 
-    pub(super) fn accept(
-        &mut self,
-        id: i32,
-        start: u64,
-        pcm: &[i16],
-        buffered: bool,
-    ) -> Result<(), &'static str> {
+    pub(super) fn accept(&mut self, id: i32, start: u64, pcm: &[i16]) -> Result<(), &'static str> {
         if self
             .active()
             .is_none_or(|o| o.id != id || o.done || o.count + self.samples.len() as u64 != start)
         {
             return Err("output sequence failed");
         }
-        if buffered {
-            if self.final_count.is_some() || self.samples.len() + pcm.len() > MAX_BUFFERED {
-                return Err("v4 playback buffer capacity or sequence exceeded");
-            }
-            self.samples.extend(pcm);
+        if self.final_count.is_some() || self.samples.len() + pcm.len() > MAX_BUFFERED {
+            return Err("v4 playback buffer capacity or sequence exceeded");
         }
+        self.samples.extend(pcm);
         Ok(())
     }
 
@@ -168,7 +160,7 @@ mod tests {
         let now = Instant::now();
         let mut playback = Playback::default();
         playback.begin(7, now);
-        playback.accept(7, 0, &[1; FRAME + 1], true).unwrap();
+        playback.accept(7, 0, &[1; FRAME + 1]).unwrap();
         assert!(playback.buffer_end(7, (FRAME + 1) as u64));
         assert_eq!(
             playback.next_delivery(),
@@ -192,7 +184,7 @@ mod tests {
         assert_eq!(playback.next_delivery(), None);
 
         playback.begin(8, now);
-        playback.accept(8, 0, &[9], true).unwrap();
+        playback.accept(8, 0, &[9]).unwrap();
         assert!(playback.buffer_end(8, 1));
         assert_eq!(
             playback.next_delivery(),

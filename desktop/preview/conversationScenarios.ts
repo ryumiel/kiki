@@ -18,7 +18,7 @@ export type ConversationScenarioId = (typeof conversationScenarioIds)[number];
 
 export function conversationScenario(id: ConversationScenarioId) {
   const client: ClientSnapshot = {
-    endpoint: "tcp://127.0.0.1:7202",
+    endpoint: "managed://local-rio",
     service_ready: true,
     authorized: true,
     provider_ready: true,

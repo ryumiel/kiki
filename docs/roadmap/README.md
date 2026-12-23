@@ -113,7 +113,7 @@ dependency is identified.
 ### Provider-Backed Realtime Voice Path
 
 - **Status:** `Active follow-through`
-- **Current baseline:** Rio-owned direct OpenAI WebSocket integration, the private native gateway,
+- **Current baseline:** Rio-owned direct OpenAI WebSocket integration, Voice v4,
   independent Rust/Tauri client mode, local PTT, measured playback and bounded observed outcomes
   are shipped. Offline actual-peer verification and the scoped first-Mac physical journey with
   simulated Core are recorded in the [native-client spec](../specs/native-client-voice-session.md#qualification-record-2026-10-05).

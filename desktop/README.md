@@ -108,7 +108,9 @@ system microphone/output routes; endpoint entry uses explicit Connect/Recover.
 For a protected host, choose **Pair with Rio**. After foreground return,
 choose **Connect / Recover**, inspect the current operation and select
 **Enable audio** before using voice. Use **Start** only for a new operation.
-Numeric `tcp://` destinations select the separate legacy v2 route.
+A saved `tcp://` address cannot authenticate a paired Rio. Replace it with
+the protected host address. Use **Connect / Recover** for an existing pairing;
+Kiki rejects the old address without redirecting it.
 The collapsible Audio status panel updates passive native metadata automatically,
 including before Connect. It does not start audio; unknown/uninitialized values
 remain explicit. See [status caveats](../docs/ipc/remote-client.md#passive-audio-status).
@@ -183,14 +185,15 @@ from the same-account local service, even when the voice client uses a
 different host. A new request clears the previous snapshot.
 
 On macOS, the default local target and a saved default socket path select
-managed Voice v4. A numeric `tcp://` endpoint selects legacy v2.
+managed Voice v4. Leave `KIKI_RIO_CLIENT_ENDPOINT` unset for managed discovery.
+The environment and **Rio Host** reject legacy `tcp://` values.
 For a separately configured standalone listener, set
 **Rio Host** to an [explicit v4 loopback endpoint](../docs/ipc/remote-client.md#run-v4-on-one-mac)
 such as `ws://127.0.0.1:7202/voice` to attach to standalone Go Rio.
 Connect / Recover reapplies the saved device choices that are still available.
 
 The client displays the conversation mode reported by Rio over the selected
-[v2](../docs/ipc/native-client.md) or [v4](../docs/ipc/rio-voice-v4.md) connection.
+[Voice v4](../docs/ipc/rio-voice-v4.md) connection.
 General and Training display Core
 actions as not applicable and hides DCS observed-action feedback; DCS retains
 its independent Core-action readiness. Unknown or inconsistent mode reports
@@ -203,15 +206,14 @@ audible playback qualification.
 The [Rio deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
 describes Kiki Integration and Kiki Frontend voice. Client mode uses the shared
 Frontend gateway without Integration PCM or Core audio.
-The [remote guide](../docs/ipc/remote-client.md) owns optional TCP destination
-configuration, Mac invocation, plaintext trust and its separate acoustic
-qualification record. On macOS, Connect / Recover for the default local target or its previously
+The [remote guide](../docs/ipc/remote-client.md) owns loopback and paired host
+setup and qualification limits. On macOS, Connect / Recover for the default local target or its previously
 saved socket path checks the same-account managed Rio. If it is absent, choose
 **Run General Rio** for an app-owned service or select a configured Rio Host.
 
 The Rust/Tauri Frontend is Kiki's first native Rio client under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). Its Rust
-worker attaches to the selected Unix or TCP endpoint, checks protocol version
+worker attaches to the selected voice endpoint, checks protocol version
 and drives explicitly admitted PTT capture and playback. Start either product
 with the commands in [Application Roles and Lifecycle](../docs/specs/application-roles-and-lifecycle.md#app-01--explicit-roles-and-activation).
 
@@ -297,23 +299,23 @@ credentials/authentication problems, and local microphone/playback readiness.
 Start Rio separately when unavailable; check provider configuration, credentials
 and connectivity in Rio for provider failures. For media loss, check microphone
 permission and selected devices. Use End and device selection or restart Kiki
-when cleanup requires it. A v2 reconnect opens an idle attachment. A v4
+when cleanup requires it. A Voice v4
 reconnect reads Rio's current operation and follows the
 [v4 lifecycle](../docs/ipc/rio-voice-v4.md#provider-and-client-migration-requirements).
 Select Start when the attachment is idle. Retired input and output stay retired.
 Service startup remains with the host, and General and Training never ask the
 user to start Core.
 
-Rust owns the connection and calls the bounded device component only after
-utterance/output admission. Readiness opens no input stream. The device stage
+Rust owns the connection and buffers local PTT capture until Rio grants
+the utterance. Readiness opens no input stream. The device stage
 checks conservative CoreAudio timing every 50 ms for output progress, watches
 the system default-output route
 during playback, and watches selected input properties during admitted capture.
 Callback handoffs use preallocated bounded rings;
 the worker consumes that progress for wire reporting. No continuous pre-roll
 is used.
-The [native v2 session spec](../docs/specs/native-client-voice-session.md) owns
-v2 behavior and its scoped live-provider and physical journey evidence.
+The [native session spec](../docs/specs/native-client-voice-session.md) owns
+client behavior and the historical live-provider and physical journey evidence.
 Automated device tests use simulated input and output.
 The [qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)
 records the two earlier adapter failures, the separate third adapter pass and

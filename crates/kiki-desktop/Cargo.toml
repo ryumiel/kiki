@@ -110,4 +110,5 @@ windows = { version = "0.58", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [target.'cfg(target_os = "ios")'.dev-dependencies]
 kiki-desktop-contracts = { workspace = true, features = ["typegen"] }
+tempfile = "3"
 ts-rs = "10"

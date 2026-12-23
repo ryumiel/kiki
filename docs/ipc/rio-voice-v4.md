@@ -16,6 +16,11 @@ the [Voice formats](../../scripts/contracts/native-client-formats.cjs)
 and enforce the prompt limit on decoded UTF-8. Reused schemas confer no
 permission to send NDJSON, JSON audio or an earlier hello.
 
+Treat named formats as assertions. `kiki-hex-id` is exactly 16 bytes written
+as 32 lowercase hexadecimal digits. `kiki-safe-text` accepts ASCII letters,
+digits and the characters `_`, `.`, `:`, space, `/` and `-`. The schema
+supplies length bounds. Fail validator setup for an unknown format.
+
 ## Connection sequence
 
 1. Select the existing route. Use a numeric IPv4 or bracketed IPv6 address

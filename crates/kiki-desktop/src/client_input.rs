@@ -1,14 +1,11 @@
 //! Input admission and ordered upload progress for one native client worker.
-use crate::media_policy::{FinalAudio, INPUT_CAP};
+use crate::media_policy::INPUT_CAP;
 use std::collections::VecDeque;
-use std::time::Instant;
 
 #[derive(Default)]
 pub(super) struct Capture {
     pending: Option<i32>,
     pressed: Option<i32>,
-    desired: bool,
-    held_since: Option<Instant>,
     capture_id: i32,
     discarded: bool,
     captured: u64,
@@ -60,31 +57,14 @@ impl Capture {
     pub(super) fn pressed(&self) -> Option<i32> {
         self.pressed
     }
-    pub(super) fn holding(&self) -> bool {
-        self.desired
-    }
-    pub(super) fn hold(&mut self, pressed: bool) {
-        self.desired = pressed;
-    }
     pub(super) fn request(&mut self, id: i32) {
         self.pending = Some(id);
-    }
-    pub(super) fn settle_request(&mut self) {
-        self.pending = None;
     }
     pub(super) fn admit(&mut self, utterance: i32) {
         self.pressed = Some(utterance);
     }
-    pub(super) fn capturing(&mut self, now: Instant) {
-        self.held_since = Some(now);
-    }
-    pub(super) fn held_since(&self) -> Option<Instant> {
-        self.held_since
-    }
     pub(super) fn release(&mut self) -> Option<i32> {
-        let utterance = self.pressed.take()?;
-        self.held_since = None;
-        Some(utterance)
+        self.pressed.take()
     }
     pub(super) fn capture_id(&self) -> i32 {
         self.capture_id
@@ -127,17 +107,12 @@ impl Capture {
         self.upload.as_ref().map(|u| u.utterance)
     }
 
-    pub(super) fn buffer(&mut self, frames: Vec<Vec<i16>>, v4: bool) -> Result<(), &'static str> {
-        if v4 {
-            self.captured += frames.iter().map(|frame| frame.len() as u64).sum::<u64>();
-            if self.captured > INPUT_CAP {
-                return Err("capture sample limit exceeded");
-            }
+    pub(super) fn buffer(&mut self, frames: Vec<Vec<i16>>) -> Result<(), &'static str> {
+        self.captured += frames.iter().map(|frame| frame.len() as u64).sum::<u64>();
+        if self.captured > INPUT_CAP {
+            return Err("capture sample limit exceeded");
         }
         if let Some(upload) = &mut self.upload {
-            if !v4 && upload.frames.len() + frames.len() > 64 {
-                return Err("capture upload capacity exhausted");
-            }
             upload.frames.extend(frames);
         }
         Ok(())
@@ -147,12 +122,6 @@ impl Capture {
         if let Some(upload) = &mut self.upload {
             upload.final_count = Some(self.captured);
         }
-    }
-
-    pub(super) fn finish_legacy(&mut self, utterance: i32, audio: FinalAudio) {
-        let upload = self.upload.get_or_insert_with(|| Upload::new(utterance));
-        upload.frames.extend(audio.frames);
-        upload.final_count = Some(audio.final_samples);
     }
 
     pub(super) fn next_delivery(&self) -> Result<Option<Delivery<'_>>, &'static str> {
@@ -192,7 +161,6 @@ impl Capture {
 
     pub(super) fn abort(&mut self) -> Option<i32> {
         self.pressed = None;
-        self.held_since = None;
         self.upload.take().map(|u| u.utterance)
     }
 
@@ -210,10 +178,6 @@ impl Capture {
             ..Self::default()
         };
     }
-    #[cfg(all(test, target_os = "macos"))]
-    pub(super) fn queued_frames(&self) -> usize {
-        self.upload.as_ref().map_or(0, |u| u.frames.len())
-    }
 }
 #[cfg(test)]
 mod tests {
@@ -225,9 +189,9 @@ mod tests {
         capture.begin_upload(7);
         capture.request(10);
         capture.admit(7);
-        capture.buffer(vec![vec![1, -2]], true).unwrap();
+        capture.buffer(vec![vec![1, -2]]).unwrap();
         assert_eq!(capture.release(), Some(7));
-        capture.buffer(vec![vec![3]], true).unwrap();
+        capture.buffer(vec![vec![3]]).unwrap();
         capture.finish_buffered();
         assert_eq!(capture.next_delivery().unwrap(), None);
         assert_eq!(capture.release(), None);
@@ -259,21 +223,21 @@ mod tests {
         let mut capture = Capture::default();
         capture.begin_upload(7);
         capture.request(10);
-        capture.buffer(vec![vec![1, 2]], true).unwrap();
+        capture.buffer(vec![vec![1, 2]]).unwrap();
         assert_eq!(capture.resolve_request(false), Admission::Denied);
         assert_eq!(capture.retire_pending(), Some(7));
         assert_eq!(capture.next_delivery().unwrap(), None);
 
         capture.begin_upload(8);
         capture.request(11);
-        capture.buffer(vec![vec![3]], true).unwrap();
+        capture.buffer(vec![vec![3]]).unwrap();
         assert_eq!(capture.retire_pending(), Some(8));
         assert!(!capture.can_press());
         assert_eq!(capture.resolve_request(true), Admission::AbortLateGrant);
         assert!(capture.can_press());
 
         capture.begin_upload(9);
-        capture.buffer(vec![vec![4], vec![5]], false).unwrap();
+        capture.buffer(vec![vec![4], vec![5]]).unwrap();
         assert_eq!(
             capture.next_delivery().unwrap(),
             Some(Delivery::Audio {

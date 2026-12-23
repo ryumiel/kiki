@@ -167,9 +167,9 @@ owns cross-module rationale; the
 owns intended composition. This specification owns General behavior only.
 
 - [Contract registry](../../contracts/README.md),
-  [native-client schema](../../contracts/native-client.schema.json), and
+  [Voice v4 schema](../../contracts/rio-voice-v4.schema.json), and
   [local client IPC](../ipc/native-client.md) own existing wire behavior and
-  implement v2 authoritative mode reporting and applicable Core readiness.
+  implement authoritative mode reporting and applicable Core readiness.
   Their schema/profile and matching-peer/version-mismatch fixtures own those
   choices; this specification does not redefine wire fields or compatibility.
 - [Rio boundary](../arch/rio-boundary.md) owns service composition.

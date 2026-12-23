@@ -296,22 +296,16 @@ impl ClientState {
     }
 
     pub fn unavailable(endpoint: String) -> Self {
-        #[cfg(target_os = "ios")]
-        let configured =
-            Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(&endpoint))).ok();
         #[cfg(windows)]
-        let state = Self::with_inventory(endpoint, vec![], vec![]);
+        {
+            Self::with_inventory(endpoint, vec![], vec![])
+        }
         #[cfg(not(windows))]
-        let state = Self::with_inventory(
+        Self::with_inventory(
             endpoint,
             crate::native_media::available_devices(true),
             crate::native_media::available_devices(false),
-        );
-        #[cfg(target_os = "ios")]
-        if let Some(configured) = configured {
-            state.inner.set_target(state.target_id(&configured));
-        }
-        state
+        )
     }
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn attached_with_preferences(
@@ -339,9 +333,9 @@ impl ClientState {
         state
     }
 
-    #[cfg(all(target_os = "macos", test))]
+    #[cfg(all(any(windows, target_os = "macos"), test))]
     fn attached_configured(endpoint: String, configured: Option<&std::ffi::OsStr>) -> Self {
-        Self::attach_with_devices(Endpoint::from(PathBuf::from(endpoint)), configured, None)
+        Self::attach_with_devices(Endpoint::local(PathBuf::from(endpoint)), configured, None)
     }
     #[cfg(any(windows, target_os = "macos"))]
     fn attach_with_devices(
@@ -349,10 +343,7 @@ impl ClientState {
         configured: Option<&std::ffi::OsStr>,
         preferences: Option<crate::frontend_preferences::InitialPreferences>,
     ) -> Self {
-        let selected = configured.map_or_else(
-            || Ok(endpoint),
-            |value| Endpoint::select(PathBuf::new(), Some(value)),
-        );
+        let selected = configured.map_or_else(|| Ok(endpoint), Endpoint::select);
         let selected = match selected {
             Ok(selected) => selected,
             Err(reason) => {
@@ -363,49 +354,27 @@ impl ClientState {
                 return state;
             }
         };
-        if cfg!(windows)
-            || selected.is_v4()
-            || preferences.as_ref().is_some_and(|prefs| !prefs.loaded)
+        let state = if matches!(selected, Endpoint::Managed(_))
+            && preferences.as_ref().is_some_and(|prefs| prefs.loaded)
         {
-            let state = if matches!(selected, Endpoint::Managed(_))
-                && preferences.as_ref().is_some_and(|prefs| prefs.loaded)
-            {
-                Self::with_inventory(
-                    selected.label(),
-                    crate::native_media::available_devices(true),
-                    crate::native_media::available_devices(false),
-                )
-            } else {
-                Self::with_inventory(selected.label(), vec![], vec![])
-            };
-            {
-                let mut snapshot = state.inner.lock();
-                if let Some(preferences) = preferences {
-                    Self::apply_device_preferences(&mut snapshot, preferences);
-                }
-                snapshot.input_ready = false;
-                snapshot.output_ready = false;
-                snapshot.recovery =
-                    "Select Connect / Recover to prepare native conversation".into();
-            }
-            state.inner.set_target(state.target_id(&selected));
-            return state;
-        }
-        let state = Self::unavailable(selected.label());
+            Self::with_inventory(
+                selected.label(),
+                crate::native_media::available_devices(true),
+                crate::native_media::available_devices(false),
+            )
+        } else {
+            Self::with_inventory(selected.label(), vec![], vec![])
+        };
         {
             let mut snapshot = state.inner.lock();
             if let Some(preferences) = preferences {
                 Self::apply_device_preferences(&mut snapshot, preferences);
             }
-            snapshot.recovery = "Checking the configured Rio endpoint".into();
             snapshot.input_ready = false;
             snapshot.output_ready = false;
+            snapshot.recovery = "Select Connect / Recover to prepare native conversation".into();
         }
         state.inner.set_target(state.target_id(&selected));
-        *state.transport.lock() = Some(Arc::new(ClientTransport::spawn(
-            selected,
-            Arc::clone(&state.inner),
-        )));
         state
     }
     #[cfg(any(windows, target_os = "macos"))]
@@ -430,7 +399,7 @@ impl ClientState {
         let selected_output = outputs.first().cloned();
         let recovery = if cfg!(target_os = "ios") {
             if endpoint.starts_with("tcp://") {
-                "Select Connect / Recover for the saved legacy TCP host, then Start."
+                "Saved tcp:// addresses are no longer supported. Enter the protected Rio Host address, then select Pair with Rio or Connect / Recover for a saved pairing."
             } else {
                 "Enter the Rio Host address and select Pair with Rio for a new host. For a saved pairing, select Connect / Recover. Select Enable audio before Start."
             }
@@ -499,8 +468,8 @@ impl ClientState {
 
     /// Validate before configuration or attachment changes. A replacement owns a
     /// separate snapshot so an old worker can never publish into its successor.
-    #[cfg(all(test, any(target_os = "macos", target_os = "ios")))]
-    pub fn connect(
+    #[cfg(all(test, any(windows, target_os = "macos", target_os = "ios")))]
+    fn connect(
         &self,
         endpoint: &str,
         path: &std::path::Path,
@@ -558,14 +527,14 @@ impl ClientState {
             .map(|(address, folder)| Endpoint::ProtectedV4(address, folder.to_path_buf()));
         let selected = match local {
             Some(selected) => selected,
-            None => Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
+            None => Endpoint::select(std::ffi::OsStr::new(endpoint))
                 .map_err(|_| {
                     #[cfg(target_os = "macos")]
-                    let message = "Invalid Rio Host: use a numeric address and nonzero port. Examples: ws://127.0.0.1:7202/voice for loopback, wss://192.168.1.20:7202/voice for paired Rio, or an existing tcp:// endpoint";
+                    let message = "Invalid Rio Host: use a numeric address and nonzero port. Examples: ws://127.0.0.1:7202/voice for loopback, wss://192.168.1.20:7202/voice for paired Rio. Legacy tcp:// addresses are no longer supported.";
                     #[cfg(windows)]
-                    let message = "Invalid Rio Host: use the managed local target or a numeric address and nonzero port, such as wss://192.168.1.20:7202/voice for paired Rio or an existing tcp:// endpoint";
+                    let message = "Invalid Rio Host: use the managed local target or a numeric address and nonzero port, such as wss://192.168.1.20:7202/voice for paired Rio. Legacy tcp:// addresses are no longer supported.";
                     #[cfg(target_os = "ios")]
-                    let message = "Invalid Rio Host: use a numeric address and nonzero port, such as wss://192.168.1.20:7202/voice for paired Rio or an existing tcp:// endpoint";
+                    let message = "Invalid Rio Host: use a numeric address and nonzero port, such as wss://192.168.1.20:7202/voice for paired Rio. Legacy tcp:// addresses are no longer supported.";
                     denied(message)
                 })?,
         };
@@ -603,9 +572,7 @@ impl ClientState {
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         let _change = self.connection_change.lock();
         #[cfg(target_os = "ios")]
-        if selected.is_v4()
-            && !foreground.is_some_and(crate::ios_rio_profile::ForegroundActivity::is_current)
-        {
+        if !foreground.is_some_and(crate::ios_rio_profile::ForegroundActivity::is_current) {
             return Err(denied("Return to Kiki and explicitly Connect / Recover"));
         }
         #[cfg(any(windows, target_os = "macos"))]
@@ -623,21 +590,11 @@ impl ClientState {
                 "Restart Kiki before reconnecting after a deployment change",
             ));
         }
-        #[cfg(target_os = "ios")]
-        let persist_endpoint = !matches!(selected, Endpoint::ProtectedV4(..));
-        #[cfg(target_os = "ios")]
-        let defer_endpoint_commit = persist_endpoint
-            && owner.as_ref().is_some_and(|old| {
-                Endpoint::protected_address(&old.snapshot_source().lock().endpoint).is_some()
-            });
         #[cfg(any(windows, target_os = "macos"))]
-        let (persist_endpoint, defer_endpoint_commit) = (
-            owned_connection.is_none() && !matches!(selected, Endpoint::ProtectedV4(..)),
-            false,
-        );
-        let pending = path.with_extension("pending");
-        let storage_error =
-            |_| denied("Cannot save endpoint configuration; check application storage");
+        let persist_endpoint =
+            owned_connection.is_none() && !matches!(selected, Endpoint::ProtectedV4(..));
+        #[cfg(target_os = "ios")]
+        let persist_endpoint = false; // The paired profile saves only after authentication.
         if cfg!(target_os = "ios") || persist_endpoint {
             let parent = path
                 .parent()
@@ -646,10 +603,11 @@ impl ClientState {
                 .map_err(|_| denied("Cannot create endpoint configuration directory"))?;
         }
         if persist_endpoint {
+            let pending = path.with_extension("pending");
+            let storage_error =
+                |_| denied("Cannot save endpoint configuration; check application storage");
             std::fs::write(&pending, selected.label()).map_err(storage_error)?;
-            if !defer_endpoint_commit {
-                std::fs::rename(&pending, path).map_err(storage_error)?;
-            }
+            std::fs::rename(&pending, path).map_err(storage_error)?;
         }
         if let Some(old) = &owner {
             #[cfg(any(windows, target_os = "macos"))]
@@ -668,11 +626,6 @@ impl ClientState {
                 ));
             }
         }
-        // Only an old protected worker can finish authentication and save a
-        // competing address. Commit the staged choice after that worker joins.
-        if defer_endpoint_commit {
-            std::fs::rename(&pending, path).map_err(storage_error)?;
-        }
         let fresh = Self::with_inventory(
             selected.label(),
             crate::native_media::available_devices(true),
@@ -686,10 +639,13 @@ impl ClientState {
             }
             snapshot.input_ready = false;
             snapshot.output_ready = false;
-            snapshot.recovery =
-                "Connecting; grant microphone and local network access if requested".into();
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                snapshot.recovery =
+                    "Connecting; grant microphone and local network access if requested".into();
+            }
             #[cfg(target_os = "ios")]
-            if !persist_endpoint {
+            {
                 snapshot.recovery =
                     "Connecting to protected Rio; allow Local Network access if requested".into();
             }
@@ -1824,8 +1780,8 @@ mod tests {
     #[test]
     fn client_state_target_identity_is_reused_when_returning_to_a_destination() {
         let state = ClientState::unavailable(String::new());
-        let a = Endpoint::Tcp("127.0.0.1:7202".parse().unwrap());
-        let b = Endpoint::Tcp("127.0.0.1:7203".parse().unwrap());
+        let a = Endpoint::TcpV4("127.0.0.1:7202".parse().unwrap());
+        let b = Endpoint::TcpV4("127.0.0.1:7203".parse().unwrap());
         let first_a = state.target_id(&a);
         assert_ne!(first_a, state.target_id(&b));
         assert_eq!(first_a, state.target_id(&a));
@@ -1953,12 +1909,12 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn malformed_endpoint_has_no_worker_device_inventory_or_socket_traffic() {
+    fn legacy_environment_has_no_worker_device_inventory_or_socket_traffic() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let invalid = format!("tcp://{}/", listener.local_addr().unwrap());
+        let invalid = format!("tcp://{}", listener.local_addr().unwrap());
         let state = ClientState::attached_configured(
             "/unused/private.sock".into(),
             Some(std::ffi::OsStr::new(&invalid)),
@@ -1976,7 +1932,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     #[test]
     fn connect_validates_before_storage_and_preserves_current_worker_on_failure() {
         let state = ClientState::with_inventory("original".into(), vec![], vec![]);
@@ -1990,6 +1946,7 @@ mod tests {
             "wss://127.0.0.1:0/voice",
             #[cfg(target_os = "ios")]
             "wss://localhost:7202/voice",
+            "tcp://127.0.0.1:7202",
             "tcp://localhost:7202",
             "tcp://0.0.0.0:7202",
             "tcp://[::]:7202",
@@ -2002,6 +1959,11 @@ mod tests {
             assert!(!error.message.contains("KIKI_RIO_CLIENT_ENDPOINT"));
             assert!(!error.message.contains("Unix"));
             assert!(error.message.contains("numeric") && error.message.contains("nonzero port"));
+            if invalid.starts_with("tcp://") {
+                assert!(error
+                    .message
+                    .contains("tcp:// addresses are no longer supported"));
+            }
             assert_eq!(state.snapshot().endpoint, "original");
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
@@ -2009,17 +1971,20 @@ mod tests {
             );
             assert!(state.transport.lock().is_none());
         }
-        let obstruction = root.path().join("file");
-        std::fs::write(&obstruction, "not a directory").unwrap();
-        assert!(connect("tcp://127.0.0.1:7202", &obstruction.join("endpoint")).is_err());
-        assert!(state.transport.lock().is_none());
-        assert_eq!(state.snapshot().endpoint, "original");
-        state.inner.lock().restart_required = true;
-        assert!(connect("tcp://127.0.0.1:7202", &path).is_err());
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "original configuration"
-        );
+        #[cfg(target_os = "macos")]
+        {
+            let obstruction = root.path().join("file");
+            std::fs::write(&obstruction, "not a directory").unwrap();
+            assert!(connect("ws://127.0.0.1:7202/voice", &obstruction.join("endpoint")).is_err());
+            assert!(state.transport.lock().is_none());
+            assert_eq!(state.snapshot().endpoint, "original");
+            state.inner.lock().restart_required = true;
+            assert!(connect("ws://127.0.0.1:7202/voice", &path).is_err());
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "original configuration"
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -2027,9 +1992,9 @@ mod tests {
     fn frontend_with_no_preferences_waits_for_explicit_connection() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+        let endpoint = format!("ws://{}/voice", listener.local_addr().unwrap());
         let state = ClientState::attach_with_devices(
-            Endpoint::from(PathBuf::from("unused")),
+            Endpoint::local(PathBuf::from("unused")),
             Some(std::ffi::OsStr::new(&endpoint)),
             Some(Default::default()),
         );
@@ -2067,41 +2032,36 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn connect_replaces_with_fresh_hello_and_fences_retired_snapshots_without_start() {
-        use std::io::{BufRead, BufReader, Write};
         let root = tempfile::tempdir().unwrap();
         let state = ClientState::with_inventory("original".into(), vec![], vec![]);
         let mut peers = Vec::new();
         let mut joins = Vec::new();
         for _ in 0..2 {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+            let endpoint = format!("ws://{}/voice", listener.local_addr().unwrap());
             let (send, receive) = std::sync::mpsc::channel();
             let peer = std::thread::spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
+                let (socket, _) = listener.accept().unwrap();
                 socket
                     .set_read_timeout(Some(std::time::Duration::from_secs(4)))
                     .unwrap();
-                let mut reader = BufReader::new(socket.try_clone().unwrap());
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                let hello: serde_json::Value = serde_json::from_str(&line).unwrap();
+
+                let mut ws = tokio_tungstenite::tungstenite::accept(socket).unwrap();
+                let hello: serde_json::Value =
+                    serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
                 assert_eq!(hello["type"], "hello");
-                assert_eq!(hello["version"], 2);
-                let reply = serde_json::json!({"type":"hello_reply", "request_id":hello["request_id"], "version":2, "result":"ok", "mode":"general", "reason":"version_accepted"});
-                writeln!(socket, "{reply}").unwrap();
+                assert_eq!(hello["version"], 4);
+                let reply = serde_json::json!({"type":"hello_reply","request_id":hello["request_id"],"version":4,"result":"ok","mode":"general","reason":"version_accepted"});
+                ws.send(tokio_tungstenite::tungstenite::Message::Text(
+                    reply.to_string(),
+                ))
+                .unwrap();
                 send.send(()).unwrap();
-                loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
-                            assert_ne!(value["type"], "start", "Connect started an operation");
-                            if value["type"] == "end" {
-                                let reply = serde_json::json!({"type":"reply", "request_id":value["request_id"], "result":"ok", "operation_id":null, "reason":"ended"});
-                                let _ = writeln!(socket, "{reply}");
-                            }
-                        }
+                while let Ok(frame) = ws.read() {
+                    if frame.is_text() {
+                        let value: serde_json::Value =
+                            serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                        assert_ne!(value["type"], "start", "Connect started an operation");
                     }
                 }
             });
@@ -2133,60 +2093,19 @@ mod tests {
 
     #[cfg(target_os = "ios")]
     #[test]
-    fn legacy_connect_saves_endpoint_after_retiring_protected_worker() {
+    fn saved_tcp_requires_explicit_paired_recovery() {
+        let legacy = "tcp://127.0.0.1:7202";
+        let state = ClientState::unavailable(legacy.into());
+        assert_eq!(state.snapshot().endpoint, legacy);
+        assert!(state.snapshot().recovery.contains("no longer supported"));
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("rio-endpoint.txt");
-        let protected = "wss://127.0.0.1:7202/voice";
-        let state = ClientState::ready_fixture(protected.into(), false);
-        let retired_path = path.clone();
-        let old = ClientTransport::retiring_for_test(state.inner.clone(), true, move || {
-            // Model the final successful authentication write before the worker exits.
-            std::fs::write(retired_path, protected).unwrap();
-        });
-        *state.transport.lock() = Some(Arc::new(old));
-
-        let legacy = "tcp://127.0.0.1:1";
-        let selected = state.connect(legacy, &path, None).unwrap();
-        state.transport.lock().as_ref().unwrap().retire();
-        assert_eq!(selected.endpoint, legacy);
+        std::fs::write(&path, legacy).unwrap();
+        let error = state.connect(legacy, &path, None).unwrap_err();
+        assert!(error.message.contains("tcp://"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+        assert!(state.transport.lock().is_none());
     }
-
-    #[cfg(target_os = "ios")]
-    #[test]
-    fn legacy_connect_keeps_the_current_worker_when_endpoint_storage_fails() {
-        for (old_endpoint, protected, failed_rename) in [
-            ("tcp://127.0.0.1:7202", false, false),
-            ("tcp://127.0.0.1:7202", false, true),
-            ("wss://127.0.0.1:7202/voice", true, false),
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let path = root.path().join("rio-endpoint.txt");
-            let obstruction = if failed_rename {
-                path.clone()
-            } else {
-                path.with_extension("pending")
-            };
-            std::fs::create_dir(obstruction).unwrap();
-            let state = ClientState::ready_fixture(old_endpoint.into(), false);
-            let old = Arc::new(ClientTransport::retiring_for_test(
-                state.inner.clone(),
-                protected,
-                || {},
-            ));
-            *state.transport.lock() = Some(old.clone());
-
-            let result = state.connect("tcp://127.0.0.1:1", &path, None);
-            let retired = old.stopped.load(std::sync::atomic::Ordering::Acquire);
-            old.retire();
-            assert_eq!(
-                result.unwrap_err().message,
-                "Cannot save endpoint configuration; check application storage"
-            );
-            assert!(!retired, "storage failure retired {old_endpoint}");
-        }
-    }
-
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     #[tokio::test]
     async fn end_after_actual_worker_exit_is_idempotent_and_reaps_before_recovery() {

@@ -2,32 +2,25 @@
 
 ## Scope and authority
 
-The macOS and iOS Rust/Tauri clients support the Go Rio v4 protocol. The
-client retains the native-client v2 NDJSON contract. This guide owns network setup and
-access, including the [protected iPhone v4 route](#iphone-v4-on-a-paired-rio-host).
-The [message schema](../../contracts/native-client.schema.json) owns v2
-messages; the [shared profile](../../contracts/native-client-v2.json) owns version,
-audio and wire limits. Its transport/path fields apply only to Unix. The
-[remote binding metadata](../../contracts/remote-client-v2.json) references that
-profile and owns TCP defaults and trust declarations. The
-[shared lifecycle guide](native-client.md) owns ordering, admission, accounting,
-deadlines and bounded delivery. The [remote spec](../specs/remote-client-voice-session.md)
-owns behavior and remaining physical qualification.
+The [Voice v4 protocol](rio-voice-v4.md) owns the wire format,
+admission and recovery. The [native client guide](native-client.md)
+owns WebView commands and device behavior. This guide covers the
+[endpoint parser](../../crates/kiki-desktop/src/client_endpoint.rs),
+paired access and qualification limits.
 
 ## Access and configuration
 
-The retained v2 TCP contract uses plaintext without peer authentication or encryption. A configured
-address identifies a destination, not an authenticated Host. Matching version
-and mode prove compatibility only. Unix filesystem ownership, permissions and
-ACL checks do not apply to TCP. Use trusted loopback, or explicitly opt into a
-specific address on an operator-managed trusted LAN. No public-network
-hardening, discovery, pairing, account, certificate or managed VPN service is
-provided. Users manage any VPN/Tailscale access themselves; it is unqualified.
+Use [managed discovery](native-client.md#local-connection-and-trust) for local
+Rio on Windows or macOS, [explicit loopback](#run-v4-on-one-mac) for a
+standalone Mac listener, or a [paired host](#iphone-v4-on-a-paired-rio-host)
+for LAN access. LAN membership alone cannot establish peer identity.
 
-For the supported Go service, use the
-[protected v4 connection](#iphone-v4-on-a-paired-rio-host). The client
-[endpoint parser](../../crates/kiki-desktop/src/client_endpoint.rs) owns
-destination syntax.
+The client rejects `tcp://` in the environment, **Rio Host** and saved iOS
+settings. An old address identifies neither a verified local listener nor
+a paired host. Kiki never rewrites it or falls back to a different service.
+On iOS, replace the displayed value with the host's protected address.
+Choose **Connect / Recover** for an existing pairing or **Pair with Rio**
+for a new host. The app saves the address after authentication.
 
 ## iOS platform and audio configuration
 
@@ -35,7 +28,7 @@ The existing Tauri client targets iOS 26.0 or later and builds with the selected
 Xcode iPhoneOS/iPhoneSimulator SDK. Missing SDK/compiler inputs are build errors.
 Its mobile entry allocates no desktop runtime services. Use the protected
 iPhone route for General. The native media owner handles capture, playback and
-foreground retirement. Capture begins after acknowledged PTT. The app requests
+foreground retirement. Pressing PTT starts local capture; only admitted audio is sent. The app requests
 no background audio entitlement. [Native media owner](../../crates/kiki-desktop/ios/DeviceMedia.swift)
 
 Rio invitation scanning is separate from voice capture. The native pairing
@@ -268,7 +261,8 @@ Start the [Go Rio listener](../../kiki-rio/README.md#build-and-run) on a numeric
 loopback address. In the macOS Frontend, enter `ws://127.0.0.1:7202/voice` in
 **Rio Host**, using the address and port printed by Rio, then select
 **Connect / Recover**. Bracket an IPv6 loopback address, for example
-`ws://[::1]:7202/voice`.
+`ws://[::1]:7202/voice`. Alternatively, set `KIKI_RIO_CLIENT_ENDPOINT` to
+the same URL before launching the macOS Frontend, then select **Connect / Recover**.
 
 Use **Start** for a new conversation and **End** to end it explicitly.
 Connect / Recover and quitting the app detach the v4 Frontend. See the
@@ -308,10 +302,6 @@ Use **Start** to open a new operation and **End** to close one explicitly.
 Leaving the foreground retires local media and detaches. On return, choose
 **Connect / Recover** to see Rio's current state. The v4 lifecycle defines
 which modes retain their operation across detachment.
-
-## Run on one Mac
-
-For the supported service, see [Run v4 on one Mac](#run-v4-on-one-mac).
 
 ## Verification and qualification
 
@@ -358,7 +348,7 @@ permission failure is not a DSP diagnosis.
 
 ### Mac loopback qualification, 2026-10-24
 
-A production Rio Host and actual debug Tauri app used TCP `127.0.0.1:7202` on an
+This historical result covers the retired transport. A production Rio Host and actual debug Tauri app used TCP `127.0.0.1:7202` on an
 Apple Silicon MacBook Air with its physical Microphone and Speakers. Synthesized
 pilot speech was played acoustically during actual PTT and captured by the real
 microphone. This was automated acoustic stimulus, not a human pilot, injected
@@ -416,11 +406,11 @@ Use Apple's guidance for [Local Network privacy](https://developer.apple.com/doc
 [audio interruptions](https://developer.apple.com/documentation/avfaudio/handling-audio-interruptions)
 and [foreground resignation](https://developer.apple.com/documentation/uikit/uiscenedelegate/scenewillresignactive(_:)).
 Select the corresponding public-UI test or perform the required physical action
-manually. Confirm media stop, idle recovery and fresh authority; never interpret
-restored connectivity as permission to resume old speech or drill progress.
+manually. Confirm media stop and explicit recovery from Rio's current state.
+Restored connectivity never authorizes replay of old speech.
 Preserve the Host when ending only the client and stop only test-owned processes.
 
-The scoped physical LAN qualification is complete. Bluetooth verification used
+The historical LAN trial used the retired transport. Bluetooth verification used
 the same phone and Mac with the production TCP gateway/session and a deterministic
 provider, without speech recognition. Voice Processing was enabled on both routes;
 AGC was observed off on Bluetooth HFP and on for the built-in route. This establishes
