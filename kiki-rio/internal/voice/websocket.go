@@ -107,10 +107,13 @@ func (s *voiceSocket) readCommands(d relayPayloadPolicy, shared, requireShared b
 			if !utf8.Valid(raw) {
 				return s.reject(websocket.StatusInvalidFramePayloadData)
 			}
-			if !uniqueCapabilityFields(raw) || !realtimeTranscript(raw).hasPairedSurrogates() || !exactVoiceNumbers(raw) {
+			if !uniqueCapabilityFields(raw) || !realtimeTranscript(raw).hasPairedSurrogates() {
 				return s.reject(websocket.StatusProtocolError)
 			}
 			c, err = d.decodeControl(raw, shared, socketVersion)
+			if err == nil && !exactVoiceNumbers(c.kind, raw) {
+				return s.reject(websocket.StatusProtocolError)
+			}
 		}
 		if err != nil || first != (c.kind == "hello") {
 			return s.reject(websocket.StatusProtocolError)
@@ -129,29 +132,55 @@ func (s *voiceSocket) readCommands(d relayPayloadPolicy, shared, requireShared b
 	}
 }
 
-// Check identities and playback positions before the control decoder rounds
-// JSON numbers to float64. The rest of the payload can contain real numbers.
-func exactVoiceNumbers(raw []byte) bool {
+// Check original numeric tokens before forwarding a decoded command: float64
+// can round a fractional identity or sample position to an allowed integer.
+func exactVoiceNumbers(kind string, raw []byte) bool {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
 		return false
 	}
-	var stop map[string]json.RawMessage
-	if report := fields["interruption"]; report != nil {
-		if json.Unmarshal(report, &stop) != nil {
+	valid := func(value json.RawMessage, min, max uint64) bool {
+		if value == nil {
+			return true // The command decoder checks required fields.
+		}
+		_, ok := exactVoiceInteger(value, min, max)
+		return ok
+	}
+	for _, key := range []string{"request_id", "utterance_id", "output_id", "model_request_id", "preview_request_id"} {
+		if !valid(fields[key], 1, maxID) {
 			return false
 		}
 	}
-	for _, envelope := range []map[string]json.RawMessage{fields, stop} {
-		for _, key := range []string{"version", "request_id", "utterance_id", "output_id", "played_samples", "final_samples"} {
-			if value := envelope[key]; value != nil {
-				if _, ok := exactVoiceInteger(value, key == "played_samples" || key == "final_samples"); !ok {
-					return false
-				}
+	if kind == privateTaskRequest {
+		return valid(fields["sequence"], 1, maxID) && valid(fields["deadline_ms"], 1, privateTaskMaxDeadlineMS)
+	}
+	if kind == worldSnapshot || kind == worldDelta {
+		const maxWorld = 1<<53 - 1
+		var rows [][]json.RawMessage
+		if !valid(fields["version"], 1, maxWorld) || !valid(fields["base"], 1, maxWorld) || json.Unmarshal(fields["rows"], &rows) != nil {
+			return false
+		}
+		for _, row := range rows {
+			if len(row) != 6 || !valid(row[3], 0, maxWorld) {
+				return false
 			}
 		}
+		return true
 	}
-	return true
+	if kind == "utterance_start" && fields["context"] != nil {
+		var routing map[string]json.RawMessage
+		if json.Unmarshal(fields["context"], &routing) != nil || !valid(routing["radio_index"], 0, 1<<53-2) {
+			return false
+		}
+	}
+	if report := fields["interruption"]; report != nil {
+		var stop map[string]json.RawMessage
+		if json.Unmarshal(report, &stop) != nil || !valid(stop["output_id"], 1, maxID) || !valid(stop["played_samples"], 0, maxID) {
+			return false
+		}
+	}
+	return valid(fields["version"], 1, maxID) &&
+		valid(fields["played_samples"], 0, maxID) && valid(fields["final_samples"], 0, maxUtterance)
 }
 
 func (s *voiceSocket) admitHello(c command, shared, requireShared bool) error {

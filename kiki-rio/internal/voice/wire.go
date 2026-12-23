@@ -451,12 +451,12 @@ func (d relayPayloadPolicy) decodeCapabilityPublication(line []byte, shared bool
 // Normalize an already syntax-checked JSON number without rounding a
 // fractional request ID to a neighboring integer.
 func publicationRequestID(raw json.RawMessage) (uint64, bool) {
-	return exactVoiceInteger(raw, false)
+	return exactVoiceInteger(raw, 1, maxID)
 }
 
-func exactVoiceInteger(raw json.RawMessage, allowZero bool) (uint64, bool) {
+func exactVoiceInteger(raw json.RawMessage, min, max uint64) (uint64, bool) {
 	number := string(raw)
-	if allowZero {
+	if min == 0 {
 		mantissa := number
 		if i := strings.IndexAny(number, "eE"); i >= 0 {
 			mantissa = number[:i]
@@ -481,11 +481,11 @@ func exactVoiceInteger(raw json.RawMessage, allowZero bool) (uint64, bool) {
 	digits := strings.TrimLeft(whole+fraction, "0")
 	significant := strings.TrimRight(digits, "0")
 	scale := exponent - int64(len(fraction)) + int64(len(digits)-len(significant))
-	if significant == "" || scale < 0 || int64(len(significant))+scale > 10 {
+	if significant == "" || scale < 0 || int64(len(significant))+scale > 16 {
 		return 0, false
 	}
-	id, err := strconv.ParseUint(significant+strings.Repeat("0", int(scale)), 10, 31)
-	return id, err == nil && id != 0
+	id, err := strconv.ParseUint(significant+strings.Repeat("0", int(scale)), 10, 53)
+	return id, err == nil && id >= min && id <= max
 }
 
 func encode(w io.Writer, m object) error {

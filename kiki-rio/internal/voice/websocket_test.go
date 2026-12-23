@@ -208,9 +208,53 @@ func TestVoiceSocketExactCounts(t *testing.T) {
 		`{"utterance_id":1.00000000000000001}`:                                     false,
 		`{"interruption":{"played_samples":1.00000000000000001}}`:                  false,
 	} {
-		if exactVoiceNumbers([]byte(raw)) != want {
+		if exactVoiceNumbers("playback", []byte(raw)) != want {
 			t.Fatal(raw)
 		}
+	}
+}
+
+func TestVoiceSocketRoutingAndTaskNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		kind, raw string
+		want      bool
+	}{
+		{"utterance_start", `{"context":{"radio_index":9007199254740990}}`, true},
+		{"utterance_start", `{"context":{"radio_index":9007199254740990.1}}`, false},
+		{"utterance_start", `{"context":{"radio_index":0.00000000000000001}}`, false},
+		{privateTaskRequest, `{"sequence":1e0,"deadline_ms":60000}`, true},
+		{privateTaskRequest, `{"sequence":1.00000000000000001}`, false},
+		{privateTaskRequest, `{"sequence":1,"deadline_ms":60000.0000000001}`, false},
+		{coreRelayNotice, `{"sequence":"1"}`, true},
+		{worldDelta, `{"version":9007199254740991,"base":4294967296,"rows":[["key",null,0.1,9007199254740991,"s",false]]}`, true},
+		{worldSnapshot, `{"version":1,"rows":[["key",null,0.1,2.00000000000000001,"s",false]]}`, false},
+	} {
+		if exactVoiceNumbers(tc.kind, []byte(tc.raw)) != tc.want {
+			t.Fatal(tc.raw)
+		}
+	}
+}
+
+func TestVoiceSocketRejectRoundedControlBeforeDispatch(t *testing.T) {
+	for _, kind := range []string{"utterance_start", privateTaskRequest} {
+		t.Run(kind, func(t *testing.T) {
+			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} }, nil, useVoiceSocket)
+			p := v4Peer(t, f.ln)
+			p.status(nil, false, false)
+			snapshot := p.read("conversation_snapshot")
+			expectSharedFrame(p, "conversation_ready", snapshot, "0")
+			m := object{"type": kind, "request_id": 2, "conversation_id": snapshot["conversation_id"], "sequence": json.Number("1.00000000000000001"), "op": "cancel"}
+			if kind == "utterance_start" {
+				routing := radioInput()
+				routing["radio_index"] = json.Number("1.00000000000000001")
+				m = object{"type": kind, "request_id": 2, "operation_id": newConversationID(), "utterance_id": 1, "interruption": noStopReport(), "context": routing}
+			}
+			p.send(m)
+			s := p.c.(*socketPeer)
+			if _, _, err := s.ws.Read(s.ctx); websocket.CloseStatus(err) != 1002 {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
