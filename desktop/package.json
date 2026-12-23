@@ -23,7 +23,7 @@
     "test:settings-hosts:browser": "playwright test --config e2e/settings-hosts.config.ts"
   },
   "dependencies": {
-    "@ionic/react": "9.0.9",
+    "@ionic/react": "8.8.21",
     "@tauri-apps/api": "2.12.0",
     "@tauri-apps/plugin-opener": "^2",
     "qrcode.react": "4.2.0",
