@@ -266,7 +266,7 @@ pub(crate) enum ForegroundSelection {
 #[cfg(all(windows, feature = "audio-hardware"))]
 impl ForegroundSelection {
     fn for_integration(value: Option<&std::ffi::OsStr>) -> Self {
-        if value.is_some_and(|value| value == "v3") {
+        if value.is_some_and(|value| value == "v4") {
             Self::Owned
         } else {
             Self::OnManagedAbsence
@@ -1203,7 +1203,7 @@ mod tests {
             ForegroundSelection::OnManagedAbsence
         );
         assert_eq!(
-            ForegroundSelection::for_integration(Some(OsStr::new("v3"))),
+            ForegroundSelection::for_integration(Some(OsStr::new("v4"))),
             ForegroundSelection::Owned
         );
 

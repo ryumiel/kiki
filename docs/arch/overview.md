@@ -37,14 +37,14 @@ presentation. The Rust worker connects to the Host over TCP. Native Swift owns
 iOS permissions and foreground audio. Rio manages provider sessions, and the
 Rio Training Activity owns the drill across device changes.
 Integration connects to Core and publishes scoped capabilities to Rio.
-When both peers negotiate the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
+When both peers negotiate the [World Model exchange](../ipc/rio-voice-v4.md#world-model-exchange),
 Integration verifies and forwards Core observations to Rio in snapshots and deltas.
 Rio stores qualified aircraft, seat, estimated power, weight on wheels, radio
 candidates by channel, altitude, mission clock, fuel, destination and warning observations.
 For [condition alerts](rio-boundary.md#world-model-consumers), Rio evaluates
 registered watches against fuel, Core-computed destination ETA and warning
 updates. Rio schedules speech for the active voice operation. It evaluates
-[mission timers](../ipc/rio-voice-v3.md#timer-requests) from the shared clock.
+[mission timers](../specs/interaction-model.md#mission-timers) from the shared clock.
 Integration retains flight notes.
 See the [Rio boundary](rio-boundary.md)
 and [remote setup and qualification](../ipc/remote-client.md).
@@ -171,7 +171,7 @@ flowchart TD
     INT -->|Verified World Model snapshots and deltas| RIO
     RIO -->|Fuel, destination ETA and warnings| ALERTS["Rio condition watches and speech queue"]
     KDESK <-->|Native voice and playback receipts| RIO
-    INT -->|Active v3 TX4 or eligible radio fallback| RIO
+    INT -->|Active v4 TX4 or eligible radio fallback| RIO
     RIO --> XAI
 
     KR --> KVR
@@ -207,7 +207,7 @@ flowchart TD
   [protected Integration client](../../crates/kiki-runtime/src/ptt/event_loop/direct/protected.rs)
   pins a target for the utterance and answers a matching tool call with a
   bounded semantic observation. With capture off, the HUD still works.
-- **[Character](../ipc/rio-voice-v3.md#character-audio-and-video)** requires a
+- **[Character](../ipc/rio-voice-v4.md#character-audio-and-video)** requires a
   configured publisher and a ready subscription when eligible General audio
   begins. [Rio](../../kiki-rio/internal/voice/character.go) relays the offer
   and answer. The device receives media from the publisher and reports playback
@@ -349,7 +349,7 @@ With audio hardware enabled, an explicit protected route takes precedence
 on Windows and macOS. Otherwise macOS uses an owned foreground service.
 [Windows selection](../../crates/kiki-runtime/src/application.rs) tries managed
 Rio first and starts the bundled foreground service only on confirmed absence.
-Setting `KIKI_RIO_SUPERVISOR=v3` selects that foreground route directly.
+Setting `KIKI_RIO_SUPERVISOR=v4` selects that foreground route directly.
 A selected route still needs an active operation for direct TX4.
 [Runtime wiring](../../crates/kiki-runtime/src/wiring.rs) installs direct PTT
 admission and microphone capture for selected inputs. The injected endpoint
@@ -358,18 +358,18 @@ and synthetic edges in the Windows test harness exercise this path only in tests
 ```mermaid
 flowchart TD
     P[Integration PTT and microphone] --> T{Input route?}
-    T -->|Active v3 TX4| D[Direct TX4 admission]
+    T -->|Active v4 TX4| D[Direct TX4 admission]
     D -->|Accepted| R[Rio voice turn]
     D -->|Refused| X[Discard input]
     T -->|Idle TX4 Start eligible| S[Local Start grammar]
     T -->|Local session| V[Local speech actor and Vosk]
     V -->|Recognized on release| L[Local dispatch and feedback]
-    V -->|Eligible v3 radio fallback| B[Match buffered audio to press and route]
+    V -->|Eligible v4 radio fallback| B[Match buffered audio to press and route]
     B -->|Peer accepts fallback| R
     B -->|Playback active or busy| X
 ```
 
-1. **Local session.** Without direct v3, the [press handler](../../crates/kiki-runtime/src/ptt/event_loop/press.rs)
+1. **Local session.** Without direct v4, the [press handler](../../crates/kiki-runtime/src/ptt/event_loop/press.rs)
    starts local recognition for eligible TX1–TX4 presses. The
    [speech actor](../../crates/kiki-speech/src/actor.rs) consumes microphone
    samples and finalizes on release or timeout. TX1–TX3 still use local
@@ -389,7 +389,7 @@ flowchart TD
    recipient class to the same press and route. It offers buffered PCM only
    to an available peer. [Rio admission](../../kiki-rio/internal/voice/interruption.go)
    rejects competing fallback with `busy` during input or playback.
-   Integration discards it without retry. The [playback guard](../ipc/rio-voice-v3.md)
+   Integration discards it without retry. The [playback guard](../ipc/rio-voice-v4.md)
    lasts beyond `output_done` until completion or retirement.
 
 ### Local timing
@@ -397,7 +397,7 @@ flowchart TD
 The [release handler](../../crates/kiki-runtime/src/ptt/event_loop/release.rs)
 starts the `[speech::latency]` timer on entry. When it calls the speech
 actor to finalize recognition, that wait contributes to `vosk_finalize`.
-For tagged radio on the direct v3 path, the direct loop awaits finalization
+For tagged radio on the direct v4 path, the direct loop awaits finalization
 before passing a ready result to the handler. Both `vosk_finalize` and the
 total exclude that earlier wait. The timer stops after dispatch and the
 attempts to send subtitle and feedback events. Its warning thresholds provide
@@ -465,7 +465,7 @@ See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for z
 - **Rio Boundary**: See [rio-boundary.md](rio-boundary.md) for the contract between Core and Rio.
 - **IPC Authentication**: All IPC endpoints require a startup-generated auth token except `/health`. See [IPC Authentication](../ipc/core-rio.md#ipc-authentication) and [ADR-011](../adr/ipc-authentication.md). Override with `KIKI_IPC_TOKEN` env var.
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
-- **Native voice** uses the [Rio voice protocol](../ipc/rio-voice-v3.md). The [desktop audio socket](../ipc/desktop-rio-audio.md) on port `8080` is a separate compatibility surface.
+- **Native voice** uses the [Rio voice protocol](../ipc/rio-voice-v4.md). The [legacy audio senders](../ipc/desktop-rio-audio.md) on port `8080` have no supported Go listener.
 
 ---
 

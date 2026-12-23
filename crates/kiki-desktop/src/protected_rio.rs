@@ -1,4 +1,4 @@
-//! Client side of the existing protected pairing entry to the Rio v3 stream.
+//! Client side of the existing protected pairing entry to the Rio v4 stream.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rustls::{
     client::{danger, Resumption},
@@ -291,7 +291,7 @@ struct Response {
 }
 
 /// The caller owns profile staging and promotion. A successful reconnect
-/// exposes the same, buffered TLS stream directly to the v3 worker.
+/// exposes the same, buffered TLS stream directly to the v4 worker.
 pub(super) fn reconnect(
     address: SocketAddr,
     pairing: &InstallationPairing,
@@ -435,7 +435,7 @@ async fn read_credential_reply(
                 }
                 line.extend_from_slice(&bytes[..count]);
                 reader.consume(count);
-                // Keep any v3 plaintext after the reply in this rustls session.
+                // Keep any v4 plaintext after the reply in this rustls session.
                 if newline.is_some() {
                     return Ok(line);
                 }
@@ -1305,10 +1305,12 @@ pub(crate) mod tests {
                         .write_all(b"{\"type\":\"reconnect\",\"status\":\"ok\"}\n")
                         .unwrap();
                     stream.get_mut().flush().unwrap();
-                    line.clear();
-                    stream.read_line(&mut line).unwrap();
-                    let hello: Value = serde_json::from_str(&line).unwrap();
+                    use tokio_tungstenite::tungstenite;
+                    let mut ws = tungstenite::accept(stream.into_inner()).unwrap();
+                    let hello: Value =
+                        serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
                     assert_eq!(hello["type"], "hello");
+                    assert_eq!(hello["version"], 4);
                     let media_reply = if observer {
                         json!({"type":"reply","request_id":2,"result":"not_ready",
                             "operation_id":null,"reason":"media_not_ready"})
@@ -1317,36 +1319,36 @@ pub(crate) mod tests {
                             "operation_id":null,"reason":"media_updated"})
                     };
                     let frames = [
-                    json!({"type":"hello_reply","request_id":1,"version":3,"result":"ok",
+                    json!({"type":"hello_reply","request_id":1,"version":4,"result":"ok",
                         "mode":"general","reason":"version_accepted"}),
                     json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":null,
                         "input_active":false,"output_active":false,"reason":"connected","mode":"general"}),
                 ].into_iter().chain(catchup).chain([media_reply]);
-                    let mut bytes = Vec::new();
                     for frame in frames {
-                        serde_json::to_writer(&mut bytes, &frame).unwrap();
-                        bytes.push(b'\n');
+                        ws.write(tungstenite::Message::Text(frame.to_string()))
+                            .unwrap();
                     }
-                    stream.get_mut().write_all(&bytes).unwrap();
-                    stream.get_mut().flush().unwrap();
+                    ws.flush().unwrap();
                     let mut media_ready = 0;
                     loop {
-                        line.clear();
-                        match stream.read_line(&mut line) {
-                            Ok(0) => break,
-                            Ok(_) => {
-                                let frame: Value = serde_json::from_str(&line).unwrap();
+                        match ws.read() {
+                            Ok(tungstenite::Message::Close(_))
+                            | Err(tungstenite::Error::Protocol(
+                                tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+                            )) => break,
+                            Ok(message) => {
+                                let frame: Value =
+                                    serde_json::from_str(message.to_text().unwrap()).unwrap();
                                 assert_eq!(frame["type"], "media_ready");
                                 media_ready += 1;
                             }
-                            Err(error)
-                                if line.is_empty()
-                                    && matches!(
-                                        error.kind(),
-                                        ErrorKind::UnexpectedEof
-                                            | ErrorKind::ConnectionReset
-                                            | ErrorKind::ConnectionAborted
-                                    ) =>
+                            Err(tungstenite::Error::Io(error))
+                                if matches!(
+                                    error.kind(),
+                                    ErrorKind::UnexpectedEof
+                                        | ErrorKind::ConnectionReset
+                                        | ErrorKind::ConnectionAborted
+                                ) =>
                             {
                                 break
                             }
@@ -1387,7 +1389,7 @@ pub(crate) mod tests {
                 if !accepted {
                     assert_eq!(
                         dial.unwrap_err(),
-                        crate::native_client::CodecError::Message.to_string(),
+                        io::Error::from(ErrorKind::InvalidData).to_string(),
                         "{case}"
                     );
                 }

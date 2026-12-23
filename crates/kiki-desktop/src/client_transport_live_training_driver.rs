@@ -85,8 +85,8 @@ fn live_desktop_training_driver() {
     let path = PathBuf::from(&endpoint);
     assert!(path.is_absolute(), "absolute private endpoint");
     let configured = std::env::var("KIKI_RIO_CLIENT_ENDPOINT").unwrap_or_default();
-    let selected = if let Some(address) = configured.strip_prefix("tls+v3://") {
-        let address = Endpoint::protected_address(address).expect("protected address");
+    let selected = if configured.starts_with("wss://") {
+        let address = Endpoint::protected_address(&configured).expect("protected address");
         #[cfg(windows)]
         if std::env::var("KIKI_TEST_ENROLL").as_deref() == Ok("1") {
             use crate::desktop_rio_profile::{enroll_file_audio_profile, setup_file_audio_profile};
@@ -102,7 +102,7 @@ fn live_desktop_training_driver() {
                     .expect("protected Frontend enrollment");
             }
         }
-        Endpoint::ProtectedV3(address, path)
+        Endpoint::ProtectedV4(address, path)
     } else {
         Endpoint::select(
             path,

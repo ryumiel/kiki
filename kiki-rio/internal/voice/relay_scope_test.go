@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"net"
 	"testing"
 	"time"
@@ -97,8 +96,8 @@ func TestObsoleteScopedPeersRequireUpgrade(t *testing.T) {
 		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-		p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{feature}})
+		p := upgradePeer(t, conn)
+		p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{feature}})
 		reply := p.read("hello_reply")
 		if reply["result"] != "invalid" || reply["reason"] != "upgrade_required" {
 			t.Fatal(reply)

@@ -1,9 +1,9 @@
-//! Payload boundary for the existing client state machines. The hello version
-//! is normalized only after checking the peer's wire version. Audio never
-//! travels as a text message. Socket ownership stays with each client.
+//! Control and PCM payloads on the admitted Voice WebSocket.
 use crate::rio_voice_pcm::{Frame, Kind};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use std::{fmt, io, net::SocketAddr};
 
 pub const LIMIT: usize = 65_536;
@@ -32,13 +32,8 @@ pub enum Payload {
     Binary(Vec<u8>),
 }
 
-/// Adapt one already validated local queue entry. The PCM callback reads
-/// the existing private queue representation, never a peer text payload.
-pub fn outgoing(
-    mut value: Value,
-    shared: bool,
-    samples: impl FnOnce(&str) -> Option<Vec<i16>>,
-) -> io::Result<Payload> {
+/// Encode one private queue entry. Only controls can become text.
+pub fn outgoing(value: Value, shared: bool) -> io::Result<Payload> {
     match value["type"].as_str().ok_or_else(invalid)? {
         "manual_core_auth_begin" | "manual_core_auth_prove" if shared => return Err(invalid()),
         "input_audio" => {
@@ -53,17 +48,14 @@ pub fn outgoing(
                 operation_id: value["operation_id"].as_str().ok_or_else(invalid)?.into(),
                 stream_id: number("utterance_id")?,
                 start_sample: number("start_sample")?,
-                samples: value["pcm_base64"]
-                    .as_str()
-                    .and_then(samples)
-                    .ok_or_else(invalid)?,
+                samples: serde_json::from_value(value["samples"].clone()).map_err(|_| invalid())?,
             };
             if frame.start_sample as usize + frame.samples.len() > 480_000 {
                 return Err(invalid());
             }
             return frame.encode().map(Payload::Binary).map_err(|_| invalid());
         }
-        "hello" => value["version"] = json!(4),
+        "hello" if value["version"] != 4 => return Err(invalid()),
         "output_audio" => return Err(invalid()),
         _ => {}
     }
@@ -94,17 +86,17 @@ pub fn control(text: &str, shared: bool) -> io::Result<Value> {
     })
 }
 
-/// Apply a wire schema before adapting the hello to the local state machine.
+/// Validate the wire version before passing controls to the state machine.
 pub fn checked_control(text: &str, accepts: impl FnOnce(&Value) -> bool) -> io::Result<Value> {
     if text.len() > LIMIT {
         return Err(invalid());
     }
-    let Unique(mut value) = serde_json::from_str(text).map_err(|_| invalid())?;
+    let Unique(value) = serde_json::from_str(text).map_err(|_| invalid())?;
     if !accepts(&value) {
         return Err(invalid());
     }
     match value["type"].as_str().ok_or_else(invalid)? {
-        "hello_reply" if value["version"] == 4 => value["version"] = json!(3),
+        "hello_reply" if value["version"] == 4 => {}
         "hello_reply" | "input_audio" | "output_audio" => return Err(invalid()),
         _ => {}
     }
@@ -177,8 +169,8 @@ mod tests {
             json!({"type":"manual_core_auth_begin","request_id":1}),
             json!({"type":"manual_core_auth_prove","request_id":2,"proof":"01".repeat(32)}),
         ] {
-            assert!(outgoing(message.clone(), false, |_| None).is_ok());
-            assert!(outgoing(message, true, |_| None).is_err());
+            assert!(outgoing(message.clone(), false).is_ok());
+            assert!(outgoing(message, true).is_err());
         }
     }
 

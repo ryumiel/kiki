@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -252,7 +253,7 @@ func grokPlayback(p peer, op any, pcm []byte) any {
 	p.t.Helper()
 	p.status(op, false, true)
 	audio := p.read("output_audio")
-	if audio["pcm_base64"] != base64.StdEncoding.EncodeToString(pcm) {
+	if !bytes.Equal(outputBytes(p.t, audio), pcm) {
 		p.t.Fatalf("reply PCM differs: %v", audio)
 	}
 	return audio["output_id"]
@@ -285,7 +286,7 @@ func TestGrokStreamMessageLimits(t *testing.T) {
 		for offset := 0; offset < len(pcm); offset += maxFrame * 2 {
 			frame := p.read("output_audio")
 			end := min(offset+maxFrame*2, len(pcm))
-			if frame["start_sample"] != float64(offset/2) || frame["pcm_base64"] != base64.StdEncoding.EncodeToString(pcm[offset:end]) {
+			if frame["start_sample"] != float64(offset/2) || !bytes.Equal(outputBytes(t, frame), pcm[offset:end]) {
 				t.Fatalf("incorrect output frame at sample %d", offset/2)
 			}
 		}
@@ -826,7 +827,7 @@ func TestGrokV3ScopesConflictingMediaIDs(t *testing.T) {
 			if tc.play {
 				audio := p.read("output_audio")
 				if audio["output_id"] != output || audio["start_sample"] != float64(72) ||
-					audio["pcm_base64"] != base64.StdEncoding.EncodeToString(second) {
+					!bytes.Equal(outputBytes(t, audio), second) {
 					t.Fatal(audio)
 				}
 				finalSamples += 48
@@ -904,7 +905,7 @@ func TestGrokV3ScopesRepeatedRawMediaIDs(t *testing.T) {
 			finalSamples := float64(72)
 			if tc.play {
 				if audio := p.read("output_audio"); audio["output_id"] != output || audio["start_sample"] != float64(72) ||
-					audio["pcm_base64"] != base64.StdEncoding.EncodeToString(second) {
+					!bytes.Equal(outputBytes(t, audio), second) {
 					t.Fatal(audio)
 				}
 				finalSamples += 48

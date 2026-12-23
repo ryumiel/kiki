@@ -116,7 +116,7 @@ export function ClientView({
   // Observation pauses on blur. Native Character polls still validate ownership.
   const snapshot = envelope?.snapshot;
   const protectedEpoch =
-    snapshot?.authorized && snapshot.endpoint.startsWith("tls+v3://")
+    snapshot?.authorized && snapshot.endpoint.startsWith("wss://")
       ? envelope?.identity.connection_id.split(":")[1]
       : undefined;
   const playback =
@@ -232,15 +232,15 @@ export function ClientView({
   const mounted = useRef(true);
   const startIntent = useRef<VoiceIntent | null>(null);
   const pressIntent = useRef<VoiceIntent | null>(null);
-  const detachingV3 = useRef<Set<VoiceIntent> | null>(null);
-  const attachedV3 = useRef(false);
+  const detachingV4 = useRef<Set<VoiceIntent> | null>(null);
+  const attachedV4 = useRef(false);
   if (client) {
-    attachedV3.current =
+    attachedV4.current =
       (desktopFrontend &&
-        (client.endpoint.startsWith("tcp+v3://") ||
+        (client.endpoint.startsWith("ws://") ||
           client.endpoint === "managed://local-rio" ||
           client.endpoint === "owned://general-rio")) ||
-      ((desktopFrontend || ios) && client.endpoint.startsWith("tls+v3://"));
+      ((desktopFrontend || ios) && client.endpoint.startsWith("wss://"));
   }
   const [starting, setStarting] = useState(false);
   const forgetIntent = useCallback(
@@ -261,7 +261,7 @@ export function ClientView({
   );
   const cancelIntent = useCallback(
     (kind: "start" | "press", gesture?: string) => {
-      if (detachingV3.current) return Promise.resolve();
+      if (detachingV4.current) return Promise.resolve();
       const intent = forgetIntent(kind, gesture);
       if (!intent) return Promise.resolve();
       return intent.reservation
@@ -280,7 +280,7 @@ export function ClientView({
   );
   const releasePress = useCallback(
     (gesture?: string) => {
-      const transition = detachingV3.current;
+      const transition = detachingV4.current;
       if (!transition) {
         void cancelIntent("press", gesture);
         return;
@@ -311,7 +311,7 @@ export function ClientView({
     void intent.reservation
       .then(async (token) => {
         if (slot.current !== intent) return;
-        const transition = detachingV3.current;
+        const transition = detachingV4.current;
         // A reservation that finishes during detachment never starts media.
         // If Connect fails, settle the unused token on the surviving worker.
         if (transition) {
@@ -346,7 +346,7 @@ export function ClientView({
       })
       .catch((cause) => {
         if (slot.current !== intent) return;
-        const transition = detachingV3.current;
+        const transition = detachingV4.current;
         if (transition) transition.add(intent);
         else void cancelIntent(kind);
         if (
@@ -383,7 +383,7 @@ export function ClientView({
       window.removeEventListener("blur", release);
       if (ios) window.removeEventListener("pagehide", pageHide);
       document.removeEventListener("visibilitychange", visibility);
-      if (!attachedV3.current) {
+      if (!attachedV4.current) {
         release();
         void cancelIntent("start");
       }
@@ -471,7 +471,7 @@ export function ClientView({
     </div>
   );
   const end = () => {
-    if (!attachedV3.current) void cancelIntent("press");
+    if (!attachedV4.current) void cancelIntent("press");
     // Once Begin is submitted, the legacy End owns this click's acknowledgement.
     // Cancel an earlier reservation so a late token cannot dispatch Begin.
     if (!startIntent.current?.beginSubmitted) void cancelIntent("start");
@@ -482,7 +482,7 @@ export function ClientView({
     !document.hidden &&
     generation === activityGeneration.current;
   async function connect(destination: string, pairingActivity?: string) {
-    if (!eligible || connecting || restartRequired || detachingV3.current)
+    if (!eligible || connecting || restartRequired || detachingV4.current)
       return;
     if (!ios && destination.trim() === "owned://general-rio") {
       setError(
@@ -492,9 +492,9 @@ export function ClientView({
     }
     commandId.current++;
     setError(null);
-    const detach = attachedV3.current;
+    const detach = attachedV4.current;
     const transition = detach ? new Set<VoiceIntent>() : null;
-    detachingV3.current = transition;
+    detachingV4.current = transition;
     const generation = activityGeneration.current;
     const connected = await onConnect(
       destination,
@@ -510,7 +510,7 @@ export function ClientView({
         : undefined,
     );
     if (!transition) return;
-    detachingV3.current = null;
+    detachingV4.current = null;
     if (connected) {
       forgetIntent("press");
       forgetIntent("start");
@@ -527,7 +527,7 @@ export function ClientView({
   const audioAttachment = envelope?.identity.rio_attachment_id;
   const canEnableAudio =
     ios &&
-    attachedV3.current &&
+    attachedV4.current &&
     eligible &&
     !connecting &&
     client?.authorized &&
@@ -598,7 +598,7 @@ export function ClientView({
       }
       settings={settings}
       dismissing={dismissing}
-      preservePttOnConnect={attachedV3.current && pressIntent.current !== null}
+      preservePttOnConnect={attachedV4.current && pressIntent.current !== null}
       iosProtectedRio={ios}
       discoverHosts={ios ? discoverRioHosts : undefined}
       pairing={pairing}

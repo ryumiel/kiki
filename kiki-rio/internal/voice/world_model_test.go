@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"encoding/json"
 	"net"
 	"os"
@@ -51,11 +50,11 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	client := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	client := upgradePeer(t, conn)
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature,
 		coreActivityFeature, coreRelayNoticeFeature}
 	features = append(features, coreRelayRecordsFeature, offer)
-	client.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": features})
+	client.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": features})
 	hello := client.read("hello_reply")
 	if features := hello["optional_features"].([]any); slices.Contains(features, any(offer)) != (offer == worldFeature) || !slices.Contains(features, coreRelayRecordsFeature) {
 		t.Fatal(hello)

@@ -11,6 +11,134 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, WebSocketStream};
 
 const OP: &str = "0123456789abcdef0123456789abcdef";
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires idle management and KIKI_TEST_MANAGED_RIO_EXE"]
+async fn managed_integration_interrupt_and_recover() {
+    use super::super::super::{DialTarget, HandshakeStage, Peer};
+    use crate::application::integration::voice_lifecycle_tests::managed_voice_acceptance::ManagedFixture;
+    let mut rio = ManagedFixture::start(
+        std::env::var_os("KIKI_TEST_MANAGED_RIO_EXE")
+            .unwrap()
+            .into(),
+    )
+    .await;
+    let mut operation = None;
+    for (recovering, turns) in [(false, 1..=2), (true, 2..=2)] {
+        let sink = Arc::new(Sink::default());
+        let mut peer = Peer::open(
+            DialTarget::Managed(rio.connector()),
+            sink.clone(),
+            1,
+            &mut HandshakeStage::TcpConnect,
+        )
+        .await
+        .unwrap();
+        let admission = Arc::new(DesktopAdmission::default());
+        let a = &mut peer.attachment;
+        if operation.is_none() {
+            a.start();
+            peer.socket
+                .send_handshake(&a.pop_outgoing().unwrap(), Some(&admission))
+                .await
+                .unwrap();
+            while a.operation().is_none() {
+                let frame = peer.socket.read().await.unwrap();
+                a.receive(&*sink, 1, &frame).unwrap();
+            }
+            operation = a.operation().map(str::to_owned);
+        }
+        assert_eq!(a.operation(), operation.as_deref());
+        for turn in turns {
+            let interrupt = !recovering && turn == 2;
+            let mut p = press();
+            p.operation = operation.clone().unwrap();
+            p.edge = turn;
+            assert!(a.press(p.clone()));
+            if interrupt {
+                a.interrupt_output(&*sink);
+                *sink.terminal.lock().unwrap() = Some(AudioTerminalSnapshot {
+                    outcome: AudioTerminal::Aborted(AudioAbortReason::Interrupted),
+                    checkpoint: Some(1),
+                });
+                a.settle_retiring_output(&*sink);
+                *sink.terminal.lock().unwrap() = None;
+            }
+            if interrupt {
+                a.capture(&p, &[99; 32]);
+            } else {
+                a.capture(&p, &[7; 480]);
+                a.capture(&p, &[-3]);
+            }
+            a.release(&p);
+            let mut offsets = Vec::new();
+            let mut terminals = 0;
+            loop {
+                while let Some(frame) = a.pop_outgoing() {
+                    assert_eq!(frame["utterance_id"], turn);
+                    match frame["type"].as_str().unwrap() {
+                        "utterance_start" if interrupt => {
+                            assert_eq!(frame["interruption"]["played_samples"], 1)
+                        }
+                        "input_audio" => {
+                            assert_eq!(
+                                frame["samples"],
+                                if offsets.is_empty() {
+                                    json!(vec![7; 480])
+                                } else {
+                                    json!([-3])
+                                }
+                            );
+                            offsets.push(frame["start_sample"].as_u64().unwrap());
+                        }
+                        "utterance_end" => {
+                            terminals += 1;
+                            assert_eq!(frame["final_samples"], 481);
+                        }
+                        _ => {}
+                    }
+                    peer.socket
+                        .send_handshake(&frame, Some(&admission))
+                        .await
+                        .unwrap();
+                }
+                let frame = peer.socket.read().await.unwrap();
+                a.receive(&*sink, 1, &frame).unwrap();
+                if interrupt && frame["type"] == "reply" {
+                    assert_eq!(frame["result"], "busy");
+                    assert_eq!(frame["reason"], "media_active");
+                    assert!(offsets.is_empty() && terminals == 0 && a.pop_outgoing().is_none());
+                    break;
+                }
+                if frame["type"] == "output_done" {
+                    assert_eq!(frame["final_samples"], 481);
+                    break;
+                }
+            }
+            if interrupt {
+                continue;
+            }
+            assert_eq!(offsets, [0, 480]);
+            assert_eq!(terminals, 1);
+            let expected = [[0x34, 0x12].repeat(480), vec![0xfe, 0xff]].concat();
+            assert_eq!(std::mem::take(&mut *sink.bytes.lock().unwrap()), expected);
+            let (ticket, _) = a.drain_ticket().unwrap();
+            if turn != 1 {
+                assert!(!a.complete_drain(&*sink, &ticket, 480));
+                assert!(a.complete_drain(&*sink, &ticket, 481));
+                let report = a.pop_outgoing().unwrap();
+                assert_eq!(report["played_samples"], 481);
+                peer.socket
+                    .send_handshake(&report, Some(&admission))
+                    .await
+                    .unwrap();
+            }
+        }
+        peer.close();
+        rio.wait_for_clients(0).await;
+    }
+}
 type Mock = WebSocketStream<TcpStream>;
 
 async fn read(ws: &mut Mock) -> Value {
@@ -278,7 +406,7 @@ async fn local_close_retries_only_queued_bytes_until_deadline() {
     struct Blocked(Arc<Wire>, Vec<u8>);
     impl ProtectedRioIo for Blocked {
         fn alpn(&self) -> ProtectedRioAlpn {
-            ProtectedRioAlpn::VoiceV3
+            ProtectedRioAlpn::VoiceV4
         }
         fn validate_shared_server_frame(&self, _: &Value) -> io::Result<()> {
             unreachable!()
@@ -692,10 +820,7 @@ async fn binary_pcm_size_boundary_preserves_protocol_errors() {
         assert_eq!(bytes.len(), 985);
         ws.send(Message::Binary(bytes.clone())).await.unwrap();
         let output = peer.socket.read().await.unwrap();
-        assert_eq!(
-            decode_pcm(output["pcm_base64"].as_str().unwrap()).unwrap(),
-            vec![1; 480]
-        );
+        assert_eq!(decode_pcm(&output["samples"]).unwrap(), vec![1; 480]);
         bytes.resize(length, 0);
         ws.send(Message::Binary(bytes)).await.unwrap();
         let (result, close) = tokio::time::timeout(Duration::from_secs(3), async {

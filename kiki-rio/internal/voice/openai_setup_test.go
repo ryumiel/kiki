@@ -1,13 +1,13 @@
 package voice
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -343,7 +343,7 @@ func TestPersonalSetupTLSRoundTrip(t *testing.T) {
 	f.provider(responsePCM("setup-response", output))
 	p.status(op, false, true)
 	m := p.read("output_audio")
-	if m["pcm_base64"] != base64.StdEncoding.EncodeToString(output) {
+	if !bytes.Equal(outputBytes(t, m), output) {
 		t.Fatal("unexpected output PCM")
 	}
 	f.provider(responsePartDone("setup-response"))

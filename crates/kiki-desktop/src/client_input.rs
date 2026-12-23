@@ -127,15 +127,15 @@ impl Capture {
         self.upload.as_ref().map(|u| u.utterance)
     }
 
-    pub(super) fn buffer(&mut self, frames: Vec<Vec<i16>>, v3: bool) -> Result<(), &'static str> {
-        if v3 {
+    pub(super) fn buffer(&mut self, frames: Vec<Vec<i16>>, v4: bool) -> Result<(), &'static str> {
+        if v4 {
             self.captured += frames.iter().map(|frame| frame.len() as u64).sum::<u64>();
             if self.captured > INPUT_CAP {
                 return Err("capture sample limit exceeded");
             }
         }
         if let Some(upload) = &mut self.upload {
-            if !v3 && upload.frames.len() + frames.len() > 64 {
+            if !v4 && upload.frames.len() + frames.len() > 64 {
                 return Err("capture upload capacity exhausted");
             }
             upload.frames.extend(frames);

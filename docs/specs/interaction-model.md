@@ -109,7 +109,7 @@ defines the Core lookup/replay boundary. Captures do not automatically cause spe
 
 ### What reaches the first model request
 
-The [voice protocol](../ipc/rio-voice-v3.md#configured-dcs-turns) distinguishes
+The [voice protocol](../ipc/rio-voice-v4.md#configured-dcs-turns) distinguishes
 input completion from microphone admission and provider commit. Today the
 [voice service](../../kiki-rio/internal/voice/server.go) admits a start,
 can stage audio and composes the turn in `queueTransition(providerCommit)`.
@@ -120,7 +120,7 @@ can follow later. None of these voice paths establishes a general text UI.
 
 | Current entry | Automatic evidence and timing | Further questions and missing evidence |
 | --- | --- | --- |
-| [Registered client Activity](../ipc/rio-voice-v3.md#client-provided-activity), selected and started, then voice | At commit, [clientActivityTurn](../../kiki-rio/internal/voice/client_activity.go) captures the active scope revision and quotes nonempty owner detail alongside the definition's instructions. | Use offered owner reads. Empty detail supplies no facts. A retired scope cannot support an answer. |
+| [Registered client Activity](../ipc/rio-voice-v4.md#client-provided-activity), selected and started, then voice | At commit, [clientActivityTurn](../../kiki-rio/internal/voice/client_activity.go) captures the active scope revision and quotes nonempty owner detail alongside the definition's instructions. | Use offered owner reads. Empty detail supplies no facts. A retired scope cannot support an answer. |
 | [Integration Core Activity](../../kiki-rio/README.md#configured-dcs-route), supervised or paired relay | Start records routing and a flight binding, including during [pending interruption](../../kiki-rio/internal/voice/interruption.go). At commit [Rio](../../kiki-rio/internal/voice/publication_turn.go) checks the binding and adds [Activity defaults](#activity-defaults-and-input-specific-observations). Only a tree without an aircraft field or a path without a World Model can supply aircraft through [display data](../../crates/kiki-runtime/src/application/integration/activity.rs). | Use published reads for flight details. Without a verified source, acknowledge the gap and withhold dependent actions. |
 | Separate DCS [test fixture](../../kiki-rio/internal/voice/dcs_core_tools_test.go), former direct Core route | [Composition](../../kiki-rio/internal/voice/dcs_composition.go) passes the start snapshot and current binding to [Core turn admission](../../kiki-rio/internal/coremodule/turn.go) at commit. Instructions include routing and admitted cockpit identity. | Catalog reads require valid evidence. Without it, do not assert cockpit facts. The retired `--connect-core` option is no product entry point. |
 
@@ -136,7 +136,7 @@ PTT supplies input and the transmit route chosen at press. Local speech
 recognition stays in place. Release signals input completion.
 If a retune withdraws the
 route, discard the affected input. On the publishing connection, Integration
-[sends changes it has acquired before completion](../ipc/rio-voice-v3.md#input-completion-and-scope)
+[sends changes it has acquired before completion](../ipc/rio-voice-v4.md#input-completion-and-scope)
 even within the ordinary Delta interval. Core may have updated the World
 Model without Integration acquiring that update. Rio fixes the first request
 when it processes release or text submission, using the latest valid
@@ -180,7 +180,7 @@ Hold a provider instruction write after completion with estimated power on
 and WOW false. Invalidate power, restore it to off and update WOW to true
 without a break. The held write keeps WOW false and omits power. The next
 input gets off and true. Repeat before a tool continuation. Follow the
-[submission rules](../ipc/rio-voice-v3.md#input-completion-and-scope) for
+[submission rules](../ipc/rio-voice-v4.md#input-completion-and-scope) for
 instructions already sent and for withdrawal of the publication itself.
 
 Other Activities choose their own list. For shared DCS, request altitude,
@@ -389,7 +389,7 @@ apply. Continuous monitoring requires a separate request, such as a
 
 In the shared DCS interaction, “how much fuel is left?” is a single read.
 “Tell me at 2,000 pounds” asks Rio to watch the current aircraft. See the
-[shared relay](../ipc/rio-voice-v3.md#dcs-core-relay) for delivery.
+[shared relay](../ipc/rio-voice-v4.md#dcs-core-relay) for delivery.
 
 ### Registration and lifetime
 
@@ -473,7 +473,7 @@ gives zero. No replay of unseen transitions or altitude tool is required.
 
 ## Mission timers
 
-“Remind me in five real minutes” keeps the [current real timer rules](../ipc/rio-voice-v3.md#timer-requests).
+“Remind me in five real minutes” keeps the [current real timer rules](../ipc/rio-voice-v4.md#timer-requests).
 “Give me five minutes of mission time” follows the
 [mission timer decision](../adr/mission-timer-ownership.md) on the protected relay.
 The following tables specify synthetic replays.

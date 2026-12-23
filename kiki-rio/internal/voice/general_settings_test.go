@@ -288,7 +288,7 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 				} else {
 					f = newRealtimeFixtureWithConfig(t, wrap, nil, configure)
 				}
-				p, snap := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+				p, snap := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 4})
 				expectSharedFrame(p, "conversation_ready", snap, "0")
 				author, conversation := basePeer(t, f.ln, baseGeneralFeature, generalFeature)
 				definition := baseDefinitionFixture("", "", object{"name": "workspace_status", "description": "Read status", "primitive": baseStatusPrimitive})

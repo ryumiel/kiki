@@ -90,7 +90,7 @@ func TestSavedRefreshUsesOneExplicitRequest(t *testing.T) {
 			next := func() object {
 				t.Helper()
 				for {
-					line, err := readLine(executor.r)
+					line, err := executor.readRaw()
 					if err != nil {
 						t.Fatal(err)
 					}

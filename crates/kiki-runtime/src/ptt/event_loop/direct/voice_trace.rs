@@ -229,7 +229,7 @@ impl VoiceTrace {
         }
     }
 
-    /// Call only after ordinary v3 frame validation and handling.
+    /// Call only after ordinary v4 frame validation and handling.
     pub(super) fn received(&mut self, frame: &Value, active_op: Option<&str>) {
         if active_op.is_some() || frame["type"] == "status" {
             self.observe_operation(active_op);
@@ -343,17 +343,7 @@ fn result(frame: &Value) -> &'static str {
 }
 
 fn samples(frame: &Value) -> u64 {
-    // Outbound frames are encoded by Attachment. Inbound frames are already
-    // validated/decoded by the existing receiver. Count without another decode.
-    frame["pcm_base64"].as_str().map_or(0, |data| {
-        let padding = data
-            .bytes()
-            .rev()
-            .take(2)
-            .take_while(|b| *b == b'=')
-            .count();
-        ((data.len() / 4 * 3).saturating_sub(padding) / 2) as u64
-    })
+    frame["samples"].as_array().map_or(0, |s| s.len() as u64)
 }
 
 #[cfg(test)]
@@ -408,15 +398,15 @@ mod tests {
             &json!({"type":"reply","request_id":4,"result":"ok","operation_id":op}),
             Some(op),
         );
-        trace.submitted(&json!({"type":"input_audio","utterance_id":1,"pcm_base64":"NBI="}));
-        trace.submitted(&json!({"type":"input_audio","utterance_id":1,"pcm_base64":"NBI="}));
+        trace.submitted(&json!({"type":"input_audio","utterance_id":1,"samples":[4660]}));
+        trace.submitted(&json!({"type":"input_audio","utterance_id":1,"samples":[4660]}));
         trace.submitted(&json!({"type":"utterance_end","request_id":5,"operation_id":op,"utterance_id":1,"final_samples":2}));
         trace.received(
             &json!({"type":"reply","request_id":5,"operation_id":op,"result":"ok"}),
             Some(op),
         );
         trace.received(
-            &json!({"type":"output_audio","operation_id":op,"output_id":2,"pcm_base64":"NBI="}),
+            &json!({"type":"output_audio","operation_id":op,"output_id":2,"samples":[4660]}),
             Some(op),
         );
         trace.received(
@@ -431,7 +421,7 @@ mod tests {
             &json!({"type":"utterance_start","request_id":6,"operation_id":op,"utterance_id":2}),
         );
         trace.submitted(
-            &json!({"type":"input_audio","operation_id":op,"utterance_id":2,"pcm_base64":"NBI="}),
+            &json!({"type":"input_audio","operation_id":op,"utterance_id":2,"samples":[4660]}),
         );
         trace.submitted(&json!({"type":"utterance_end","request_id":7,"operation_id":op,"utterance_id":2,"final_samples":1}));
         trace.received(
@@ -466,7 +456,7 @@ mod tests {
         assert!(output.contains(
             "event=local_start has_result=true phrase_exact=true score_passed=false decision=recognition_rejected"
         ));
-        for sensitive in ["SECRET_", "127.0.0.1", "NBI=", op, "fedcba9876543210"] {
+        for sensitive in ["SECRET_", "127.0.0.1", "[4660]", op, "fedcba9876543210"] {
             assert!(!output.contains(sensitive));
         }
     }
@@ -483,7 +473,7 @@ mod tests {
 
         for message in [
             json!({"type":"utterance_start", "request_id":4, "operation_id":op, "utterance_id":1}),
-            json!({"type":"input_audio", "operation_id":op, "utterance_id":1, "pcm_base64":"NBI="}),
+            json!({"type":"input_audio", "operation_id":op, "utterance_id":1, "samples":[4660]}),
             json!({"type":"utterance_end", "request_id":5, "operation_id":op, "utterance_id":1, "final_samples":1}),
             json!({"type":"utterance_start", "request_id":6, "operation_id":op, "utterance_id":2}),
         ] {
@@ -516,17 +506,17 @@ mod tests {
         .unwrap();
         trace.received(&json!({"type":"status", "operation_id":first}), Some(first));
         trace.received(
-            &json!({"type":"output_audio", "operation_id":first, "output_id":1, "pcm_base64":"NBI="}),
+            &json!({"type":"output_audio", "operation_id":first, "output_id":1, "samples":[4660]}),
             Some(first),
         );
         trace.received(&json!({"type":"status", "operation_id":null}), None);
         trace.received(&json!({"type":"status", "operation_id":next}), Some(next));
         trace.received(
-            &json!({"type":"output_audio", "operation_id":first, "output_id":1, "pcm_base64":"NBI="}),
+            &json!({"type":"output_audio", "operation_id":first, "output_id":1, "samples":[4660]}),
             Some(next),
         );
         trace.received(
-            &json!({"type":"output_audio", "operation_id":next, "output_id":1, "pcm_base64":"AQACAA=="}),
+            &json!({"type":"output_audio", "operation_id":next, "output_id":1, "samples":[1,2]}),
             Some(next),
         );
         trace.received(
@@ -547,7 +537,7 @@ mod tests {
         ));
 
         trace.received(
-            &json!({"type":"output_audio", "operation_id":next, "output_id":2, "pcm_base64":"NBI="}),
+            &json!({"type":"output_audio", "operation_id":next, "output_id":2, "samples":[4660]}),
             Some(next),
         );
         trace.received(

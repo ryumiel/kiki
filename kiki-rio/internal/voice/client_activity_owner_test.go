@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,13 +36,13 @@ func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool, 
 	if err := conn.SetDeadline(time.Now().Add(6 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}, next: 3, activityID: "synthetic_drill"}
+	p := &ownerFixturePeer{peer: upgradePeer(t, conn), next: 3, activityID: "synthetic_drill"}
 	features := []string{capabilityFeature, voiceHandoffFeature, activityFeature, clientActivityFeature, clientActivityOwnerFeature, clientActivityOutputFeature}
 	features = append(features, extraFeatures...)
 	if observer {
 		features = append(features, clientActivityObserverFeature)
 	}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": features})
+	p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": features})
 	hello := p.read("hello_reply")
 	negotiated := hello["optional_features"].([]any)
 	if slices.Contains(negotiated, any(clientActivityOwnerFeature)) != tasks ||
@@ -66,7 +65,7 @@ func (p *ownerFixturePeer) until(kind string, fields object) object {
 func (p *ownerFixturePeer) untilWithout(kind string, fields object, forbidden ...string) object {
 	p.t.Helper()
 	for {
-		line, err := readLine(p.r)
+		line, err := p.readRaw()
 		if err != nil {
 			p.t.Fatalf("waiting for %s %v: %v", kind, fields, err)
 		}
@@ -191,7 +190,7 @@ func TestClientActivityOwnerWireReceiptsAndReplacement(t *testing.T) {
 	// playback, without allowing a receipt or additional synthesis.
 	owner.send(object{"type": "heartbeat"})
 	for {
-		line, err := readLine(owner.r)
+		line, err := owner.readRaw()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -507,8 +506,8 @@ func testActivityOwnerRevocation(t *testing.T, legacyMedia bool) {
 		if err := conn.SetDeadline(time.Now().Add(6 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		voice = &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}}
-		voice.send(object{"type": "hello", "request_id": 1, "version": 3})
+		voice = &ownerFixturePeer{peer: upgradePeer(t, conn)}
+		voice.send(object{"type": "hello", "request_id": 1, "version": 4})
 		voice.until("hello_reply", object{"result": "ok"})
 	} else {
 		voice = attachOwnerFixture(t, f.ln, false)

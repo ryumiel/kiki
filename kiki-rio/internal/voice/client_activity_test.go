@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"net"
@@ -46,12 +45,12 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 	if err := conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p := upgradePeer(t, conn)
 	var synchronizedRevisions []uint64
 	read := func(kind string, request int) object {
 		t.Helper()
 		for {
-			b, err := readLine(p.r)
+			b, err := p.readRaw()
 			if err != nil {
 				t.Fatalf("waiting for %s: %v", kind, err)
 			}
@@ -74,7 +73,7 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 			}
 		}
 	}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3,
+	p.send(object{"type": "hello", "request_id": 1, "version": 4,
 		"optional_features": []string{capabilityFeature, clientActivityFeature, activityFeature}})
 	hello := p.read("hello_reply")
 	features, _ := hello["optional_features"].([]any)

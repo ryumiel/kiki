@@ -3,9 +3,9 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"fmt"
+	"encoding/json"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"net"
 	"strings"
@@ -38,10 +38,12 @@ func TestForegroundWithoutNativeManagement(t *testing.T) {
 	if err := conn.SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fmt.Fprintln(conn, `{"type":"hello","request_id":1,"version":3}`); err != nil {
+	peer := voicetest.Upgrade(t, conn)
+	if err := peer.Encode(json.RawMessage(`{"type":"hello","request_id":1,"version":4}`)); err != nil {
 		t.Fatal(err)
 	}
-	reply, err := bufio.NewReader(conn).ReadString('\n')
+	raw, err := peer.Message()
+	reply := string(raw)
 	if err != nil || !strings.Contains(reply, `"type":"hello_reply"`) {
 		t.Fatalf("foreground voice hello returned %q, %v", reply, err)
 	}

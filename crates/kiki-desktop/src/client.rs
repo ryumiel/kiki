@@ -364,7 +364,7 @@ impl ClientState {
             }
         };
         if cfg!(windows)
-            || selected.is_v3()
+            || selected.is_v4()
             || preferences.as_ref().is_some_and(|prefs| !prefs.loaded)
         {
             let state = if matches!(selected, Endpoint::Managed(_))
@@ -546,23 +546,24 @@ impl ClientState {
             .and_then(|(path, _)| Endpoint::select_frontend_local(path, endpoint))
             .or_else(|| {
                 endpoint
-                    .strip_prefix("tls+v3://")
+                    .starts_with("wss://")
+                    .then_some(endpoint)
                     .and_then(Endpoint::protected_address)
                     .zip(protected_folder)
-                    .map(|(address, folder)| Endpoint::ProtectedV3(address, folder))
+                    .map(|(address, folder)| Endpoint::ProtectedV4(address, folder))
             });
         #[cfg(target_os = "ios")]
         let local = Endpoint::protected_address(endpoint)
             .zip(path.parent())
-            .map(|(address, folder)| Endpoint::ProtectedV3(address, folder.to_path_buf()));
+            .map(|(address, folder)| Endpoint::ProtectedV4(address, folder.to_path_buf()));
         let selected = match local {
             Some(selected) => selected,
             None => Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
                 .map_err(|_| {
                     #[cfg(any(windows, target_os = "macos"))]
-                    let message = "Invalid Rio Host: use a numeric tcp:// endpoint with a nonzero port, or tcp+v3://127.0.0.1:7202 (v3 loopback only)";
+                    let message = "Invalid Rio Host: use a numeric tcp:// endpoint with a nonzero port, or ws://127.0.0.1:7202/voice (v4 loopback only)";
                     #[cfg(target_os = "ios")]
-                    let message = "Invalid Rio Host: use a numeric address and nonzero port, such as tls+v3://192.168.1.20:7202 for paired Rio or an existing tcp:// endpoint";
+                    let message = "Invalid Rio Host: use a numeric address and nonzero port, such as wss://192.168.1.20:7202/voice for paired Rio or an existing tcp:// endpoint";
                     denied(message)
                 })?,
         };
@@ -600,7 +601,7 @@ impl ClientState {
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         let _change = self.connection_change.lock();
         #[cfg(target_os = "ios")]
-        if selected.is_v3()
+        if selected.is_v4()
             && !foreground.is_some_and(crate::ios_rio_profile::ForegroundActivity::is_current)
         {
             return Err(denied("Return to Kiki and explicitly Connect / Recover"));
@@ -621,7 +622,7 @@ impl ClientState {
             ));
         }
         #[cfg(target_os = "ios")]
-        let persist_endpoint = !matches!(selected, Endpoint::ProtectedV3(..));
+        let persist_endpoint = !matches!(selected, Endpoint::ProtectedV4(..));
         #[cfg(target_os = "ios")]
         let defer_endpoint_commit = persist_endpoint
             && owner.as_ref().is_some_and(|old| {
@@ -629,7 +630,7 @@ impl ClientState {
             });
         #[cfg(any(windows, target_os = "macos"))]
         let (persist_endpoint, defer_endpoint_commit) = (
-            owned_connection.is_none() && !matches!(selected, Endpoint::ProtectedV3(..)),
+            owned_connection.is_none() && !matches!(selected, Endpoint::ProtectedV4(..)),
             false,
         );
         let pending = path.with_extension("pending");
@@ -1385,7 +1386,7 @@ pub async fn client_pair_protected_rio(
         return Err(denied("Rio pairing is unavailable to this webview"));
     }
     let address = Endpoint::protected_address(&endpoint)
-        .ok_or_else(|| denied("Enter the protected Rio address as tls+v3://HOST:PORT"))?;
+        .ok_or_else(|| denied("Enter the protected Rio address as wss://HOST:PORT/voice"))?;
     let folder = window
         .path()
         .app_config_dir()
@@ -1984,9 +1985,9 @@ mod tests {
         for invalid in [
             "",
             #[cfg(target_os = "ios")]
-            "tls+v3://127.0.0.1:0",
+            "wss://127.0.0.1:0/voice",
             #[cfg(target_os = "ios")]
-            "tls+v3://localhost:7202",
+            "wss://localhost:7202/voice",
             "tcp://localhost:7202",
             "tcp://0.0.0.0:7202",
             "tcp://[::]:7202",
@@ -2133,7 +2134,7 @@ mod tests {
     fn legacy_connect_saves_endpoint_after_retiring_protected_worker() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("rio-endpoint.txt");
-        let protected = "tls+v3://127.0.0.1:7202";
+        let protected = "wss://127.0.0.1:7202/voice";
         let state = ClientState::ready_fixture(protected.into(), false);
         let retired_path = path.clone();
         let old = ClientTransport::retiring_for_test(state.inner.clone(), true, move || {
@@ -2155,7 +2156,7 @@ mod tests {
         for (old_endpoint, protected, failed_rename) in [
             ("tcp://127.0.0.1:7202", false, false),
             ("tcp://127.0.0.1:7202", false, true),
-            ("tls+v3://127.0.0.1:7202", true, false),
+            ("wss://127.0.0.1:7202/voice", true, false),
         ] {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("rio-endpoint.txt");

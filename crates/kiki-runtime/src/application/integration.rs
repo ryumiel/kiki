@@ -516,7 +516,7 @@ pub(super) fn validate_resources(
 }
 
 #[cfg(all(test, windows, feature = "audio-hardware"))]
-mod voice_lifecycle_tests;
+pub(crate) mod voice_lifecycle_tests;
 
 #[cfg(all(test, windows))]
 pub(crate) mod windows_tests {
@@ -841,7 +841,7 @@ pub(crate) mod windows_tests {
         };
         use crate::ptt::feedback_event::PttFeedbackEvent;
         use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
-        use crate::runtime::rio_v3_attachment::{decode_pcm, Framed};
+        use crate::runtime::rio_v3_attachment::{decode_pcm, VoicePeer};
         use crate::ux_events::CollectingEventSink;
         use kiki_core::contracts::OverlayPayload;
         use kiki_speech::RecognitionOutcome;
@@ -872,7 +872,7 @@ pub(crate) mod windows_tests {
                 .filter_map(|(_, payload)| (payload["kind"] == kind).then_some(payload))
                 .collect()
         }
-        async fn next(peer: &mut Framed) -> Value {
+        async fn next(peer: &mut VoicePeer) -> Value {
             timeout(WAIT, peer.read()).await.unwrap().unwrap()
         }
 
@@ -944,11 +944,11 @@ pub(crate) mod windows_tests {
             HeadlessStartup::Ready
         ));
         let (socket, _) = timeout(WAIT, selected.accept()).await.unwrap().unwrap();
-        let mut peer = Framed::from_stream(socket);
+        let mut peer = VoicePeer::accept(socket).await.unwrap();
         let hello = next(&mut peer).await;
         assert_eq!(hello["type"], "hello");
         peer.send(
-            &json!({"type":"hello_reply","request_id":hello["request_id"],"version":3,
+            &json!({"type":"hello_reply","request_id":hello["request_id"],"version":4,
             "result":"ok","mode":"general","reason":"version_accepted"}),
         )
         .await
@@ -1185,10 +1185,7 @@ pub(crate) mod windows_tests {
         samples(&[]);
         let audio = next(&mut peer).await;
         assert_eq!(audio["type"], "input_audio");
-        assert_eq!(
-            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
-            vec![8191; 480]
-        );
+        assert_eq!(decode_pcm(&audio["samples"]).unwrap(), vec![8191; 480]);
         let end = next(&mut peer).await;
         assert_eq!(end["type"], "utterance_end");
         assert_eq!(end["final_samples"], 480);
@@ -1231,7 +1228,7 @@ pub(crate) mod windows_tests {
             IntentReturningBackend, LocalCancelTestControls,
         };
         use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
-        use crate::runtime::rio_v3_attachment::{decode_pcm, Framed};
+        use crate::runtime::rio_v3_attachment::{decode_pcm, VoicePeer};
         use crate::ux_events::CollectingEventSink;
         use kiki_speech::RecognitionOutcome;
         use serde_json::{json, Value};
@@ -1261,11 +1258,11 @@ pub(crate) mod windows_tests {
             .unwrap()
         }
 
-        async fn next(peer: &mut Framed) -> Value {
+        async fn next(peer: &mut VoicePeer) -> Value {
             timeout(WAIT, peer.read()).await.unwrap().unwrap()
         }
 
-        async fn direct_result(peer: &mut Framed, id: u32, expected: &[i16]) {
+        async fn direct_result(peer: &mut VoicePeer, id: u32, expected: &[i16]) {
             let mut pcm = Vec::new();
             loop {
                 let frame = next(peer).await;
@@ -1273,7 +1270,7 @@ pub(crate) mod windows_tests {
                 match frame["type"].as_str() {
                     Some("input_audio") => {
                         assert_eq!(frame["start_sample"], pcm.len());
-                        pcm.extend(decode_pcm(frame["pcm_base64"].as_str().unwrap()).unwrap());
+                        pcm.extend(decode_pcm(&frame["samples"]).unwrap());
                     }
                     Some("utterance_end") => {
                         assert_eq!(frame["final_samples"], expected.len());
@@ -1342,11 +1339,11 @@ pub(crate) mod windows_tests {
             HeadlessStartup::Ready
         ));
         let (socket, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
-        let mut peer = Framed::from_stream(socket);
+        let mut peer = VoicePeer::accept(socket).await.unwrap();
         let hello = next(&mut peer).await;
         peer.send(
             &json!({"type":"hello_reply","request_id":hello["request_id"],
-            "version":3,"result":"ok","mode":"general","reason":"version_accepted"}),
+            "version":4,"result":"ok","mode":"general","reason":"version_accepted"}),
         )
         .await
         .unwrap();
@@ -2056,7 +2053,7 @@ pub(crate) mod windows_tests {
         use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
         use crate::ptt::event_loop::{DirectTestCommand, DirectTestControls};
         use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
-        use crate::runtime::rio_v3_attachment::{decode_pcm, Framed};
+        use crate::runtime::rio_v3_attachment::{decode_pcm, VoicePeer};
         use serde_json::json;
         use std::time::Duration;
         use tokio::sync::{mpsc, Mutex};
@@ -2104,14 +2101,14 @@ pub(crate) mod windows_tests {
         let startup = timeout(WAIT, app.startup()).await.unwrap();
         assert!(matches!(startup, HeadlessStartup::Ready), "{startup:?}");
         let (socket, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
-        let mut peer = Framed::from_stream(socket);
-        async fn next(peer: &mut Framed) -> serde_json::Value {
+        let mut peer = VoicePeer::accept(socket).await.unwrap();
+        async fn next(peer: &mut VoicePeer) -> serde_json::Value {
             timeout(WAIT, peer.read()).await.unwrap().unwrap()
         }
         let hello = next(&mut peer).await;
         assert_eq!(hello["type"], "hello");
         peer.send(
-            &json!({"type":"hello_reply","request_id":hello["request_id"],"version":3,
+            &json!({"type":"hello_reply","request_id":hello["request_id"],"version":4,
             "result":"ok","mode":"general","reason":"version_accepted"}),
         )
         .await
@@ -2153,7 +2150,7 @@ pub(crate) mod windows_tests {
         .unwrap();
         assert!(
             timeout(QUIET, peer.read()).await.is_err(),
-            "idle TX4 sent a v3 frame before Start"
+            "idle TX4 sent a v4 frame before Start"
         );
         commands.send(DirectTestCommand::Start).await.unwrap();
         let start = next(&mut peer).await;
@@ -2253,7 +2250,7 @@ pub(crate) mod windows_tests {
             }
             assert_eq!(frame["type"], "input_audio");
             assert_eq!(frame["start_sample"], actual.len());
-            actual.extend(decode_pcm(frame["pcm_base64"].as_str().unwrap()).unwrap());
+            actual.extend(decode_pcm(&frame["samples"]).unwrap());
         }
         assert_eq!(actual.len(), 963);
         assert!(actual[..480].iter().all(|sample| *sample == 8_191));
@@ -2321,10 +2318,7 @@ pub(crate) mod windows_tests {
             assert_eq!(pcm["type"], "input_audio");
             assert_eq!(pcm["utterance_id"], late_terminal["utterance_id"]);
             assert_eq!(pcm["start_sample"], offset);
-            assert_eq!(
-                decode_pcm(pcm["pcm_base64"].as_str().unwrap()).unwrap(),
-                vec![expected; 480]
-            );
+            assert_eq!(decode_pcm(&pcm["samples"]).unwrap(), vec![expected; 480]);
         }
         let final_frame = next(&mut peer).await;
         assert_eq!(final_frame["type"], "utterance_end");
@@ -2364,10 +2358,7 @@ pub(crate) mod windows_tests {
         samples(&[]);
         let audio = next(&mut peer).await;
         assert_eq!(audio["utterance_id"], unmatched["utterance_id"]);
-        assert_eq!(
-            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
-            vec![8_191; 480]
-        );
+        assert_eq!(decode_pcm(&audio["samples"]).unwrap(), vec![8_191; 480]);
         let final_frame = next(&mut peer).await;
         assert_eq!(final_frame["type"], "utterance_end");
         assert_eq!(final_frame["final_samples"], 480);
@@ -2433,7 +2424,7 @@ pub(crate) mod windows_tests {
             assert_eq!(audio["type"], "input_audio");
             assert_eq!(audio["utterance_id"], handoff["utterance_id"]);
             assert_eq!(audio["start_sample"], samples_on_wire.len());
-            samples_on_wire.extend(decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap());
+            samples_on_wire.extend(decode_pcm(&audio["samples"]).unwrap());
         }
         let mut expected = vec![4_095; 480];
         expected.extend([8_191; 480]);
@@ -2493,7 +2484,7 @@ pub(crate) mod windows_tests {
             assert_eq!(audio["utterance_id"], next_press["utterance_id"]);
             let (chosen, expected) = if retire_b { (c, 16_383) } else { (b, 8_191) };
             assert_eq!(
-                decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+                decode_pcm(&audio["samples"]).unwrap(),
                 vec![expected; 480],
                 "deferred physical epoch {chosen}"
             );
@@ -2543,10 +2534,7 @@ pub(crate) mod windows_tests {
         assert_eq!(audio["type"], "input_audio");
         assert_eq!(audio["utterance_id"], fresh["utterance_id"]);
         assert_eq!(audio["start_sample"], 0);
-        assert_eq!(
-            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
-            [4095; 480]
-        );
+        assert_eq!(decode_pcm(&audio["samples"]).unwrap(), [4095; 480]);
         let end = next(&mut peer).await;
         assert_eq!(end["type"], "utterance_end");
         assert_eq!(end["utterance_id"], fresh["utterance_id"]);
@@ -2656,10 +2644,7 @@ pub(crate) mod windows_tests {
         samples(&[]);
         let audio = next(&mut peer).await;
         assert_eq!(audio["utterance_id"], restarted["utterance_id"]);
-        assert_eq!(
-            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
-            vec![8_191; 480]
-        );
+        assert_eq!(decode_pcm(&audio["samples"]).unwrap(), vec![8_191; 480]);
         let final_frame = next(&mut peer).await;
         assert_eq!(final_frame["type"], "utterance_end");
         assert_eq!(final_frame["final_samples"], 480);
@@ -2697,7 +2682,7 @@ pub(crate) mod windows_tests {
             }
         })
         .await
-        .expect("local capture did not start after an active v3 loss");
+        .expect("local capture did not start after an active v4 loss");
         samples(&[0.2; 480]);
         handler.on_joystick_button_up(&button);
         samples(&[]);
@@ -3514,8 +3499,8 @@ mod tests {
     #[cfg(feature = "audio-hardware")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires the matching Go CLI and an isolated KIKI_DATA_DIR"]
-    async fn macos_integration_start_and_restart_stay_on_owned_v3() {
-        use crate::runtime::rio_v3_attachment::Framed;
+    async fn macos_integration_start_and_restart_stay_on_owned_v4() {
+        use crate::runtime::rio_v3_attachment::VoicePeer;
         use crate::supervisor::process::ProcessManager;
         use crate::{ProcessError, RuntimeError};
         use kiki_desktop_contracts::rio_voice::{RioPreferences, RioProvider};
@@ -3604,9 +3589,9 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .into_parts();
-        let mut peer = Framed::from_owned_stream(stream, retirement);
+        let mut peer = VoicePeer::owned(stream, retirement).await.unwrap();
         timeout(WAIT, async {
-            peer.send(&json!({"type":"hello","request_id":1,"version":3}))
+            peer.send(&json!({"type":"hello","request_id":1,"version":4}))
                 .await
                 .unwrap();
             let hello = peer.read().await.unwrap();

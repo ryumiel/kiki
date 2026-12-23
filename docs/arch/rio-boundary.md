@@ -2,9 +2,9 @@
 
 This document defines the architectural boundaries and dependency rules for **Rio**.
 
-## Kiki Rio v3 and its clients
+## Kiki Rio v4 and its clients
 
-The standalone Go v3 service accepts one local client over loopback. When
+The standalone Go v4 service accepts one local client over loopback. When
 `-provider` is omitted, its CLI uses the deterministic provider, which returns
 fixed PCM for development and verification. The standalone service supports
 two live General Conversation routes. Setup and verification are documented
@@ -14,7 +14,7 @@ On a [paired Rio host](../ipc/remote-client.md#dcs-and-fallon-on-a-paired-rio-ho
 the client selects an activity on the protected connection. Integration
 publishes its verified Core. Rio owns the Fallon lesson across voice device changes.
 
-For [Character playback](../ipc/rio-voice-v3.md#character-audio-and-video),
+For [Character playback](../ipc/rio-voice-v4.md#character-audio-and-video),
 Rio authorizes the selected voice client and connects to an operator-configured
 Character Service. Rio relays signaling and supplies the response to render.
 The service owns rendering and sends synchronized media directly to that
@@ -24,10 +24,10 @@ to correct conversation history when playback stops.
 The deterministic standalone route owns its lifetime independently of its
 voice attachments. Its [local lifecycle channel](../ipc/rio-local-lifecycle.md)
 serves the host OS account. The macOS Frontend can select the standalone
-service with an [explicit v3 loopback endpoint](../ipc/remote-client.md#run-v3-on-one-mac).
-The [v3 lifecycle](../ipc/rio-voice-v3.md#provider-and-client-migration-requirements)
+service with an [explicit v4 loopback endpoint](../ipc/remote-client.md#run-v4-on-one-mac).
+The [v4 lifecycle](../ipc/rio-voice-v4.md#provider-and-client-migration-requirements)
 defines End, detachment and recovery for that connection. Managed attachment and
-shared-session membership follow the [shared voice contract](../ipc/rio-voice-v3.md).
+shared-session membership follow the [shared voice contract](../ipc/rio-voice-v4.md).
 
 In the shared-service design, Frontend is the general client and Integration
 is the specialized Windows DCS/VR client. Each owns its UI, devices and local
@@ -107,11 +107,11 @@ for how existing files are handled.
 
 The [Activity Instruction rules](../specs/rio-memory-sources.md#activity-instructions)
 add role guidance at request assembly. Existing
-[General registration](../ipc/rio-voice-v3.md) still requires empty
+[General registration](../ipc/rio-voice-v4.md) still requires empty
 instructions. The Frontend continues to publish bindings and the output
 profile. Rio's internal General definition selects its documents and roles.
 General registration stays unchanged. Integration publishes optional DCS
-references through the [shared relay](../ipc/rio-voice-v3.md#dcs-core-relay).
+references through the [shared relay](../ipc/rio-voice-v4.md#dcs-core-relay).
 
 | Decision | Owner and boundary |
 | --- | --- |
@@ -152,7 +152,7 @@ binds condition tools to the active voice operation and selected DCS
 Activity. It checks action authority at invocation and passes each applied
 World Model update to the [evaluator](../../kiki-rio/internal/conditions/conditions.go).
 Integration retains delivery of flight note notices.
-See the [protected relay contract](../ipc/rio-voice-v3.md#dcs-core-relay).
+See the [protected relay contract](../ipc/rio-voice-v4.md#dcs-core-relay).
 
 The [provider input type](../../kiki-rio/internal/interaction/definition.go)
 carries the admitted revision inside Rio. The adapters encode instructions and
@@ -172,44 +172,23 @@ the only cockpit authority.
 
 ### Integration reply retirement
 
-On the Grok and OpenAI Integration routes, Rio admits PTT input only while the
-selected provider and the runtime audio connection are ready. The press owns
-its radio context and release. Closing a capture socket after its final frame leaves the
-released utterance intact. Losing the admitted runtime connection fences it.
-The coordinator reports a matched output terminal or connection loss while it
-still owns the corresponding output records.
+An interrupting press stops local playback and fences late audio. Rio cancels
+generation if it is still active. History correction is separate: a measured
+playback position identifies how much of the assistant item the user heard.
+Rio requests truncation at that position. With `position_unavailable`, Rio
+requests deletion of only the interrupted assistant item. Deletion can
+remain unconfirmed without resetting the conversation.
 
-An interrupting press fences the old response immediately. Rio holds at most
-one interrupting utterance, bounded by size and retirement time. If generation
-is active, Rio requests cancellation while it waits for the matching terminal.
-A response that has already finished generating needs no cancellation. Rio can
-reuse the conversation when a measured checkpoint identifies the exact audio
-item and segment, and the provider confirms the segment-relative millisecond
-cutoff. Release and retirement confirmation can arrive in either order. Rio
-submits the held input once both have arrived and the retirement still belongs
-to the current output.
-
-Rio retains each admitted output token until its matched terminal or recovery.
-A press fences all outstanding output; multiple unreconciled outputs make
-playback unknown. A confirmed checkpoint retirement excludes that token from
-later checkpoint selection while its terminal remains pending. Unexpected
-aborts recover even while input is held; an interrupted terminal is expected
-only for an intentionally fenced token.
-
-An interrupted terminal may carry the [playback checkpoint](../ipc/core-rio.md#terminal-playback-checkpoint);
-the [audio guide](../ipc/desktop-rio-audio.md#windows-playback-checkpoint-qualification)
-describes endpoint qualification and its limits. Rio sends no truncation for
-unknown playback. Unknown playback, ambiguous
-retirement, provider errors and missing confirmation cause a fresh conversation
-on the selected provider and a visible loss-of-continuity notice. Rio discards
-the held input and waits for a fresh press and release after readiness. Late
-provider events cannot attach to that turn. Confirmed Core outcomes keep their
-original identity and are never replayed.
+Rio holds interrupting input while correction is pending. After the correction
+deadline, a successful health probe permits otherwise eligible input. A probe
+timeout returns `busy` with reason `media_active`. A closed connection triggers
+connection-loss handling. Confirmed Core outcomes retain their identity and
+are never replayed.
 
 ### Deployment and resource matrix
 
 The [Go Rio service](../../kiki-rio/README.md) provides deterministic and
-live provider routes. The [v3 voice protocol](../ipc/rio-voice-v3.md) defines
+live provider routes. The [v4 voice protocol](../ipc/rio-voice-v4.md) defines
 client attachment and media lifecycle. Core owns DCS execution and observations.
 Frontend and Integration own their local devices and UI.
 
@@ -231,12 +210,15 @@ effective change while running replaces the supervised Rio process.
 Applying while stopped saves the choice for Start. The switch keeps Core, DCS,
 and the runtime audio configuration in place.
 
-Provider status comes from a private stdout stream owned by the supervisor. A
-status update must match both the supervised launch identifier and its selected
-provider. A replacement starts with fresh status. Ready requires the voice
-session, runtime playback connection, and an installed desktop capture writer
-for that launch. Integration connects the capture bridge before the first PTT
-press. The Core–Rio connection indicator reports separately. Integration stores
+The supervisor reads the bound endpoint from the child's stdout. Integration
+verifies the socket and exchanges Voice controls there. Only a correlated
+`ok` / `operation_started` reply with an operation ID after Start submission
+reports Ready. A connection or media update without an operation clears
+Ready. End or a context change clears the operation, and provider loss or
+unavailability reports Provider Unavailable. A replacement
+launch starts fresh. When a managed capture bridge is installed, Ready also
+requires its writer for the same launch. Core connectivity is reported
+separately. Integration stores
 the OpenAI auth file path with the provider choice and passes it to the existing
 adapter when launching OpenAI.
 Integration Settings and the supervisor handle only the path. The credential stays under
@@ -246,7 +228,7 @@ the existing Rio adapter's ownership.
 
 The [ownership decision](../adr/general-configuration-ownership.md) and
 [behavior spec](../specs/shared-rio-conversation.md#general-response-detail)
-define the record and precedence. The [editing protocol](../ipc/rio-voice-v3.md#shared-general-settings)
+define the record and precedence. The [editing protocol](../ipc/rio-voice-v4.md#shared-general-settings)
 defines access and reconciliation. The [pairing host](../../kiki-rio/internal/pairing/general.go)
 initializes the record in the private profile database before accepting
 connections. A single transaction compares and replaces it under the
@@ -558,7 +540,7 @@ through it to mutate a sibling. Memory imports sources. Observer consumes
 world values. Neither imports media, text or model implementations.
 
 For observations authorized for Rio, the common path feeds World Model
-once per accepted update. The [DCS relay](../ipc/rio-voice-v3.md#dcs-core-relay)
+once per accepted update. The [DCS relay](../ipc/rio-voice-v4.md#dcs-core-relay)
 preserves Core's data semantics. Rio owns DCS watches and speech selection.
 Utterance context, permitted queries and conditions use projections of
 the same snapshot and evidence. A synthetic producer can supply that
@@ -685,8 +667,8 @@ the message shape. A provider can implement a new tool and publish its complete 
 existing connection. Rio accepts the tools and their context together. New
 tool names and arguments within the negotiated schema require no Rio rebuild
 or redeployment. Replacing one provider's catalog leaves the others available.
-See [device publication](../ipc/rio-voice-v3.md#device-capabilities) and
-[Core publication](../ipc/rio-voice-v3.md#dcs-core-relay) for negotiation and
+See [device publication](../ipc/rio-voice-v4.md#device-capabilities) and
+[Core publication](../ipc/rio-voice-v4.md#dcs-core-relay) for negotiation and
 execution rules.
 
 [Radio Training](../specs/radio-training.md) runs independently of Core.
@@ -725,7 +707,7 @@ required instruction for the next turn.
 
 The [remote guide](../ipc/remote-client.md#verification-and-qualification)
 records scoped Mac and iOS results. The iOS client uses native Swift media
-and the Rust worker. Protected Go v3 and the retained plaintext v2 adapter
+and the Rust worker. Protected Go v4 and the retained plaintext v2 adapter
 have different admission rules. Local socket permissions do not authenticate
 a network peer. See the [remote deployment decision](../adr/remote-client-deployment.md)
 and [remote spec](../specs/remote-client-voice-session.md#qualification-boundaries)
@@ -733,7 +715,7 @@ for access and physical qualification limits.
 
 ### World Model consumers
 
-In the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
+In the [World Model exchange](../ipc/rio-voice-v4.md#world-model-exchange),
 the Activity defines meaning, units, scope, freshness criteria and limits.
 Core qualifies sources and computes domain values. Integration carries the
 allowed subset on its verified publication. Rio indexes that subset once
@@ -745,7 +727,7 @@ Registration alone exposes no field name, description or value to the model.
   At input completion copy only the latest valid candidates for the input
   channel. An explicit addressee belongs to that turn. Never reconstruct
   earlier lists, fetch on receipt or infer recipients from frequency.
-- [Mission time](../ipc/rio-voice-v3.md#mapped-query-completion) is the
+- [Mission time](../ipc/rio-voice-v4.md#mapped-query-completion) is the
   first local read. Choose one route per request. Delegate to Core when the
   authorized local evidence cannot meet the accuracy requirement. Keep
   pending results bound to their original scope and dependencies.
@@ -779,7 +761,7 @@ Rio **MUST NOT** have any direct dependency on:
 
 ### 2. Contract-Only Communication
 Integration holds the verified Core connection. Rio uses the
-[scoped relay](../ipc/rio-voice-v3.md#dcs-core-relay). The direct
+[scoped relay](../ipc/rio-voice-v4.md#dcs-core-relay). The direct
 `--connect-core` route is retired. Pairing alone grants no Core authority.
 
 The following interfaces belong to Core and its direct clients:

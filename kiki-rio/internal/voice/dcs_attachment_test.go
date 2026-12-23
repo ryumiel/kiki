@@ -316,6 +316,7 @@ func TestOwnedDCSVoiceEOFRevokesPendingProviderResultBeforeActorDetach(t *testin
 		t.Fatal("provider result did not reach the write gate")
 	}
 	waitForFrontendSignal(t, beforeWrite, "provider writer did not reach the pre-write hook")
+	peer.socket = &voiceSocket{Conn: owned}
 	go s.readAttachment(peer, false)
 	if err := remote.CloseWrite(); err != nil {
 		t.Fatal(err)
@@ -444,7 +445,7 @@ func TestOwnedDCSRetirementRejectsQueuedVoiceOutcomeAtTransport(t *testing.T) {
 	// The actor queued this before retirement. The writer reaches the
 	// transport while the underlying OS close is still pending.
 	service := &voiceService{}
-	peer := &voiceAttachment{conn: conn}
+	peer := &voiceAttachment{conn: &savedProgramWriterConn{Conn: conn, write: conn.Write}}
 	err := service.writeDeliveryMessage(peer, object{"type": "outcome"})
 	if !errors.Is(err, net.ErrClosed) || raw.writes.Load() != 0 {
 		t.Fatalf("queued outcome reached retired voice transport: %v, writes %d", err, raw.writes.Load())

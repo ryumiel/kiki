@@ -71,7 +71,7 @@ impl Playback {
         }
         if buffered {
             if self.final_count.is_some() || self.samples.len() + pcm.len() > MAX_BUFFERED {
-                return Err("v3 playback buffer capacity or sequence exceeded");
+                return Err("v4 playback buffer capacity or sequence exceeded");
             }
             self.samples.extend(pcm);
         }

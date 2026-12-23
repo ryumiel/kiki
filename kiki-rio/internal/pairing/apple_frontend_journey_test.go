@@ -95,7 +95,7 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 	cmd := exec.CommandContext(ctx, worker, "--exact", "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver", "--ignored", "--nocapture")
 	scratch := t.TempDir()
 	cmd.Dir = scratch
-	cmd.Env = append(os.Environ(), "KIKI_NATIVE_ENDPOINT="+filepath.Join(scratch, "fixture"), "KIKI_RIO_CLIENT_ENDPOINT=tcp+v3://"+ln.Addr().String())
+	cmd.Env = append(os.Environ(), "KIKI_NATIVE_ENDPOINT="+filepath.Join(scratch, "fixture"), "KIKI_RIO_CLIENT_ENDPOINT=ws://"+ln.Addr().String()+"/voice")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

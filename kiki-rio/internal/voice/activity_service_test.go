@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -126,7 +125,7 @@ func openRustReplay(t *testing.T, binary, testName string) peer {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	return peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	return upgradePeer(t, conn)
 }
 
 func TestCoreRelayValidityProofsRejectSupersededScopes(t *testing.T) {
@@ -385,7 +384,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p := upgradePeer(t, conn)
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}
 	if live {
 		features = append(features, clientActivityFeature, coreActivityFeature, coreRelayNoticeFeature, coreRelayRecordsFeature, baseDefinitionFeature)
@@ -399,7 +398,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	if tool == savedProgramToolName {
 		features = append(features, savedProgramsFeature)
 	}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3,
+	p.send(object{"type": "hello", "request_id": 1, "version": 4,
 		"optional_features": features})
 	hello := p.read("hello_reply")
 	if registered && !slices.Contains(hello["optional_features"].([]any), coreActivityFeature) {
@@ -527,7 +526,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	if live {
 		var scope object
 		for op == nil || scope == nil {
-			raw, err := readLine(p.r)
+			raw, err := p.readRaw()
 			var frame object
 			if err != nil || json.Unmarshal(raw, &frame) != nil {
 				t.Fatal(err)
@@ -1149,7 +1148,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 	var sawAbort, published bool
 	for {
 		var m object
-		line, err := readLine(p.r)
+		line, err := p.readRaw()
 		if err != nil || json.Unmarshal(line, &m) != nil {
 			t.Fatalf("publication did not retire speech: %v (%s)", err, line)
 		}
@@ -1288,7 +1287,7 @@ func verifyConfirmedRelayWrite(t *testing.T, f *realtimeFixture, p peer, op any,
 	p.send(object{"type": "heartbeat"})
 	for {
 		var m object
-		line, err := readLine(p.r)
+		line, err := p.readRaw()
 		if err != nil || json.Unmarshal(line, &m) != nil {
 			t.Fatalf("confirmed write did not leave voice usable: %v (%s)", err, line)
 		}
@@ -1391,8 +1390,8 @@ func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-		p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": offers})
+		p := upgradePeer(t, conn)
+		p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": offers})
 		reply := p.read("hello_reply")
 		var got []string
 		if list, ok := reply["optional_features"].([]any); ok {

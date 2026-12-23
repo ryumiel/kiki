@@ -22,16 +22,16 @@ use crate::protected_rio_transport::{
     ActivityRequest, ConversationRef, ConversationRestart, FrameStep, ProtectedRioAlpn,
     ProtectedRioFrame, ProtectedRioIo, ProtectedRioStream, RestartRequest,
 };
-use crate::runtime::rio_v3_attachment::{Attachment, Framed};
+use crate::runtime::rio_v3_attachment::Attachment;
+#[cfg(test)]
+use crate::runtime::rio_v3_attachment::Framed;
 
 #[cfg(windows)]
 use super::voice_trace::VoiceTrace;
 
-// Only test entry points construct the candidate transport before #1429.
-#[cfg_attr(not(test), allow(dead_code))]
-mod voice_v4;
+pub(super) mod voice_v4;
 
-/// Validate the feature offer before passing the remaining hello to v3.
+/// Validate the feature offer before passing the remaining hello to v4.
 pub(super) fn strip_shared_hello_features(reply: &mut Value) -> io::Result<()> {
     let Some(offer) = reply
         .as_object_mut()
@@ -66,32 +66,20 @@ pub(super) fn strip_shared_hello_features(reply: &mut Value) -> io::Result<()> {
 }
 
 pub(super) enum PeerSocket {
+    #[cfg(test)]
     Tcp(Framed),
     Protected(Box<ProtectedFramed>),
 }
 
 impl PeerSocket {
+    #[cfg(test)]
     pub(super) fn new_protected(stream: ProtectedRioStream) -> Self {
         Self::Protected(Box::new(ProtectedFramed::new(stream)))
     }
 
-    pub(super) fn new_supervised(
-        stream: TcpStream,
-        launch: RioLaunchRetirement,
-    ) -> io::Result<Self> {
-        let mut framed = ProtectedFramed::new(Box::new(SupervisedSharedStream {
-            socket: Some(stream),
-            launch: launch.clone(),
-            submitted: 0,
-            pending: Vec::new(),
-            contract: supervised_shared_contract()?,
-        }));
-        framed.launch = Some(launch);
-        Ok(Self::Protected(Box::new(framed)))
-    }
-
     pub(super) fn retirement(&self) -> Option<RioLaunchRetirement> {
         match self {
+            #[cfg(test)]
             Self::Tcp(socket) => socket.retirement(),
             Self::Protected(socket) => socket.launch.clone(),
         }
@@ -99,6 +87,7 @@ impl PeerSocket {
 
     pub(super) fn is_retired(&self) -> bool {
         match self {
+            #[cfg(test)]
             Self::Tcp(socket) => socket.is_retired(),
             Self::Protected(socket) => socket
                 .launch
@@ -107,8 +96,10 @@ impl PeerSocket {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn try_write_tcp(&self, bytes: &[u8]) -> io::Result<usize> {
         match self {
+            #[cfg(test)]
             Self::Tcp(socket) => socket.try_write(bytes),
             Self::Protected(_) => Err(io::Error::other("protected Rio needs TLS submission")),
         }
@@ -116,6 +107,7 @@ impl PeerSocket {
 
     pub(super) async fn writable(&mut self) -> io::Result<()> {
         match self {
+            #[cfg(test)]
             Self::Tcp(socket) => socket.writable().await,
             Self::Protected(socket) => {
                 poll_fn(|cx| socket.reader.get_mut().0.poll_write_ready(cx)).await
@@ -125,6 +117,7 @@ impl PeerSocket {
 
     pub(super) async fn read(&mut self) -> io::Result<Value> {
         match self {
+            #[cfg(test)]
             Self::Tcp(socket) => socket.read().await,
             Self::Protected(socket) => poll_fn(|cx| socket.poll_read(cx)).await,
         }
@@ -132,6 +125,7 @@ impl PeerSocket {
 
     pub(super) async fn read_or_write_ready(&mut self) -> io::Result<Option<Value>> {
         match self {
+            #[cfg(test)]
             Self::Tcp(socket) => socket.read_or_write_ready().await,
             Self::Protected(socket) => {
                 poll_fn(|cx| {
@@ -156,6 +150,7 @@ impl PeerSocket {
         admission: Option<&DesktopAdmission>,
     ) -> io::Result<()> {
         let socket = match self {
+            #[cfg(test)]
             Self::Tcp(socket) => return socket.send(value).await,
             Self::Protected(socket) => socket,
         };
@@ -165,6 +160,7 @@ impl PeerSocket {
 
     pub(super) fn protected(&mut self) -> Option<&mut ProtectedFramed> {
         match self {
+            #[cfg(test)]
             Self::Tcp(_) => None,
             Self::Protected(socket) => Some(socket.as_mut()),
         }
@@ -177,11 +173,11 @@ impl PeerSocket {
 
 impl ProtectedFramed {
     pub(super) fn encode_entry(&self, value: &Value) -> io::Result<Vec<u8>> {
-        if self.websocket {
-            // The WebSocket adapter checks the final payload after encoding.
-            return serde_json::to_vec(value).map_err(io::Error::other);
+        #[cfg(test)]
+        if !self.websocket {
+            return Framed::encode_line(value);
         }
-        Framed::encode_line(value)
+        serde_json::to_vec(value).map_err(io::Error::other)
     }
 
     pub(super) async fn send_control(
@@ -226,7 +222,7 @@ struct SupervisedSharedStream {
 fn supervised_shared_contract() -> io::Result<&'static jsonschema::JSONSchema> {
     const SHARED: &str =
         include_str!("../../../../../../contracts/rio-shared-conversation-v1.schema.json");
-    const VOICE: &str = include_str!("../../../../../../contracts/rio-voice-v3.schema.json");
+    const VOICE: &str = include_str!("../../../../../../contracts/rio-voice-v4.schema.json");
     static CONTRACT: std::sync::OnceLock<Option<jsonschema::JSONSchema>> =
         std::sync::OnceLock::new();
     CONTRACT
@@ -1246,7 +1242,7 @@ impl ProtectedFramed {
         })
     }
 
-    /// Handles shared envelopes before passing ordinary v3 voice frames to Attachment.
+    /// Handles shared envelopes before passing ordinary v4 voice frames to Attachment.
     pub(super) fn accept_shared(&mut self, message: &Value) -> io::Result<bool> {
         let Some(shared) = &mut self.shared else {
             return Ok(false);

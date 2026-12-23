@@ -1,7 +1,7 @@
 package voice
 
 import (
-	"encoding/base64"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sync/atomic"
@@ -204,7 +204,7 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 		f.provider(responsePCM(response, pcm))
 		p.status(op, false, true)
 		output := p.read("output_audio")
-		if output["pcm_base64"] != base64.StdEncoding.EncodeToString(pcm) {
+		if !bytes.Equal(outputBytes(t, output), pcm) {
 			t.Fatalf("unexpected streamed audio: %v", output)
 		}
 		return output["output_id"]

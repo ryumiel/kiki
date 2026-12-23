@@ -44,7 +44,7 @@ observations. New workers start a new object identity namespace.
 ## Conversation
 
 Only a device offering the read-only focus tool may return a bounded semantic
-observation through [Rio device capabilities](rio-voice-v3.md#device-capabilities).
+observation through [Rio device capabilities](rio-voice-v4.md#device-capabilities).
 Keep pixels local. Rio supplies the capturing `operation_id` and numeric
 `utterance_id` in the read-only invocation arguments.
 The model supplies neither field. Ignore calls without a matching local turn.

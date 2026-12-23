@@ -2,9 +2,9 @@
 
 ## Scope and authority
 
-The macOS and iOS Rust/Tauri clients support the Go Rio v3 protocol. The
+The macOS and iOS Rust/Tauri clients support the Go Rio v4 protocol. The
 client retains the native-client v2 NDJSON contract. This guide owns network setup and
-access, including the [protected iPhone v3 route](#iphone-v3-on-a-paired-rio-host).
+access, including the [protected iPhone v4 route](#iphone-v4-on-a-paired-rio-host).
 The [message schema](../../contracts/native-client.schema.json) owns v2
 messages; the [shared profile](../../contracts/native-client-v2.json) owns version,
 audio and wire limits. Its transport/path fields apply only to Unix. The
@@ -25,7 +25,7 @@ hardening, discovery, pairing, account, certificate or managed VPN service is
 provided. Users manage any VPN/Tailscale access themselves; it is unqualified.
 
 For the supported Go service, use the
-[protected v3 connection](#iphone-v3-on-a-paired-rio-host). The client
+[protected v4 connection](#iphone-v4-on-a-paired-rio-host). The client
 [endpoint parser](../../crates/kiki-desktop/src/client_endpoint.rs) owns
 destination syntax.
 
@@ -135,11 +135,11 @@ explicit audio and recovery steps. Grant local network and microphone
 permissions when prompted. The app uses system audio routes, including the
 built-in microphone and speaker. A saved endpoint waits for explicit connection,
 and invalid endpoints leave the current attachment untouched.
-[Protected iPhone setup](#iphone-v3-on-a-paired-rio-host)
+[Protected iPhone setup](#iphone-v4-on-a-paired-rio-host)
 
 ### DCS and Fallon on a paired Rio host
 
-Pair the Frontend with the [protected Go Rio host](#iphone-v3-on-a-paired-rio-host).
+Pair the Frontend with the [protected Go Rio host](#iphone-v4-on-a-paired-rio-host).
 
 **DCS.** Pair the Integration that runs the intended Core. On the Rio host,
 grant Core relay access to that Integration's current enrollment, then
@@ -228,7 +228,7 @@ xcodebuild test-without-building -xctestrun "$KIKI_UI_XCTESTRUN" \
 Use `platform=iOS Simulator,id=...` or `platform=iOS,id=...` for the destination.
 The [idle test](../../crates/kiki-desktop/ios/UITests/ClientIdleUITests.swift)
 checks the app's disconnected controls without opening a voice session. For a
-connected v3 session, follow the [paired Go Rio procedure](#dcs-and-fallon-on-a-paired-rio-host).
+connected v4 session, follow the [paired Go Rio procedure](#dcs-and-fallon-on-a-paired-rio-host).
 
 For physical acoustic tests, keep Device Hub screen interaction off during
 capture. [Apple documents the camera/microphone access conflict](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub).
@@ -262,26 +262,26 @@ DSP quality or acoustic audibility.
 For credential-free General testing, use a test-owned Go Rio profile with the
 deterministic provider. Follow the [protected deterministic Rio guide](../../kiki-rio/README.md#protected-deterministic-rio).
 
-## Run v3 on one Mac
+## Run v4 on one Mac
 
 Start the [Go Rio listener](../../kiki-rio/README.md#build-and-run) on a numeric
-loopback address. In the macOS Frontend, enter `tcp+v3://127.0.0.1:7202` in
+loopback address. In the macOS Frontend, enter `ws://127.0.0.1:7202/voice` in
 **Rio Host**, using the address and port printed by Rio, then select
 **Connect / Recover**. Bracket an IPv6 loopback address, for example
-`tcp+v3://[::1]:7202`.
+`ws://[::1]:7202/voice`.
 
 Use **Start** for a new conversation and **End** to end it explicitly.
-Connect / Recover and quitting the app detach the v3 Frontend. See the
-[v3 lifecycle](rio-voice-v3.md) for recovery behavior by mode.
+Connect / Recover and quitting the app detach the v4 Frontend. See the
+[v4 lifecycle](rio-voice-v4.md) for recovery behavior by mode.
 
-## iPhone v3 on a paired Rio host
+## iPhone v4 on a paired Rio host
 
 Use a Rio host that supports protected LAN pairing and voice. When the host
 operator has an invitation open, choose **Find Rio Hosts** and select the host
 to fill in **Rio Host**. You can also type the protected address and port from
 `kiki-rio lan-status` or `kiki-rio lan-enable`, such as `192.168.1.20:7202`.
 Choose **Pair with Rio** and enter the one-time code in the native prompt.
-The client uses the [protected v3 entry](rio-voice-v3.md#protected-entry).
+The client uses the [protected v4 entry](rio-voice-v4.md#protected-entry).
 
 If multicast is unavailable, enter the address manually. If iOS has denied
 local network access, allow Kiki under **Settings → Privacy & Security →
@@ -292,7 +292,7 @@ If an updated Rio reports that the iPhone pairing needs a fresh code, choose
 local settings and prompts.
 
 After initial pairing, use **Connect / Recover**. Connection and authentication
-failures keep recovery on the protected v3 path. If Rio changes address,
+failures keep recovery on the protected v4 path. If Rio changes address,
 enter the new address. The app remembers it after authenticating the same Rio
 identity. An identity change stops the protected connection. Verify the new
 host before pairing again with a fresh code.
@@ -306,12 +306,12 @@ Choose **Enable audio** when ready to use the microphone and speaker. The
 connection can report Rio's current operation before iOS audio is enabled.
 Use **Start** to open a new operation and **End** to close one explicitly.
 Leaving the foreground retires local media and detaches. On return, choose
-**Connect / Recover** to see Rio's current state. The v3 lifecycle defines
+**Connect / Recover** to see Rio's current state. The v4 lifecycle defines
 which modes retain their operation across detachment.
 
 ## Run on one Mac
 
-For the supported service, see [Run v3 on one Mac](#run-v3-on-one-mac).
+For the supported service, see [Run v4 on one Mac](#run-v4-on-one-mac).
 
 ## Verification and qualification
 
@@ -427,10 +427,10 @@ AGC was observed off on Bluetooth HFP and on for the built-in route. This establ
 route-loss retirement and explicit recovery, not headset acoustic quality or
 broader device coverage. Keep wider qualification separate from this baseline.
 
-### Physical iPhone and Windows voice handoff (protected v3)
+### Physical iPhone and Windows voice handoff (protected v4)
 
 Use this procedure to qualify one shared General conversation on an iPhone
-Frontend and Windows Integration. The [v3 handoff protocol](rio-voice-v3.md#voice-handoff)
+Frontend and Windows Integration. The [v4 handoff protocol](rio-voice-v4.md#voice-handoff)
 defines the roles, revisions and selection replies used below. Record the
 procedure commit separately from the commits used to build the products.
 
@@ -465,7 +465,7 @@ procedure commit separately from the commits used to build the products.
    On iPhone, reopen the app and select **Connect / Recover** for the saved
    protected target. On Windows, select **Quit Integration**, then relaunch
    with the same isolated `KIKI_DATA_DIR` and
-   `kiki-integration --protected-rio tls+v3://<numeric-address>:<port>`,
+   `kiki-integration --protected-rio wss://<numeric-address>:<port>/voice`,
    substituting the saved numeric endpoint. For debug builds, start the
    loopback Vite assets as described in [Windows desktop roles](../getting-started.md#windows-desktop-roles).
    Record Windows lifecycle runtime readiness separately. For each client,
@@ -526,7 +526,7 @@ and [Frontend transport fixtures](../../crates/kiki-desktop/src/client_transport
 | Compatible and legacy participants negotiate handoff. | Go `TestSharedVoiceHandoffRequiresCompatibleOwner` and `TestSharedVoiceLegacyOwnerRecoversAndRefreshesExistingObserver` cover incompatible selection and legacy owner recovery. | Identify the version and role for each compatibility combination claimed. Mark unexercised product combinations unverified. |
 | Busy input and busy reply each preserve ownership until a fresh idle selection. | Go `TestSharedVoiceHandoffBusyDoesNotQueueSelection` checks both reasons, rejection of a duplicate and acceptance of a fresh request. | Observe the reason shown to the requester in each interval and roles after idle. Mark a playback challenge unexecuted if the fixture reply is too short to exercise it. |
 | Owner loss pauses voice until explicit recovery in the same conversation. | Go `TestSharedVoiceHandoffTransfersAndPauses` checks paused join and explicit recovery. Go `TestSharedVoiceHandoffLatePilotFinalIsHistoryOnlyOnce` covers late-final history. | Observe pause through reconnect, then select a device and verify a fresh turn and retained history. |
-| The first voice client supplies DCS prompts. Joining, handoff and local edits preserve the DCS snapshot. Rio supplies [General settings](rio-voice-v3.md#shared-general-settings) at admission. Observer restart resets history and preserves voice selection. | Go `TestSharedVoicePromptsStayPinnedUntilConversationRestart` checks prompt reuse and refresh. Windows `protected_voice_selection_checks_local_media_and_cancels_on_restart` and Frontend `shared_restart_is_bound_to_the_displayed_attachment_and_waits_for_the_ordered_event` check local restart handling. | Trace the initial prompt source and retained copy. Restart from the observer, check fresh history and unchanged owner, then verify the new first request supplies its prompts. Keep the combined scenario unverified until observed. |
+| The first voice client supplies DCS prompts. Joining, handoff and local edits preserve the DCS snapshot. Rio supplies [General settings](rio-voice-v4.md#shared-general-settings) at admission. Observer restart resets history and preserves voice selection. | Go `TestSharedVoicePromptsStayPinnedUntilConversationRestart` checks prompt reuse and refresh. Windows `protected_voice_selection_checks_local_media_and_cancels_on_restart` and Frontend `shared_restart_is_bound_to_the_displayed_attachment_and_waits_for_the_ordered_event` check local restart handling. | Trace the initial prompt source and retained copy. Restart from the observer, check fresh history and unchanged owner, then verify the new first request supplies its prompts. Keep the combined scenario unverified until observed. |
 | Handoff preserves the active drill, selected DCS Core and saved command provider. | Go `TestSharedVoiceHandoffKeepsAnAlreadyBoundCapability` checks the operation, Core and an already-bound call's providing peer. | Record drill continuity, selected Core and saved-command execution authority separately. Keep product-level preservation unverified without matching evidence. |
 
 An automated run combining the two actual product transports has yet to be
@@ -540,7 +540,7 @@ checks unobserved. A failed capture cannot establish capture-time rejection.
 
 #### Windows protected voice diagnostics
 
-Windows Integration can emit local metadata for a protected v3 session. It is
+Windows Integration can emit local metadata for a protected v4 session. It is
 off by default. Close the existing Integration instance before launching the
 test instance so it inherits these process environment variables. Use the
 normal protected target and a local directory reserved for the test.

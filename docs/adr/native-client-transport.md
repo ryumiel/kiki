@@ -25,11 +25,9 @@ and its voice endpoint. When no managed service is listening, the client
 offers **Run General Rio** or connection to a configured Rio Host. Starting
 an app-owned service requires the explicit launch action. See the
 [local lifecycle contract](../ipc/rio-local-lifecycle.md) and
-[v3 voice contract](../ipc/rio-voice-v3.md).
+[v4 voice contract](../ipc/rio-voice-v4.md).
 
-For the Go route, adopt the [Voice v4 candidate](../ipc/rio-voice-v4.md)
-at the [coordinated client and server switch](https://github.com/ryumiel/kiki/issues/1429).
-One WebSocket on the admitted stream preserves local ownership checks and
+For the Go route, one WebSocket on the admitted stream preserves local ownership checks and
 orders interruption with PCM. Sharing a binary layout across native clients
 and the Character sender removes the need to encode those samples as JSON.
 The management socket and private v2 compatibility stream keep their own framing.
@@ -66,7 +64,7 @@ The [native-client schema](../../contracts/native-client.schema.json) and
 single-version admission. The [IPC owner](../ipc/native-client.md#conversation-mode-reporting)
 defines attachment mode custody and loss behavior.
 The [Rio boundary](../arch/rio-boundary.md) describes current Go service
-startup and provider integration. Protected v3 clients negotiate optional
+startup and provider integration. Protected v4 clients negotiate optional
 features separately from the retained v2 contract.
 
 The v2 compatibility fixtures retain the private Unix voice stream and its
@@ -89,4 +87,4 @@ records offline actual-peer integration and a passed scoped same-Mac journey
 using built-in devices and simulated Core. Its evidence covers that setup.
 Windows/DCS, network operation, headsets, echo handling and acoustic timing
 require their own qualification. The [remote deployment decision](remote-client-deployment.md)
-defines the network adapter and distinguishes v2 TCP from protected v3.
+defines the network adapter and distinguishes v2 TCP from protected v4.

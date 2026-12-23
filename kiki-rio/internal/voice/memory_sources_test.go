@@ -200,7 +200,7 @@ func memoryRealtime(t *testing.T, git bool) {
 	g.enumerate(root, oid, true, guide)
 	g.read(root, oid, guide)
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} }, nil, func(c *serviceConfig) { c.fixtureMemory = live })
-	hello := object{"type": "hello", "request_id": 1, "version": 3}
+	hello := object{"type": "hello", "request_id": 1, "version": 4}
 	p, snap := joinShared(t, f.ln, hello)
 	expectSharedFrame(p, "conversation_ready", snap, "0")
 	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
@@ -310,13 +310,13 @@ func memoryRealtime(t *testing.T, git bool) {
 // previously displayed answer depend on the current source registration.
 func checkPublishedHistory(t *testing.T, ln net.Listener, id any, want ...string) peer {
 	t.Helper()
-	p, snap := joinShared(t, ln, object{"type": "hello", "request_id": 1, "version": 3})
+	p, snap := joinShared(t, ln, object{"type": "hello", "request_id": 1, "version": 4})
 	if snap["conversation_id"] != id {
 		t.Fatal("unexpected conversation", snap)
 	}
 	var texts []string
 	for {
-		line, err := readLine(p.r)
+		line, err := p.readRaw()
 		if err != nil {
 			t.Fatal(err)
 		}

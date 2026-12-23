@@ -1,14 +1,10 @@
 package voice
 
 import (
-	"bufio"
 	"bytes"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"math"
 	"slices"
 	"strconv"
@@ -21,7 +17,7 @@ import (
 )
 
 const (
-	wireVersion    = 3
+	wireVersion    = 4
 	maxPromptBytes = 2048
 	maxLine        = 65536
 	maxFrame       = 480
@@ -32,21 +28,6 @@ const (
 var errWire = errors.New("invalid voice message")
 
 type object = map[string]any
-
-// The caller consumes the frame before the reader is advanced again.
-func readLine(r *bufio.Reader) ([]byte, error) {
-	line, err := r.ReadSlice('\n')
-	if err == io.EOF && len(line) > 0 {
-		return nil, io.ErrUnexpectedEOF
-	}
-	if err != nil {
-		return nil, err
-	}
-	if len(line) > maxLine || !utf8.Valid(line) {
-		return nil, errWire
-	}
-	return line[:len(line)-1], nil
-}
 
 func fields(m object, required, optional string) bool {
 	return voiceruntime.Fields(m, required, optional)
@@ -199,10 +180,6 @@ func uniqueVoiceFields(line []byte, only ...string) bool {
 
 func (c command) num(k string) int { return int(c.data[k].(float64)) }
 func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, error) {
-	return d.decodeControl(line, shared, wireVersion)
-}
-
-func (d relayPayloadPolicy) decodeControl(line []byte, shared bool, version int) (command, error) {
 	var m object
 	if !utf8.Valid(line) {
 		return command{}, errWire
@@ -253,10 +230,10 @@ func (d relayPayloadPolicy) decodeControl(line []byte, shared bool, version int)
 	case "hello":
 		required = "request_id version"
 		optional = "optional_features"
-		valid = m["version"] == float64(version) ||
+		valid = m["version"] == float64(wireVersion) ||
 			(shared && integer(m["version"], 1, maxID))
 		if v, exists := m["optional_features"]; exists {
-			valid = valid && (shared || version == wireVersion) && featureList(v)
+			valid = valid && shared && featureList(v)
 		}
 	case confirmationGet:
 		required = "request_id"
@@ -341,18 +318,6 @@ func (d relayPayloadPolicy) decodeControl(line []byte, shared bool, version int)
 	case "utterance_end":
 		required = "request_id operation_id utterance_id final_samples"
 		valid = integer(m["final_samples"], 0, maxUtterance)
-	case "input_audio":
-		if version != wireVersion {
-			return command{}, errWire
-		}
-		required = "operation_id utterance_id start_sample pcm_base64"
-		s, ok := m["pcm_base64"].(string)
-		if !ok || len(s) > 4*((maxFrame*2+2)/3) {
-			return command{}, errWire
-		}
-		b, err := base64.StdEncoding.Strict().DecodeString(s)
-		valid = err == nil && len(b) > 0 && len(b)%2 == 0 && len(b) <= maxFrame*2 && base64.StdEncoding.EncodeToString(b) == s && integer(m["start_sample"], 0, maxID)
-		c.pcm = b
 	case "playback":
 		if m["state"] == "aborted" {
 			required = "operation_id state interruption"
@@ -486,16 +451,4 @@ func exactVoiceInteger(raw json.RawMessage, min, max uint64) (uint64, bool) {
 	}
 	id, err := strconv.ParseUint(significant+strings.Repeat("0", int(scale)), 10, 53)
 	return id, err == nil && id >= min && id <= max
-}
-
-func encode(w io.Writer, m object) error {
-	b, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	if len(b)+1 > maxLine {
-		return fmt.Errorf("%w: outgoing line too large", errWire)
-	}
-	_, err = io.Copy(w, bytes.NewReader(append(b, '\n')))
-	return err
 }

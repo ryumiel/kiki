@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"context"
 	"io"
 	"net"
@@ -120,7 +119,7 @@ func TestFrontendRetiresWhileVerifiedSocketIsPendingAttachment(t *testing.T) {
 	}
 	defer pending.Close()
 	waitForFrontendSignal(t, checking, "ownership verification did not start")
-	if _, err := io.WriteString(pending, "{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n"); err != nil {
+	if _, err := io.WriteString(pending, "GET /voice HTTP/1.1\r\nHost: "+ln.Addr().String()+"\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	pipe.Close()
@@ -187,10 +186,10 @@ func TestFrontendRecoveryAttachesAfterPreviousWriterDrains(t *testing.T) {
 	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	recovery := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-	recovery.send(object{"type": "hello", "request_id": 1, "version": 3})
 	waitForFrontendSignal(t, accepted, "recovery connection was not verified")
 	first.c.Close()
+	recovery := upgradePeer(t, conn)
+	recovery.send(object{"type": "hello", "request_id": 1, "version": 4})
 	recovery.read("hello_reply")
 	recovery.status(nil, false, false)
 	pipe.Close()

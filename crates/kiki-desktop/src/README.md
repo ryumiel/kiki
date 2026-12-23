@@ -119,7 +119,7 @@ observers, native memory and independent PCM/event retention bounds; Rust never
 lends a pointer beyond a synchronous call. JavaScript receives snapshots, never
 microphone PCM.
 
-For [protected iPhone v3](../../../docs/ipc/remote-client.md#iphone-v3-on-a-paired-rio-host),
+For [protected iPhone v4](../../../docs/ipc/remote-client.md#iphone-v4-on-a-paired-rio-host),
 the [iOS profile](ios_rio_profile.rs) owns staged and active pairing state. Its
 [native bridge](../ios/ProtectedRio.swift) receives the one-time code and keeps
 credentials in the non-synchronizing, device-bound Keychain. An app-container
@@ -129,7 +129,7 @@ ID. On desktop, [device identity](device_identity.rs) shares the routing ID
 under the OS account's non-roaming application data while
 [pairing profiles](desktop_rio_profile.rs) keep the credentials per installation.
 The [connector](protected_rio.rs)
-hands the same authenticated TLS stream to the common v3 worker. The WebView
+hands the same authenticated TLS stream to the common v4 worker. The WebView
 passes the host address and presents explicit pairing and audio actions.
 
 Capture keeps one converter through release and checks callback format, sample

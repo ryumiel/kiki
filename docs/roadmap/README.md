@@ -220,7 +220,7 @@ dependency is identified.
 ### Kiki Rio voice migration and shared service
 
 - **Status:** `Active`
-- **Current baseline:** Desktop apps use the Go v3 service with protected
+- **Current baseline:** Desktop apps use the Go v4 service with protected
   sessions, Rio Training and Integration-owned Core publication.
 - **Remaining delivery:** Verify live providers, physical audio, GPU failure
   behavior and handoff on supported platform combinations.

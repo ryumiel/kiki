@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -19,25 +20,63 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/voicepcm"
 )
 
-func useVoiceSocket(cfg *serviceConfig) {
-	cfg.fixtureWire = func(conn net.Conn) *voiceSocket { return &voiceSocket{Conn: conn} }
-}
-
 func socketService(t *testing.T, cfg serviceConfig) net.Listener {
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	useVoiceSocket(&cfg)
+
 	t.Cleanup(startTestVoice(t, t.Context(), func(ctx context.Context) error { return serveTestVoice(ctx, ln, cfg) }))
 	return ln
 }
 
+// Unit tests observe delivery claims before transport framing.
+func recordControl(w io.Writer, m object) error {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(raw)
+	return err
+}
+func recordPCM(w io.Writer, a *deliveryPCM, offset int, pcm []byte) error {
+	return recordControl(w, object{"type": "output_audio", "operation_id": a.operation, "output_id": a.output, "start_sample": offset, "samples": len(pcm) / 2})
+}
+func (c *memoryTranscriptConn) writeText(m object, _ time.Duration) error { return recordControl(c, m) }
+func (c *memoryTranscriptConn) writePCM(a *deliveryPCM, offset int, pcm []byte) error {
+	return recordPCM(c, a, offset, pcm)
+}
+func (c *savedProgramWriterConn) writeText(m object, _ time.Duration) error {
+	return recordControl(c, m)
+}
+func (c *savedProgramWriterConn) writePCM(a *deliveryPCM, offset int, pcm []byte) error {
+	return recordPCM(c, a, offset, pcm)
+}
+func (c unauthorizedActivityPCMConn) writeText(m object, _ time.Duration) error {
+	return recordControl(c, m)
+}
+func (c unauthorizedActivityPCMConn) writePCM(a *deliveryPCM, offset int, pcm []byte) error {
+	return recordPCM(c, a, offset, pcm)
+}
+
+func deliveryPeer(t *testing.T, p *voiceAttachment, client net.Conn) peer {
+	t.Helper()
+	p.socket = &voiceSocket{Conn: p.conn}
+	done := make(chan error, 1)
+	go func() { done <- p.socket.upgrade() }()
+	peer := upgradePeer(t, client)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	return peer
+}
+
 type socketPeer struct {
 	net.Conn
-	ws  *websocket.Conn
-	ctx context.Context
+	ws      *websocket.Conn
+	ctx     context.Context
+	observe func([]byte)
 }
 
 func dialSocket(t *testing.T, ln net.Listener) peer {
@@ -51,17 +90,60 @@ func dialSocket(t *testing.T, ln net.Listener) peer {
 
 func upgradePeer(t *testing.T, conn net.Conn) peer {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
-	t.Cleanup(cancel)
 	t.Cleanup(func() { conn.Close() })
-	client := &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil }}}
-	ws, _, err := websocket.Dial(ctx, "ws://"+conn.RemoteAddr().String()+"/voice", &websocket.DialOptions{HTTPClient: client})
+	s, err := dialVoicePeer(t.Context(), conn)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { s.ws.CloseNow() })
+	return peer{t: t, c: s}
+}
+
+func dialVoicePeer(ctx context.Context, conn net.Conn) (*socketPeer, error) {
+	client := &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil }}}
+	addr := conn.RemoteAddr().String()
+	if addr == "pipe" {
+		addr = "127.0.0.1:7202"
+	}
+	ws, _, err := websocket.Dial(ctx, "ws://"+addr+"/voice", &websocket.DialOptions{HTTPClient: client})
+	if err != nil {
+		return nil, err
+	}
 	ws.SetReadLimit(maxLine)
-	t.Cleanup(func() { ws.CloseNow() })
-	return peer{t: t, c: &socketPeer{conn, ws, ctx}}
+	return &socketPeer{Conn: conn, ws: ws, ctx: ctx}, nil
+}
+
+func (s *socketPeer) control(m object) error {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return s.ws.Write(s.ctx, websocket.MessageText, raw)
+}
+
+func (s *socketPeer) nextMessage() ([]byte, error) {
+	typ, raw, err := s.ws.Read(s.ctx)
+	if err != nil {
+		if errors.Is(err, io.EOF) || websocket.CloseStatus(err) != -1 {
+			return nil, io.EOF
+		}
+		return nil, err
+	}
+	if typ == websocket.MessageBinary {
+		frame, err := voicepcm.Decode(raw)
+		if err != nil || frame.Kind != voicepcm.Output {
+			return nil, errWire
+		}
+		return json.Marshal(object{"type": "output_audio", "operation_id": frame.OperationID, "output_id": frame.StreamID, "start_sample": frame.StartSample, "sample_count": len(frame.Samples)})
+	}
+	if s.observe != nil {
+		s.observe(raw)
+	}
+	return raw, nil
+}
+
+func (p peer) readRaw() ([]byte, error) {
+	return p.c.(*socketPeer).nextMessage()
 }
 
 func socketHello(p peer, features ...string) object {
@@ -94,17 +176,21 @@ func (s *socketPeer) text(t *testing.T, raw []byte) {
 
 func (s *socketPeer) input(t *testing.T, op string, id, offset int, pcm []byte) {
 	t.Helper()
+	if err := s.sendPCM(op, id, offset, pcm); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s *socketPeer) sendPCM(op string, id, offset int, pcm []byte) error {
 	frame := voicepcm.Frame{Kind: voicepcm.Input, OperationID: op, StreamID: uint32(id), StartSample: uint32(offset), Samples: make([]int16, len(pcm)/2)}
 	for i := range frame.Samples {
 		frame.Samples[i] = int16(binary.LittleEndian.Uint16(pcm[2*i:]))
 	}
 	raw, err := frame.Encode()
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	if err = s.ws.Write(s.ctx, websocket.MessageBinary, raw); err != nil {
-		t.Fatal(err)
-	}
+	return s.ws.Write(s.ctx, websocket.MessageBinary, raw)
 }
 
 func (s *socketPeer) read(t *testing.T, kind string) object {
@@ -121,6 +207,9 @@ func (s *socketPeer) read(t *testing.T, kind string) object {
 		return object{"operation_id": frame.OperationID, "output_id": float64(frame.StreamID), "start_sample": float64(frame.StartSample), "samples": frame.Samples}
 	}
 	var m object
+	if s.observe != nil {
+		s.observe(raw)
+	}
 	if typ != websocket.MessageText || bytes.HasSuffix(raw, []byte("\n")) || json.Unmarshal(raw, &m) != nil || m["type"] != kind {
 		t.Fatalf("expected text %s, got %s", kind, raw)
 	}
@@ -238,7 +327,7 @@ func TestVoiceSocketRoutingAndTaskNumbers(t *testing.T) {
 func TestVoiceSocketRejectRoundedControlBeforeDispatch(t *testing.T) {
 	for _, kind := range []string{"utterance_start", privateTaskRequest} {
 		t.Run(kind, func(t *testing.T) {
-			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} }, nil, useVoiceSocket)
+			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} }, nil, nil)
 			p := v4Peer(t, f.ln)
 			p.status(nil, false, false)
 			snapshot := p.read("conversation_snapshot")
@@ -271,7 +360,7 @@ func TestVoiceSocketExactHelloNumbers(t *testing.T) {
 						return &sharedFixtureListener{Listener: ln}
 					}
 					return ln
-				}, nil, useVoiceSocket)
+				}, nil, nil)
 				s := dialSocket(t, f.ln).c.(*socketPeer)
 				s.text(t, []byte(raw))
 				if _, _, err := s.ws.Read(s.ctx); websocket.CloseStatus(err) != 1002 {
@@ -338,7 +427,7 @@ func TestVoiceSocketMessageBounds(t *testing.T) {
 }
 
 func TestVoiceSocketHistoryBytes(t *testing.T) {
-	history := sharedConversation{messageFraming: true}
+	history := sharedConversation{}
 	history.Open()
 	payload := object{"text": "한"}
 	frame := sharedEvent{id: history.ID(), seq: 1, payload: payload}
@@ -351,15 +440,12 @@ func TestVoiceSocketHistoryBytes(t *testing.T) {
 
 func TestVoiceSocketCombinedAvailabilityLimit(t *testing.T) {
 	for _, tc := range []struct {
-		socket bool
-		size   int
-		want   string
+		size int
+		want string
 	}{
-		{false, maxLine - 1, "ok"}, {false, maxLine, "invalid"},
-		{true, maxLine, "ok"}, {true, maxLine + 1, "invalid"},
+		{maxLine, "ok"}, {maxLine + 1, "invalid"},
 	} {
 		s := &voiceService{peers: make(map[*voiceAttachment]struct{})}
-		s.shared.messageFraming = tc.socket
 		s.shared.Open()
 		var reply object
 		provider := func() *voiceAttachment {
@@ -397,7 +483,7 @@ func TestVoiceSocketCombinedAvailabilityLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := s.publishCapabilities(publisher, cmd); err != nil || reply["result"] != tc.want {
-			t.Fatalf("socket=%t size=%d: %v %v", tc.socket, tc.size, reply, err)
+			t.Fatalf("size=%d: %v %v", tc.size, reply, err)
 		}
 	}
 }
@@ -410,7 +496,7 @@ func TestVoiceSocketReconnectRetiresOperationBeforeHello(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider := Deterministic(DeterministicReply, nil)
-	useVoiceSocket(&provider.config)
+
 	tr, err := provider.Transport(ctx, ln)
 	if err != nil {
 		t.Fatal(err)
@@ -527,7 +613,7 @@ func TestVoiceSocketSupervised(t *testing.T) {
 			ctx, retire := WithFrontendLifetime(route(t.Context()), reader, func(conn net.Conn) bool { return attempts.Add(1) > 1 })
 			defer retire()
 			cfg := Deterministic(DeterministicReply, nil).config
-			useVoiceSocket(&cfg)
+
 			ln, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -564,7 +650,7 @@ func TestVoiceSocketSupervised(t *testing.T) {
 func TestVoiceSocketInputChecks(t *testing.T) {
 	for _, kind := range []string{"duplicate", "gap", "final count", "stale operation", "wrong stream", "wrong direction", "JSON audio", "too large"} {
 		t.Run(kind, func(t *testing.T) {
-			f := newRealtimeFixtureWithConfig(t, nil, nil, useVoiceSocket)
+			f := newRealtimeFixtureWithConfig(t, nil, nil, nil)
 			p := v4Peer(t, f.ln)
 			op := beginOperation(p)
 			f.watch(f.peers)
@@ -626,7 +712,7 @@ func TestVoiceSocketDeleteCorrection(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			clock := newInterruptionClock()
 			ping := make(chan struct{}, 1)
-			f := newRealtimeTransportFixture(t, nil, nil, func(c *serviceConfig) { useVoiceSocket(c); clock.configure(c) }, realtimeTestTransport{
+			f := newRealtimeTransportFixture(t, nil, nil, func(c *serviceConfig) { clock.configure(c) }, realtimeTestTransport{
 				onPing: func(context.Context, []byte) bool { ping <- struct{}{}; return mode != "closed" },
 			})
 			p := v4Peer(t, f.ln)
@@ -667,4 +753,29 @@ func TestVoiceSocketDeleteCorrection(t *testing.T) {
 			f.noCreate()
 		})
 	}
+}
+
+func outputBytes(t *testing.T, m object) []byte {
+	t.Helper()
+	pcm, err := binary.Append(nil, binary.LittleEndian, m["samples"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pcm
+}
+
+// Inspect complete unmasked server writes in the physical delivery gates.
+func isOutputFrame(b []byte, id, offset int) bool {
+	if len(b) < 2 || b[0] != 0x82 {
+		return false
+	}
+	header := 2
+	if b[1] == 126 {
+		header = 4
+	}
+	if len(b) < header {
+		return false
+	}
+	f, err := voicepcm.Decode(b[header:])
+	return err == nil && f.Kind == voicepcm.Output && (id == 0 || int(f.StreamID) == id) && (offset < 0 || int(f.StartSample) == offset)
 }

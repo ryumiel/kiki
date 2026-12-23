@@ -1,16 +1,13 @@
 package voice
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,7 +18,6 @@ import (
 type peer struct {
 	t *testing.T
 	c net.Conn
-	r *bufio.Reader
 }
 
 type failingCloseListener struct {
@@ -72,8 +68,8 @@ func TestManagedVoicePropagatesShutdownFailures(t *testing.T) {
 	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3})
+	p := upgradePeer(t, conn)
+	p.send(object{"type": "hello", "request_id": 1, "version": 4})
 	p.read("hello_reply")
 	p.status(nil, false, false)
 	cancel()
@@ -90,35 +86,13 @@ func TestManagedVoicePropagatesShutdownFailures(t *testing.T) {
 func (p peer) send(m object) {
 	m = scopedFixture(m)
 	p.t.Helper()
-	if socket, ok := p.c.(*socketPeer); ok {
-		raw, err := json.Marshal(m)
-		if err != nil {
-			p.t.Fatal(err)
-		}
-		socket.text(p.t, raw)
-		return
-	}
-	if err := encode(p.c, m); err != nil {
+	if err := p.c.(*socketPeer).control(m); err != nil {
 		p.t.Fatal(err)
 	}
 }
 func (p peer) read(kind string) object {
 	p.t.Helper()
-	if socket, ok := p.c.(*socketPeer); ok {
-		return socket.read(p.t, kind)
-	}
-	b, err := readLine(p.r)
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	var m object
-	if err = json.Unmarshal(b, &m); err != nil {
-		p.t.Fatal(err)
-	}
-	if m["type"] != kind {
-		p.t.Fatalf("expected %s, got %s", kind, b)
-	}
-	return m
+	return p.c.(*socketPeer).read(p.t, kind)
 }
 func (p peer) reply(id int) object {
 	p.t.Helper()
@@ -188,10 +162,10 @@ func testGeneralRoundTrip(t *testing.T, routing object) {
 	if err = c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, c, bufio.NewReaderSize(c, maxLine)}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3})
+	p := upgradePeer(t, c)
+	p.send(object{"type": "hello", "request_id": 1, "version": 4})
 	h := p.read("hello_reply")
-	if h["request_id"] != float64(1) || h["version"] != float64(3) || h["result"] != "ok" || h["mode"] != "general" {
+	if h["request_id"] != float64(1) || h["version"] != float64(4) || h["result"] != "ok" || h["mode"] != "general" {
 		t.Fatal(h)
 	}
 	p.status(nil, false, false)
@@ -219,7 +193,7 @@ func testGeneralRoundTrip(t *testing.T, routing object) {
 		assertGeneralFallbackBusy(p, op, 20, 2, noStopReport())
 	}
 	for i := 0; i < len(wantInput); i += 4 {
-		p.send(object{"type": "input_audio", "operation_id": op, "utterance_id": 1, "start_sample": i / 2, "pcm_base64": base64.StdEncoding.EncodeToString(wantInput[i : i+4])})
+		sendInputFrame(p, op, 1, i/2, wantInput[i:i+4])
 	}
 	p.send(object{"type": "utterance_end", "request_id": 5, "operation_id": op, "utterance_id": 1, "final_samples": len(wantInput) / 2})
 	p.reply(5)
@@ -237,7 +211,7 @@ func testGeneralRoundTrip(t *testing.T, routing object) {
 		if !integer(output, 1, maxID) || m["output_id"] != output || m["operation_id"] != op || m["start_sample"] != float64(len(received)/2) {
 			t.Fatal(m)
 		}
-		frame, err := base64.StdEncoding.DecodeString(m["pcm_base64"].(string))
+		frame, err := binary.Append(nil, binary.LittleEndian, m["samples"])
 		if err != nil || len(frame) == 0 || len(frame)%2 != 0 || len(frame) > maxFrame*2 {
 			t.Fatal("invalid output frame")
 		}
@@ -268,7 +242,7 @@ func testGeneralRoundTrip(t *testing.T, routing object) {
 	}
 	p.status(nil, false, false)
 	t.Run("End before reading Start reply", func(t *testing.T) {
-		p := peer{t, c, p.r}
+		p := peer{t, p.c}
 		p.send(object{"type": "start", "request_id": 7})
 		p.send(object{"type": "end", "request_id": 8, "operation_id": nil})
 		started := p.reply(7)["operation_id"]
@@ -318,7 +292,7 @@ func testGeneralRoundTrip(t *testing.T, routing object) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("server shutdown timed out")
 	}
-	if _, err = p.r.ReadByte(); !errors.Is(err, io.EOF) {
+	if _, err = p.readRaw(); !errors.Is(err, io.EOF) {
 		t.Fatalf("peer still open: %v", err)
 	}
 	if conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second); err == nil {
@@ -337,70 +311,18 @@ func assertGeneralFallbackBusy(p peer, op any, request, utterance int, interrupt
 	}
 }
 
-func TestSharedClientWireCases(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "rio-voice-v3.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixtures struct {
-		Wire []struct {
-			ID, Direction string
-			Message       json.RawMessage
-			Valid         bool
-		} `json:"wire_cases"`
-	}
-	if err = json.Unmarshal(b, &fixtures); err != nil {
-		t.Fatal(err)
-	}
-	var count int
-	for _, f := range fixtures.Wire {
-		if f.Direction == "client" {
-			count++
-			t.Run(f.ID, func(t *testing.T) {
-				_, err := decode(f.Message)
-				if (err == nil) != f.Valid {
-					t.Fatalf("accepted=%v, want %v", err == nil, f.Valid)
-				}
-			})
-		}
-	}
-	if count == 0 {
-		t.Fatal("missing shared client wire cases")
-	}
-}
-
-func TestFraming(t *testing.T) {
-	for _, tc := range []struct {
-		name, data string
-		ok         bool
-	}{
-		{"exact", strings.Repeat("a", maxLine-1) + "\n", true},
-		{"oversize", strings.Repeat("a", maxLine) + "\n", false},
-		{"truncated", "{}", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := readLine(bufio.NewReaderSize(strings.NewReader(tc.data), maxLine))
-			if (err == nil) != tc.ok {
-				t.Fatal(err)
-			}
-		})
-	}
-	r := bufio.NewReaderSize(io.MultiReader(strings.NewReader("{"), strings.NewReader("}\n{}\n")), maxLine)
-	for range 2 {
-		b, err := readLine(r)
-		if err != nil || string(b) != "{}" {
-			t.Fatal(string(b), err)
-		}
-	}
-}
-
 func TestStalledWriterReturnsDeadlineError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, unread := net.Pipe()
 		defer server.Close()
 		defer unread.Close()
-		err := writeMessage(server, object{"type": "heartbeat"}, time.Millisecond)
-		if !errors.Is(err, os.ErrDeadlineExceeded) {
+		ws := &voiceSocket{Conn: server}
+		go func() { p := upgradePeer(t, unread); _ = p }()
+		if err := ws.upgrade(); err != nil {
+			t.Fatal(err)
+		}
+		err := writeMessage(ws, object{"type": "heartbeat"}, time.Millisecond)
+		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
 	})
@@ -409,7 +331,7 @@ func TestStalledWriterReturnsDeadlineError(t *testing.T) {
 func TestInvalidInputDiscardsSamplesAndReportsStatus(t *testing.T) {
 	const op = "0123456789abcdef0123456789abcdef"
 	frame := func(offset int) object {
-		return object{"type": "input_audio", "start_sample": offset, "pcm_base64": "AQA="}
+		return object{"type": "input_audio", "start_sample": offset}
 	}
 	aborted := object{"type": "input_aborted", "operation_id": op, "utterance_id": 1, "reason": "invalid_input"}
 	for _, tc := range []struct {
@@ -439,7 +361,16 @@ func TestInvalidInputDiscardsSamplesAndReportsStatus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c, err := decode(line)
+			var c command
+			if tc.message["type"] == "input_audio" {
+				var data object
+				if err = json.Unmarshal(line, &data); err != nil {
+					t.Fatal(err)
+				}
+				c = command{kind: "input_audio", data: data, pcm: []byte{1, 0}}
+			} else {
+				c, err = decode(line)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

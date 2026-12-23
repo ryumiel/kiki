@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -11,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -76,12 +76,13 @@ func TestPairingSubprocess(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-		_, err = io.WriteString(conn, "{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n")
+		peer := voicetest.Upgrade(t, conn)
+		err = peer.Encode(map[string]any{"type": "hello", "version": 4, "request_id": 1})
 		if err != nil {
 			os.Exit(26)
 		}
 		var message struct{ Type string }
-		line, err := bufio.NewReaderSize(conn, 4096).ReadSlice('\n')
+		line, err := peer.Message()
 		if err != nil || json.Unmarshal(line, &message) != nil || message.Type != "hello_reply" {
 			os.Exit(27)
 		}
@@ -250,7 +251,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 			t.Fatalf("%s did not confirm %s: %v", commandName, want, err)
 		}
 	}
-	connectCore := func(profile pairing.Profile) (net.Conn, *json.Encoder, *json.Decoder) {
+	connectCore := func(profile pairing.Profile) (net.Conn, *voicetest.Peer, *voicetest.Peer) {
 		t.Helper()
 		conn, err := profile.ConnectSharedConversation(ctx)
 		if err != nil {
@@ -260,15 +261,16 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 		if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		return conn, json.NewEncoder(conn), json.NewDecoder(conn)
+		peer := voicetest.Upgrade(t, conn)
+		return conn, peer, peer
 	}
-	send := func(w *json.Encoder, frame map[string]any) {
+	send := func(w *voicetest.Peer, frame map[string]any) {
 		t.Helper()
 		if err := w.Encode(frame); err != nil {
 			t.Fatal(err)
 		}
 	}
-	readFrame := func(r *json.Decoder, kind string) map[string]any {
+	readFrame := func(r *voicetest.Peer, kind string) map[string]any {
 		t.Helper()
 		for {
 			var result map[string]any
@@ -280,9 +282,9 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 			}
 		}
 	}
-	negotiateCore := func(w *json.Encoder, r *json.Decoder, want bool) {
+	negotiateCore := func(w *voicetest.Peer, r *voicetest.Peer, want bool) {
 		t.Helper()
-		send(w, map[string]any{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{"activity-selection/2", "scoped-relay/1", "device-capabilities/2", "client-activity/1", "core-activity-registration/1", "core-relay-records/2", "core-relay-notices/1"}})
+		send(w, map[string]any{"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{"activity-selection/2", "scoped-relay/1", "device-capabilities/2", "client-activity/1", "core-activity-registration/1", "core-relay-records/2", "core-relay-notices/1"}})
 		features, _ := readFrame(r, "hello_reply")["optional_features"].([]any)
 		if !slices.Contains(features, "activity-selection/2") || slices.Contains(features, "scoped-relay/1") != want {
 			t.Fatalf("unexpected Core feature negotiation: %v", features)
@@ -333,7 +335,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 		if offer.device {
 			offered = append(offered, "device-capabilities/2")
 		}
-		send(w, map[string]any{"type": "hello", "version": 3, "request_id": 1, "optional_features": offered})
+		send(w, map[string]any{"type": "hello", "version": 4, "request_id": 1, "optional_features": offered})
 		selected, _ := readFrame(r, "hello_reply")["optional_features"].([]any)
 		for _, feature := range offered {
 			want := feature == "activity-selection/2" || (feature == "scoped-relay/1" && offer.core) ||
@@ -386,10 +388,10 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	if err := appConn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	appSend := json.NewEncoder(appConn)
-	appReceive := json.NewDecoder(appConn)
+	appSend := voicetest.Upgrade(t, appConn)
+	appReceive := appSend
 	if err := appSend.Encode(map[string]any{
-		"type": "hello", "request_id": 1, "version": 3,
+		"type": "hello", "request_id": 1, "version": 4,
 		"optional_features": []string{"command-confirmation-default/1"},
 	}); err != nil {
 		t.Fatal(err)
@@ -504,15 +506,16 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal("set fixture peer deadline")
 	}
-	if _, err := io.WriteString(conn, "{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n"); err != nil {
+	reader := voicetest.Upgrade(t, conn)
+	if err := reader.Encode(map[string]any{"type": "hello", "version": 4, "request_id": 1}); err != nil {
 		t.Fatal("send fixture hello")
 	}
-	reader := bufio.NewReaderSize(conn, 4096)
+
 	readType := func(want string) {
 		t.Helper()
 		for {
 			var message struct{ Type string }
-			line, err := reader.ReadSlice('\n')
+			line, err := reader.Message()
 			if err != nil || json.Unmarshal(line, &message) != nil {
 				t.Fatalf("fixture peer did not receive %s", want)
 			}
@@ -523,7 +526,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	}
 	readType("hello_reply")
 	revoke(secondID)
-	if _, err := io.WriteString(conn, "{\"type\":\"heartbeat\"}\n"); err != nil {
+	if err := reader.Encode(map[string]any{"type": "heartbeat"}); err != nil {
 		t.Fatal("revoking the inactive installation closed the fixture peer")
 	}
 	readType("heartbeat")
@@ -534,7 +537,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 		afterReceipt.Instance != restored.Instance || afterReceipt.Clients == nil || len(*afterReceipt.Clients) != 0 {
 		t.Fatal("successful revocation preceded voice attachment retirement")
 	}
-	if _, err := io.Copy(io.Discard, reader); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+	if _, err := io.Copy(io.Discard, conn); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("selected attachment did not disconnect cleanly on revoke: %v", err)
 	}
 	if raw, err := command("rio", "pair-revoke", firstID).Output(); err == nil || len(raw) != 0 {
@@ -617,7 +620,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 				t.Fatalf("managed Training replacement did not report protected OpenAI readiness: %s", diagnostics.String())
 			}
 			observer, write, read := connectCore(profile)
-			send(write, map[string]any{"type": "hello", "request_id": 1, "version": 3,
+			send(write, map[string]any{"type": "hello", "request_id": 1, "version": 4,
 				"optional_features": []string{"activity-selection/2", "device-capabilities/2",
 					"client-activity/1", "client-activity-owner/1", "client-activity-observer/1"}})
 			if initial := readFrame(read, "activity_state"); initial["selection"] != nil {

@@ -4600,13 +4600,13 @@ mod tests {
 
     #[cfg(all(windows, feature = "audio-hardware"))]
     #[tokio::test]
-    async fn legacy_core_playback_cannot_claim_the_selected_v3_mixer() {
+    async fn legacy_core_playback_cannot_claim_the_selected_v4_mixer() {
         use crate::application::{DirectInputs, ForegroundSelection, ManagedRioConnector};
         use crate::error::PlaybackError;
         use crate::runtime::AudioAbortReason;
 
         let managed: ManagedRioConnector = Arc::new(|| panic!("the fixture must not dial Rio"));
-        let owned_v3 = DirectInputs {
+        let owned_v4 = DirectInputs {
             attachment_owner: None,
             protected: None,
             foreground: ForegroundSelection::Owned,
@@ -4614,17 +4614,17 @@ mod tests {
             managed: None,
             controls: None,
         };
-        let managed_v3 = DirectInputs {
+        let managed_v4 = DirectInputs {
             attachment_owner: None,
             protected: None,
             foreground: ForegroundSelection::OnManagedAbsence,
             managed: Some(managed),
-            ..owned_v3.clone()
+            ..owned_v4.clone()
         };
         for (direct_inputs, allows_legacy) in [
             (None, true),
-            (Some(owned_v3), false),
-            (Some(managed_v3), false),
+            (Some(owned_v4), false),
+            (Some(managed_v4), false),
         ] {
             let resources = HeadlessResources {
                 direct_inputs,

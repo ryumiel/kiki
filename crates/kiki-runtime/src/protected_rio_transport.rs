@@ -14,7 +14,7 @@ use crate::audio::DesktopAdmission;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProtectedRioAlpn {
-    VoiceV3,
+    VoiceV4,
     SharedConversation,
 }
 
@@ -32,8 +32,13 @@ pub enum ProtectedRioConnectError {
     Transport(#[source] io::Error),
 }
 
-/// Owns a verified connection and the complete unread v3 byte stream.
+/// Owns a verified connection and the complete unread v4 byte stream.
 pub trait ProtectedRioIo: Send {
+    /// HTTP authority of the authenticated socket; never redial it.
+    fn voice_peer_addr(&self) -> io::Result<std::net::SocketAddr> {
+        Err(io::ErrorKind::NotConnected.into())
+    }
+
     fn settings_identity(&self) -> Option<String> {
         None
     }
@@ -496,11 +501,11 @@ mod tests {
 
     impl ProtectedRioIo for Stream {
         fn alpn(&self) -> ProtectedRioAlpn {
-            ProtectedRioAlpn::VoiceV3
+            ProtectedRioAlpn::VoiceV4
         }
 
         fn validate_shared_server_frame(&self, _: &serde_json::Value) -> io::Result<()> {
-            unreachable!("the writer fixture uses ordinary voice v3")
+            unreachable!("the writer fixture uses ordinary voice v4")
         }
 
         fn poll_read_plain(

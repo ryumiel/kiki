@@ -15,7 +15,7 @@ Clients with a different version cannot connect, even for compatible changes.
 ## Why It Exists
 
 An exact check gives the Core protocol one unambiguous schema. Standalone
-Go Rio and native clients negotiate optional [voice features](../ipc/rio-voice-v3.md)
+Go Rio and native clients negotiate optional [voice features](../ipc/rio-voice-v4.md)
 on a different connection. Those features cannot relax Core version checks.
 
 ## Status update

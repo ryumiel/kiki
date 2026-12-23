@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"maps"
 	"os"
@@ -33,7 +34,8 @@ func runClientActivityJourney(t *testing.T, ctx context.Context, profile pairing
 	if err := conn.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	send, receive := json.NewEncoder(conn), json.NewDecoder(conn)
+	send := voicetest.Upgrade(t, conn)
+	receive := send
 	write := func(m map[string]any) {
 		t.Helper()
 		if err := send.Encode(m); err != nil {
@@ -63,7 +65,7 @@ func runClientActivityJourney(t *testing.T, ctx context.Context, profile pairing
 		}
 		return m
 	}
-	write(map[string]any{"type": "hello", "request_id": 1, "version": 3,
+	write(map[string]any{"type": "hello", "request_id": 1, "version": 4,
 		"optional_features": []string{"client-activity/1", "device-capabilities/2"}})
 	hello := check("hello_reply", 1, "ok")
 	if hello["mode"] != "general" || !slices.Contains(hello["optional_features"].([]any), any("client-activity/1")) {
@@ -120,8 +122,9 @@ func runClientActivityJourney(t *testing.T, ctx context.Context, profile pairing
 			"utterance_id": 1, "interruption": map[string]any{"kind": "none"}})
 		check("reply", request, "ok")
 		request++
-		write(map[string]any{"type": "input_audio", "operation_id": operation, "utterance_id": 1,
-			"start_sample": 0, "pcm_base64": "AQI="})
+		if err := send.Input(operation.(string), 1, 0, []byte{1, 2}); err != nil {
+			t.Fatal(err)
+		}
 		write(map[string]any{"type": "utterance_end", "request_id": request, "operation_id": operation,
 			"utterance_id": 1, "final_samples": 1})
 		publicCall := read("capability_invoke", 0)

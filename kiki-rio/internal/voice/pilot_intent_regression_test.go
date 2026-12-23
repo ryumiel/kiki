@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"net"
@@ -97,7 +96,7 @@ func finishPilotSpeech(f *realtimeFixture, p peer, op any, create object, respon
 	if shared {
 		seenTranscript, seenDone := false, false
 		for !seenTranscript || !seenDone {
-			line, err := readLine(p.r)
+			line, err := p.readRaw()
 			var frame object
 			if err != nil || json.Unmarshal(line, &frame) != nil {
 				f.t.Fatalf("waiting for clarification playback: %v", err)
@@ -151,8 +150,8 @@ func startSharedQueryTurn(t *testing.T, publicationFrame object) (*realtimeFixtu
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}})
+	p := upgradePeer(t, conn)
+	p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}})
 	p.read("hello_reply")
 	p.read("status")
 	initial := p.read("conversation_snapshot")

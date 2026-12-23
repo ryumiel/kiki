@@ -1,9 +1,7 @@
 package voice
 
 import (
-	"bufio"
 	"encoding/json"
-	"io"
 	"net"
 	"testing"
 	"time"
@@ -47,8 +45,8 @@ func capabilityPeer(t *testing.T, ln net.Listener) (peer, object) {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{capabilityFeature}})
+	p := upgradePeer(t, conn)
+	p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{capabilityFeature}})
 	if features, ok := p.read("hello_reply")["optional_features"].([]any); !ok || len(features) != 1 || features[0] != capabilityFeature {
 		t.Fatalf("missing device capability negotiation: %v", features)
 	}
@@ -184,20 +182,20 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(20) {
 				t.Fatal(got)
 			}
-			if _, err := io.WriteString(capture.c, "{\"type\":\"capability_publish_v2\",\"request_id\":21,\"capabilities\":[],\"capabilities\":[]}\n"); err != nil {
-				t.Fatal(err)
-			}
-			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(21) {
-				t.Fatal(got)
-			}
-			if _, err := io.WriteString(capture.c, "{\"type\":\"capability_publish_v2\",\"request_id\":22,\"capabilities\":[1e999]}\n"); err != nil {
-				t.Fatal(err)
-			}
-			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(22) {
-				t.Fatal(got)
+			for _, raw := range []string{
+				`{"type":"capability_publish_v2","request_id":21,"capabilities":[],"capabilities":[]}`,
+				`{"type":"capability_publish_v2","request_id":22,"capabilities":[1e999]}`,
+			} {
+				invalid, initial := capabilityPeer(t, f.ln)
+				expectSharedFrame(invalid, "conversation_ready", initial, "0")
+				invalid.read("capability_availability")
+				invalid.c.(*socketPeer).text(t, []byte(raw))
+				if _, err := invalid.readRaw(); err == nil {
+					t.Fatal("malformed control was accepted")
+				}
 			}
 
-			observer, view := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+			observer, view := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 4})
 			expectSharedFrame(observer, "conversation_ready", view, "0")
 			other, otherView := capabilityPeer(t, f.ln)
 			expectSharedFrame(other, "conversation_ready", otherView, "0")

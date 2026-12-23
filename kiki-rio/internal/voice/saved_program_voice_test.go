@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1169,7 +1168,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			}
 			checkRecoveredReply := func(phrase string) {
 				t.Helper()
-				rejoined, snapshot := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+				rejoined, snapshot := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 4})
 				if snapshot["conversation_id"] != initial["conversation_id"] || snapshot["seq"] != strconv.Itoa(conversationSeq) {
 					t.Fatalf("unexpected recovery snapshot: %v", snapshot)
 				}
@@ -2278,12 +2277,12 @@ func savedProgramPeer(t *testing.T, ln net.Listener, offersPrograms bool, featur
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p := upgradePeer(t, conn)
 	offer := append([]string{capabilityFeature}, features...)
 	if offersPrograms {
 		offer = append(offer, savedProgramsFeature)
 	}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": offer})
+	p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": offer})
 	h := p.read("hello_reply")
 	offersShortcuts := offersPrograms && slices.Contains(features, savedShortcutsFeature)
 	if features, ok := h["optional_features"].([]any); !ok || !slices.Contains(features, any(capabilityFeature)) ||
@@ -2313,7 +2312,7 @@ func savedProgramFinal(item, phrase string, score float64) object {
 func expectSavedProgramFrame(t *testing.T, p peer, kind, eventKind string) object {
 	t.Helper()
 	for {
-		wire, err := readLine(p.r)
+		wire, err := p.readRaw()
 		if err != nil {
 			t.Fatal(err)
 		}

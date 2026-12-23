@@ -5,6 +5,124 @@ use std::net::{TcpListener, TcpStream};
 const OP: &str = "0123456789abcdef0123456789abcdef";
 const WAIT: Duration = Duration::from_secs(8);
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires idle management and KIKI_TEST_MANAGED_RIO_EXE"]
+fn managed_frontend_interrupt_and_recover() {
+    use std::process::{Child, Command as Process, Stdio};
+    struct Owned(Child);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+    let binary = std::env::var_os("KIKI_TEST_MANAGED_RIO_EXE").unwrap();
+    let status = || Process::new(&binary).arg("status").output().unwrap();
+    let prior = status();
+    assert!(
+        !prior.status.success()
+            && String::from_utf8_lossy(&prior.stderr).contains("no local Rio endpoint")
+    );
+    let mut rio = Owned(
+        Process::new(&binary)
+            .args(["-listen", "127.0.0.1:0", "-provider", "deterministic"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut w = worker(Endpoint::Managed(Default::default()));
+    let mut operation = None;
+    for (recovering, turns) in [(false, 1..=2), (true, 2..=2)] {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            assert!(Instant::now() < deadline && rio.0.try_wait().unwrap().is_none());
+            let state = status();
+            if state.status.success() {
+                let value: Value = serde_json::from_slice(&state.stdout).unwrap();
+                if value["state"] == "ready" && value["clients"] == json!([]) {
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        w.attach();
+        drive(&mut w, |w| w.ready_sent && w.v4.status_seen);
+        if operation.is_none() {
+            let (reply, _result) = oneshot::channel();
+            w.command(Command::Start(reply));
+            drive(&mut w, |w| w.operation.is_some());
+            operation = w.operation.clone();
+        }
+        assert_eq!(w.operation, operation);
+        assert!(w.writer.is_empty() && w.input.pending().is_none());
+        for turn in turns {
+            assert_eq!(w.next_utterance, turn - 1);
+            w.press_v4().unwrap();
+            let interrupt = !recovering && turn == 2;
+            if interrupt {
+                assert!(w.playback.is_retired(1));
+            }
+            assert!(w.buffer_v4_input(if interrupt {
+                vec![vec![99; 32]]
+            } else {
+                vec![vec![7; 480], vec![-3]]
+            }));
+            assert!(w.release_v4());
+            if interrupt {
+                // Deterministic Rio has no provider history correction. The
+                // local stop stands; the refused press must never upload.
+                drive(&mut w, |w| w.input.pending().is_none());
+                assert!(w.snapshot.lock().recovery.contains("media_active"));
+                assert!(w.writer.is_empty() && w.playback.active().is_none());
+                continue;
+            }
+            w.live_metrics.released = Some(Instant::now());
+            w.live_metrics.pcm.clear();
+            drive(&mut w, |w| w.input.pending().is_none());
+            w.pump_upload();
+            let mut input = Vec::new();
+            let mut terminals = 0;
+            for line in &w.writer {
+                if line.media {
+                    let frame = Frame::decode(&line.bytes).unwrap();
+                    assert_eq!(frame.kind, Kind::Input);
+                    assert_eq!(frame.operation_id, operation.as_deref().unwrap());
+                    assert_eq!(frame.stream_id, turn as u32);
+                    assert_eq!(frame.start_sample as usize, input.len());
+                    input.extend(frame.samples);
+                } else {
+                    let end: Value = serde_json::from_slice(&line.bytes).unwrap();
+                    assert_eq!(end["type"], "utterance_end");
+                    assert_eq!(end["utterance_id"], turn);
+                    assert_eq!(end["final_samples"], 481);
+                    terminals += 1;
+                }
+            }
+            assert_eq!(terminals, 1);
+            assert_eq!(input, [vec![7; 480], vec![-3]].concat());
+            drive(&mut w, |w| w.playback.active().is_some_and(|o| o.done));
+            let output = w.playback.active().unwrap();
+            assert_eq!((output.count, output.played), (481, 0));
+            assert_eq!(
+                w.live_metrics.pcm,
+                [[0x34, 0x12].repeat(480), vec![0xfe, 0xff]].concat()
+            );
+            if turn != 1 {
+                w.media.as_mut().unwrap().test_drain_output(4000);
+                w.last_progress = Instant::now() - Duration::from_millis(50);
+                w.poll_media();
+                assert_eq!(w.live_metrics.played, 481);
+                assert!(w.live_metrics.completed);
+                drive(&mut w, |w| w.writer.is_empty());
+            }
+        }
+        w.disconnect("fixture reconnect");
+    }
+}
+
 fn worker(endpoint: Endpoint) -> Worker {
     let mut snapshot = crate::client::ClientState::transport_fixture(endpoint.label()).snapshot();
     snapshot.selected_input = Some("fixture mic".into());
@@ -223,7 +341,7 @@ fn peer_close_is_acknowledged_once_before_disconnect() {
         }),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+        let mut w = worker(Endpoint::TcpV4(listener.local_addr().unwrap()));
         w.prepare_media_on_attach = false;
         let stream = w.connect_socket().unwrap();
         let server = thread::spawn(move || {
@@ -257,7 +375,7 @@ fn protected_tls_reconnect_observes_until_explicit_activation() {
                 }
                 wait.recv_timeout(WAIT).unwrap();
             });
-        let mut w = worker(Endpoint::ProtectedV3(addr, Default::default()));
+        let mut w = worker(Endpoint::ProtectedV4(addr, Default::default()));
         // Exercise the iOS observer branch with the synthetic desktop device.
         w.prepare_media_on_attach = false;
         w.attach_voice_v4(
@@ -266,7 +384,7 @@ fn protected_tls_reconnect_observes_until_explicit_activation() {
         )
         .unwrap();
         drive(&mut w, |w| {
-            w.v3.status_seen && (!shared || w.shared_cursor.ready().is_some())
+            w.v4.status_seen && (!shared || w.shared_cursor.ready().is_some())
         });
         assert_eq!(w.character.enabled, shared);
         assert!(w.media.is_none() && !w.ready_sent && w.readiness_request.is_none());
@@ -292,7 +410,7 @@ fn shared_frontend_rejects_manual_core_challenge_with_protocol_close() {
             matches!(ws.read(), Ok(Message::Close(Some(frame))) if frame.code == CloseCode::Protocol)
         );
     });
-    let mut w = worker(Endpoint::ProtectedV3(addr, Default::default()));
+    let mut w = worker(Endpoint::ProtectedV4(addr, Default::default()));
     w.prepare_media_on_attach = false;
     w.attach_voice_v4(
         ClientStream::Protected(Box::new(stream)),
@@ -321,7 +439,7 @@ fn shared_frontend_rejects_manual_core_challenge_with_protocol_close() {
 #[test]
 fn plain_transport_preserves_manual_core_exchange_for_eligible_attachments() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+    let mut w = worker(Endpoint::TcpV4(listener.local_addr().unwrap()));
     w.prepare_media_on_attach = false;
     let stream = w.connect_socket().unwrap();
     let server = thread::spawn(move || {
@@ -346,7 +464,7 @@ fn plain_transport_preserves_manual_core_exchange_for_eligible_attachments() {
         assert_eq!(read(&mut ws)["type"], "manual_core_auth_prove");
     });
     w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
-    drive(&mut w, |w| w.v3.status_seen);
+    drive(&mut w, |w| w.v4.status_seen);
     let Some(ClientStream::Voice(ws)) = w.socket.as_mut() else {
         panic!("expected upgraded socket")
     };
@@ -429,16 +547,16 @@ fn managed_pending_reconnect_uses_new_cursor_and_bounds_upload() {
             }
         });
         w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
-        drive(&mut w, |w| w.ready_sent && w.v3.status_seen);
-        w.press_v3().unwrap();
-        assert!(w.buffer_v3_input(vec![vec![2; 480]]));
-        assert!(w.release_v3());
-        w.press_v3().unwrap();
-        assert!(w.buffer_v3_input(vec![vec![3; 480]; 999]));
+        drive(&mut w, |w| w.ready_sent && w.v4.status_seen);
+        w.press_v4().unwrap();
+        assert!(w.buffer_v4_input(vec![vec![2; 480]]));
+        assert!(w.release_v4());
+        w.press_v4().unwrap();
+        assert!(w.buffer_v4_input(vec![vec![3; 480]; 999]));
         if next == 18 {
-            assert!(!w.buffer_v3_input(vec![vec![1]]));
+            assert!(!w.buffer_v4_input(vec![vec![1]]));
         } else {
-            assert!(w.release_v3());
+            assert!(w.release_v4());
         }
         w.pump_upload();
         assert_eq!(w.media_bytes, 0);
@@ -454,7 +572,7 @@ fn managed_pending_reconnect_uses_new_cursor_and_bounds_upload() {
 fn output_done_does_not_earn_completion_and_press_retires_late_audio() {
     let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+    let mut w = worker(Endpoint::TcpV4(listener.local_addr().unwrap()));
     let stream = w.connect_socket().unwrap();
     let (done, wait) = mpsc::channel();
     let server = thread::spawn(move || {
@@ -496,7 +614,7 @@ fn output_done_does_not_earn_completion_and_press_retires_late_audio() {
     w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
     drive(&mut w, |w| w.playback.active().is_some_and(|o| o.done));
     assert!(w.writer.is_empty());
-    w.press_v3().unwrap();
+    w.press_v4().unwrap();
     assert!(w.playback.is_retired(1));
     drive(&mut w, |w| w.input.pending().is_none());
     assert!(w.playback.active().is_none());
@@ -539,7 +657,7 @@ fn binary_pcm_size_boundary_preserves_protocol_errors() {
         (987, CloseCode::Size),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+        let mut w = worker(Endpoint::TcpV4(listener.local_addr().unwrap()));
         w.prepare_media_on_attach = false;
         let stream = w.connect_socket().unwrap();
         let (start, wait) = mpsc::channel();
@@ -573,7 +691,7 @@ fn binary_pcm_size_boundary_preserves_protocol_errors() {
             );
         });
         w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
-        drive(&mut w, |w| w.v3.status_seen);
+        drive(&mut w, |w| w.v4.status_seen);
         start.send(()).unwrap();
         let Some(ClientStream::Voice(ws)) = w.socket.as_mut() else {
             panic!("expected upgraded socket")
@@ -587,12 +705,7 @@ fn binary_pcm_size_boundary_preserves_protocol_errors() {
                 Ok(Some(output)) => {
                     assert!(heartbeat_seen);
                     assert_eq!(output["type"], "output_audio");
-                    assert_eq!(
-                        STANDARD
-                            .decode(output["pcm_base64"].as_str().unwrap())
-                            .unwrap(),
-                        [1, 0].repeat(480)
-                    );
+                    assert_eq!(output["samples"], json!(vec![1; 480]));
                     break;
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::yield_now(),
@@ -608,7 +721,7 @@ fn binary_pcm_size_boundary_preserves_protocol_errors() {
 fn explicit_loopback_rejects_invalid_hello_without_opening_audio() {
     for expected in [CloseCode::Protocol, CloseCode::Invalid, CloseCode::Size] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+        let mut w = worker(Endpoint::TcpV4(listener.local_addr().unwrap()));
         let stream = w.connect_socket().unwrap();
         let server = thread::spawn(move || {
             let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
@@ -641,7 +754,7 @@ fn explicit_loopback_rejects_invalid_hello_without_opening_audio() {
 #[test]
 fn excessive_header_closes_before_delayed_payload_and_never_dispatches_it() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+    let mut w = worker(Endpoint::TcpV4(listener.local_addr().unwrap()));
     let stream = w.connect_socket().unwrap();
     let (resume, delayed) = mpsc::channel();
     let server = thread::spawn(move || {

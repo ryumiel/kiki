@@ -4,7 +4,7 @@ Registry of which artifact is authoritative for each shape that crosses a bounda
 
 Every artifact under `contracts/` belongs to exactly one tier below. Two kinds of file here are not artifacts: the `README.md` files, which are this registry and the folder guides, and `intents/_example.json`, the authoring template that [intents/README.md](intents/README.md) owns; every loader skips it (`scripts/codegen/generate-enums.js`, `scripts/validate-intent-contracts.mjs`, and `IntentCatalog::load` in `crates/kiki-core/src/intents/catalog.rs`) and it defines nothing. A PR that adds an artifact registers it here; if two artifacts claim the same shape, the PR reconciles them.
 
-The [v3 test vectors](fixtures/rio-voice-v3.json) are curated examples for both
+The [v4 test vectors](fixtures/rio-voice-v4.json) are curated examples for both
 clients. The contract check also validates the
 [shared conversation test vectors](fixtures/rio-shared-conversation-v1.json).
 
@@ -191,14 +191,11 @@ available entries and validates the binding at invocation.
 
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
 
-[Rio voice v3 schema](rio-voice-v3.schema.json) and [profile](rio-voice-v3.json) define the shipped Kiki Rio v3 wire contract. The [IPC guide](../docs/ipc/rio-voice-v3.md) describes admission and reconnect ordering.
-
-The candidate [Voice v4 profile](rio-voice-v4.json) owns WebSocket bounds and
+The [Voice v4 profile](rio-voice-v4.json) owns WebSocket bounds and
 the binary PCM layout shared with the Character publisher. The
 [non-shared](rio-voice-v4.schema.json) and
 [shared](rio-shared-conversation-voice-v4.schema.json) schemas own text messages
-by direction. They reference unchanged control shapes in the v3 and shared
-conversation v1 schemas. Preserve those definitions when retiring v3 framing.
+by direction. Shared controls reference the Voice v4 and shared conversation v1 definitions.
 The [IPC guide](../docs/ipc/rio-voice-v4.md) defines sequencing and cutover.
 The [contract validator](../scripts/contracts/validate-rio-voice-v4.cjs)
 checks [curated examples](fixtures/rio-voice-v4.json). There are no generated mirrors.
@@ -206,14 +203,14 @@ checks [curated examples](fixtures/rio-voice-v4.json). There are no generated mi
 [Character A/V v3](character-av-v3.json) owns the publisher WSS path, text
 frames and binding to the Voice v4 output PCM layout. The
 [validator](../scripts/contracts/validate-character-av-v3.cjs) checks the
-frame table. See [Character audio and video](../docs/ipc/rio-voice-v3.md#character-audio-and-video)
+frame table. See [Character audio and video](../docs/ipc/rio-voice-v4.md#character-audio-and-video)
 for subscription and playback ordering. There are no generated mirrors.
 [Publisher v2](character-av-v2.json) and [v1](character-av-v1.json) are retired.
 
 [Rio shared conversation schema](rio-shared-conversation-v1.schema.json) owns
 the protected initial exchange, General settings, ordered conversation messages, and the
 `scoped-relay/1` publication, observation proof and activity state shapes. The
-[IPC guide](../docs/ipc/rio-voice-v3.md#protected-shared-conversation) owns the
+[IPC guide](../docs/ipc/rio-voice-v4.md#protected-shared-conversation) owns the
 recovery and restart ordering. There are no generated mirrors.
 
 [Rio local lifecycle schema](rio-local-lifecycle.schema.json) owns the versioned
@@ -222,7 +219,7 @@ owns transport admission, ordering and process observation. The existing Rio
 contract validator checks its examples. There are no generated mirrors.
 
 [Rio protected pairing schema](rio-protected-pairing.schema.json) owns the TCP
-enrollment and reconnect messages exchanged before [Rio voice v3](../docs/ipc/rio-voice-v3.md#protected-entry).
+enrollment and reconnect messages exchanged before [Rio voice v4](../docs/ipc/rio-voice-v4.md#protected-entry).
 The Rio contract validator checks both directions. There are no generated mirrors.
 
 `native-client.schema.json` owns the implemented shared v2 desktop–Rio JSON messages,

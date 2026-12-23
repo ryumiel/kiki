@@ -1,9 +1,7 @@
 package voice
 
 import (
-	"bufio"
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -35,9 +33,6 @@ const (
 )
 
 type serviceConfig struct {
-	// Only test entry points install candidate framing. Keep the accepted
-	// connection itself for identity, revocation, shutdown and managed Admit.
-	fixtureWire func(net.Conn) *voiceSocket
 	// In-process fixtures can supply a bound registry and observe the save
 	// request independently of repository setup and publication.
 	fixtureMemory             *memory.Registry
@@ -586,7 +581,6 @@ func (p Provider) Transport(ctx context.Context, ln net.Listener) (*Transport, e
 
 	return &Transport{listener: ln, supervisedRelay: supervisedRelay, supervisedFrontend: supervisedFrontend,
 		voiceService: &voiceService{config: cfg, events: make(chan any),
-			shared:       sharedConversation{messageFraming: cfg.fixtureWire != nil},
 			baseRequired: cfg.clientPolicy,
 			peers:        make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
 			fences: make(map[*deliveryEpoch]*voiceAttachment)}}, nil
@@ -1032,9 +1026,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 				p.characterFeature = characterFeature
 			}
 		}
-		if s.config.fixtureWire != nil {
-			p.settingsAdvertised = p.settingsAdvertised && slices.Contains(offered, any(confirmationFeature))
-		}
+		p.settingsAdvertised = p.settingsAdvertised && slices.Contains(offered, any(confirmationFeature))
 		p.activityObserver = p.capabilityEnrollment.active() &&
 			slices.Contains(offered, clientActivityOwnerFeature) && slices.Contains(offered, clientActivityObserverFeature)
 		s.admitSharedHello(p)
@@ -1227,11 +1219,17 @@ func pairingRevoked(conn net.Conn) bool {
 	return ok && protected.PairingRevoked()
 }
 
-func (p *voiceAttachment) wire() net.Conn {
+type deliveryWriter interface {
+	writeText(object, time.Duration) error
+	writePCM(*deliveryPCM, int, []byte) error
+}
+
+func (p *voiceAttachment) wire() deliveryWriter {
 	if p.socket != nil {
 		return p.socket
 	}
-	return p.conn
+	writer, _ := p.conn.(deliveryWriter)
+	return writer
 }
 
 func (s *voiceService) attach(conn net.Conn) bool {
@@ -1254,9 +1252,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 		s.shared.Open()
 	}
 	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}, connectionDone: make(chan struct{})}
-	if open := s.config.fixtureWire; open != nil {
-		p.socket = open(conn)
-	}
+	p.socket = &voiceSocket{Conn: conn}
 	ownedDCS, _ := conn.(*integrationDCSConn)
 	if manualCoreEligible(s.config.dcs, conn, shared) && ownedDCS == nil {
 		p.manualAuthority, p.cancelManualAuthority = context.WithCancel(s.ctx)
@@ -1356,7 +1352,7 @@ func (s *voiceService) prepareMemory(p *voiceAttachment) memory.Snapshot {
 }
 
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
-	err := s.config.relayPayload.readVoiceCommands(p.wire(), shared, s.config.clientPolicy, func(c command) bool {
+	err := s.config.relayPayload.readVoiceCommands(p.socket, shared, s.config.clientPolicy, func(c command) bool {
 		if s.memoryConfigured && (c.kind == "start" || c.kind == "utterance_start") {
 			c.memoryPins = s.prepareMemory(p)
 			if s.ctx.Err() != nil {
@@ -1414,53 +1410,11 @@ func (s *voiceService) claimMediaOwner(p *voiceAttachment) {
 	s.broadcastVoiceState(p)
 }
 
-func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared, requireShared bool, forward func(command) bool) error {
+func (d relayPayloadPolicy) readVoiceCommands(conn *voiceSocket, shared, requireShared bool, forward func(command) bool) error {
 	if err := conn.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
 		return err
 	}
-	if ws, ok := conn.(*voiceSocket); ok {
-		return ws.readCommands(d, shared, requireShared, forward)
-	}
-	r := bufio.NewReaderSize(conn, maxLine)
-	first := true
-	for {
-		line, err := readLine(r)
-		if err != nil {
-			return err
-		}
-		c, err := d.decodeShared(line, shared)
-		if err != nil {
-			return err
-		}
-		if first {
-			if c.kind != "hello" {
-				return errWire
-			}
-			if c.num("version") != wireVersion {
-				return writeMessage(conn, object{
-					"type": "hello_reply", "request_id": c.data["request_id"],
-					"version": wireVersion, "result": "invalid", "reason": "unsupported_version",
-				}, voiceWriteTimeout)
-			}
-			offered, _ := c.data["optional_features"].([]any)
-			if shared && (slices.Contains(offered, "dcs-core-relay/2") || slices.Contains(offered, "activity-selection/1")) {
-				return writeMessage(conn, object{"type": "hello_reply", "request_id": c.data["request_id"], "version": wireVersion, "mode": "general", "result": "invalid", "reason": "upgrade_required"}, voiceWriteTimeout)
-			}
-			if requireShared && !shared {
-				return writeMessage(conn, object{
-					"type": "hello_reply", "request_id": c.data["request_id"], "version": wireVersion,
-					"result": "invalid", "mode": "general", "reason": "protected_shared_required",
-				}, voiceWriteTimeout)
-			}
-			if err = conn.SetReadDeadline(time.Time{}); err != nil {
-				return err
-			}
-			first = false
-		}
-		if !forward(c) {
-			return nil
-		}
-	}
+	return conn.readCommands(d, shared, requireShared, forward)
 }
 
 func (s *voiceService) writeDelivery(p *voiceAttachment) error {
@@ -1730,7 +1684,7 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 	s.retiring[p] = struct{}{}
 }
 
-func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
+func writeAudio(conn deliveryWriter, epoch *deliveryEpoch, audio *deliveryPCM) error {
 	for offset := 0; offset < len(audio.pcm); offset += maxFrame * 2 {
 		audio.state.frames.Lock()
 		if !audio.state.memory.valid() || epoch.revoked.Load() {
@@ -1767,19 +1721,12 @@ func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 	return nil
 }
 
-func (audio *deliveryPCM) routeFrame(conn net.Conn, start int, frame []byte) error {
+func (audio *deliveryPCM) routeFrame(conn deliveryWriter, start int, frame []byte) error {
 	if c := audio.state.character; c != nil {
 		c.sendPCM(audio, start, frame)
 		return writeMessage(conn, object{"type": "character_audio", "operation_id": audio.operation, "output_id": audio.output, "session_id": c.id, "start_sample": start, "samples": len(frame) / 2}, voiceWriteTimeout)
 	}
-	if ws, ok := conn.(*voiceSocket); ok {
-		return ws.writePCM(audio, start, frame)
-	}
-	return writeMessage(conn, audio.jsonFrame(start, frame), voiceWriteTimeout)
-}
-
-func (audio *deliveryPCM) jsonFrame(start int, frame []byte) object {
-	return object{"type": "output_audio", "operation_id": audio.operation, "output_id": audio.output, "start_sample": start, "pcm_base64": base64.StdEncoding.EncodeToString(frame)}
+	return conn.writePCM(audio, start, frame)
 }
 
 func (g *generation) retireTools() {
@@ -4120,14 +4067,8 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 }
 
 // Keep the deadline on the whole frame, including its terminating LF.
-func writeMessage(conn net.Conn, message object, timeout time.Duration) error {
-	if ws, ok := conn.(*voiceSocket); ok {
-		return ws.writeText(message, timeout)
-	}
-	if err := conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
-		return err
-	}
-	return encode(conn, message)
+func writeMessage(conn deliveryWriter, message object, timeout time.Duration) error {
+	return conn.writeText(message, timeout)
 }
 
 // startRole accepts a caller-authorized cue on the serialized service owner.

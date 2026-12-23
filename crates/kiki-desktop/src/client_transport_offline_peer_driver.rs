@@ -40,7 +40,7 @@ fn offline_native_peer_driver() {
     let mut selected = if let Ok(address) = std::env::var("KIKI_TEST_TRAINING_ENDPOINT") {
         let address: std::net::SocketAddr = address.parse().expect("numeric Training fixture");
         assert!(address.ip().is_loopback() && address.port() != 0);
-        Endpoint::TcpV3(address)
+        Endpoint::TcpV4(address)
     } else {
         Endpoint::select(
             path,
@@ -50,8 +50,8 @@ fn offline_native_peer_driver() {
     };
     // The protected qualification keeps its fixture credentials in process memory.
     let socket = if std::env::var("KIKI_APPLE_VOICE_ROUTE").as_deref() == Ok("protected") {
-        let Endpoint::TcpV3(address) = selected else {
-            panic!("expected a numeric v3 fixture")
+        let Endpoint::TcpV4(address) = selected else {
+            panic!("expected a numeric v4 fixture")
         };
         assert!(address.ip().is_loopback());
         let mut line = zeroize::Zeroizing::new(String::new());
@@ -78,7 +78,7 @@ fn offline_native_peer_driver() {
         let pairing = restored.active.expect("active pairing");
         let stream = crate::protected_rio::reconnect(address, &pairing, || Ok([53; 16]))
             .expect("authenticate with saved pin");
-        selected = Endpoint::ProtectedV3(address, std::path::PathBuf::from(&endpoint));
+        selected = Endpoint::ProtectedV4(address, std::path::PathBuf::from(&endpoint));
         Some(ClientStream::Protected(Box::new(stream)))
     } else {
         None

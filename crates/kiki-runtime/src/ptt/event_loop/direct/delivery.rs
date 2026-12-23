@@ -167,7 +167,7 @@ impl Attempt {
                     self.progress = now;
                 }
             }
-            // v3 serializes generation after the matching end reply. A status
+            // v4 serializes generation after the matching end reply. A status
             // has no request id. Only accept the cursor advanced by this input.
             Stage::Response { active: true, .. } if same && first_audio => {
                 self.stage = Stage::Terminal(Notice::Finished);
@@ -245,7 +245,7 @@ impl Peer {
             self.delivery = None;
             if sending && owns && !self.closed {
                 // A held late grant must still pass through the discarded
-                // capture so v3 can abort it without releasing any audio.
+                // capture so v4 can abort it without releasing any audio.
                 let lease = self.lease.take().expect("matching fallback lease");
                 self.attachment.cancel(&lease.last_press);
                 self.attachment

@@ -1,7 +1,7 @@
 # World Model observations
 
 These Rust producer and Go consumer cases cover the
-[verified exchange](../ipc/rio-voice-v3.md#world-model-exchange).
+[verified exchange](../ipc/rio-voice-v4.md#world-model-exchange).
 Live sources cover aircraft, seat, estimated power, weight on wheels,
 channel rosters, altitude, elapsed seconds, fuel, destinations and warnings.
 Verified rates and calendar evidence are replay inputs.
@@ -155,7 +155,7 @@ ID within their collection and scope.
 Require one finite positive Delta limit in Hz per model. Reject omission,
 zero, negative, NaN and infinity. All fields share the interval of
 1000 / Hz real milliseconds for ordinary sends regardless of pause or
-acceleration. The [input completion exception](../ipc/rio-voice-v3.md#input-completion-and-scope)
+acceleration. The [input completion exception](../ipc/rio-voice-v4.md#input-completion-and-scope)
 applies on the publishing connection. This limit controls neither sampling
 nor validity nor Snapshot timing.
 

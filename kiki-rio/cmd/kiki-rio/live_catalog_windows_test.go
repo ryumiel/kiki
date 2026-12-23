@@ -6,9 +6,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"net"
 	"os"
 	"os/exec"
@@ -27,8 +27,8 @@ type liveFrame = map[string]any
 type livePeer struct {
 	t    *testing.T
 	conn net.Conn
-	in   *json.Decoder
-	out  *json.Encoder
+	in   interface{ Decode(any) error }
+	out  interface{ Encode(any) error }
 }
 
 func (p livePeer) send(frame liveFrame) {
@@ -186,8 +186,9 @@ func TestLiveProductCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	p := livePeer{t, conn, json.NewDecoder(conn), json.NewEncoder(conn)}
-	p.send(liveFrame{"type": "hello", "version": 3, "request_id": 1, "optional_features": []string{"scoped-relay/1", "device-capabilities/2", "activity-selection/2", "voice-handoff/1"}})
+	peer := voicetest.Upgrade(t, conn)
+	p := livePeer{t, conn, peer, peer}
+	p.send(liveFrame{"type": "hello", "version": 4, "request_id": 1, "optional_features": []string{"scoped-relay/1", "device-capabilities/2", "activity-selection/2", "voice-handoff/1"}})
 	features, _ := p.until("hello_reply")["optional_features"].([]any)
 	if !slices.Contains(features, "scoped-relay/1") || !slices.Contains(features, "device-capabilities/2") {
 		t.Fatal(features)
@@ -262,7 +263,9 @@ func TestLiveProductCatalog(t *testing.T) {
 		for off := 0; off < len(pcm); off += 960 {
 			time.Sleep(time.Until(audioStart.Add(time.Duration(off/2) * time.Second / 24000)))
 			end := min(off+960, len(pcm))
-			p.send(liveFrame{"type": "input_audio", "operation_id": op, "utterance_id": n, "start_sample": off / 2, "pcm_base64": base64.StdEncoding.EncodeToString(pcm[off:end])})
+			if err := peer.Input(op.(string), n, off/2, pcm[off:end]); err != nil {
+				t.Fatal(err)
+			}
 		}
 		p.send(liveFrame{"type": "utterance_end", "request_id": req + 1, "operation_id": op, "utterance_id": n, "final_samples": len(pcm) / 2})
 		called := false

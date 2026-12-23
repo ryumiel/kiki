@@ -394,7 +394,7 @@ pub(super) async fn desktop_pair_protected_rio(
     let code = Zeroizing::new(code);
     tauri::async_runtime::spawn_blocking(move || {
         enroll_profile(&folder, role, address, &code, &device_name())?;
-        Ok::<_, PairingError>(format!("tls+v3://{address}"))
+        Ok::<_, PairingError>(format!("wss://{address}/voice"))
     })
     .await
     .map_err(|_| "Desktop Rio pairing could not run.".to_owned())?
@@ -426,7 +426,7 @@ pub(super) async fn desktop_reconnect_protected_rio(
             }
         };
         let _stream = connect(&folder, role, address)?;
-        Ok::<_, PairingError>(format!("tls+v3://{address}"))
+        Ok::<_, PairingError>(format!("wss://{address}/voice"))
     })
     .await
     .map_err(|_| "Desktop Rio reconnect could not run.".to_owned())?

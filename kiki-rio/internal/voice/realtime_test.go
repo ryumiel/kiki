@@ -1,10 +1,10 @@
 package voice
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -225,8 +225,8 @@ func connectedPeer(t *testing.T, c net.Conn) peer {
 	t.Helper()
 	t.Cleanup(func() { c.Close() })
 	c.SetDeadline(time.Now().Add(4 * time.Second))
-	p := peer{t, c, bufio.NewReaderSize(c, maxLine)}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3})
+	p := upgradePeer(t, c)
+	p.send(object{"type": "hello", "request_id": 1, "version": 4})
 	p.read("hello_reply")
 	return p
 }
@@ -420,7 +420,7 @@ func TestRealtimeExactPCMAndDrain(t *testing.T) {
 				if id == nil {
 					id = frame["output_id"]
 				}
-				chunk, err := base64.StdEncoding.DecodeString(frame["pcm_base64"].(string))
+				chunk, err := binary.Append(nil, binary.LittleEndian, frame["samples"])
 				if err != nil || len(chunk) == 0 || len(chunk) > 2*maxFrame || frame["output_id"] != id || frame["operation_id"] != op || frame["start_sample"] != float64(len(got)/2) {
 					t.Fatalf("invalid frame %v", frame)
 				}
@@ -574,7 +574,7 @@ func TestRealtimeDetachedTerminalRespectsWriterAndEpoch(t *testing.T) {
 	token := f.responseCreate()
 	f.provider(responseCreated("r1", token))
 	f.wsBarrier()
-	if err := a.c.(*net.TCPConn).CloseWrite(); err != nil {
+	if err := a.c.(*socketPeer).Conn.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	b := f.replacementPeer()
@@ -590,7 +590,7 @@ func TestRealtimeDetachedTerminalRespectsWriterAndEpoch(t *testing.T) {
 	releaseOnce()
 	request := 6
 	f.awaitAdmission(b, op, request)
-	b.send(object{"type": "input_audio", "operation_id": op, "utterance_id": 2, "start_sample": 0, "pcm_base64": base64.StdEncoding.EncodeToString(pcm)})
+	sendInputFrame(b, op, 2, 0, pcm)
 	b.send(object{"type": "utterance_end", "request_id": request + 1, "operation_id": op, "utterance_id": 2, "final_samples": len(pcm) / 2})
 	tokB := f.create(pcm)
 	b.reply(request + 1)
@@ -754,7 +754,7 @@ func TestRealtimeProviderLossAbortsWhileFinalIsQueued(t *testing.T) {
 	free := sync.OnceFunc(func() { close(release) })
 	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
 		return &firstWriteListener{Listener: ln, entered: entered, release: release, match: func(b []byte) bool {
-			return bytes.Contains(b, []byte(`"type":"output_audio"`)) && bytes.Contains(b, []byte(`"start_sample":480`))
+			return isOutputFrame(b, 0, 480)
 		}}
 	})
 	t.Cleanup(free)
@@ -898,8 +898,8 @@ func TestRealtimeProviderLossBeforeReplacementHello(t *testing.T) {
 	case <-f.ctx.Done():
 		t.Fatal("provider never closed")
 	}
-	p := peer{t, b, bufio.NewReaderSize(b, maxLine)}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3})
+	p := upgradePeer(t, b)
+	p.send(object{"type": "hello", "request_id": 1, "version": 4})
 	p.read("hello_reply")
 	p.status(nil, false, false)
 	heartbeat(p)
@@ -1042,11 +1042,7 @@ func TestDeterministicReadinessRevocationSettlesPendingReply(t *testing.T) {
 }
 
 func sendInputFrame(p peer, op any, utterance, offset int, pcm []byte) {
-	if socket, ok := p.c.(*socketPeer); ok {
-		socket.input(p.t, op.(string), utterance, offset, pcm)
-		return
-	}
-	p.send(object{"type": "input_audio", "operation_id": op, "utterance_id": utterance, "start_sample": offset, "pcm_base64": base64.StdEncoding.EncodeToString(pcm)})
+	p.c.(*socketPeer).input(p.t, op.(string), utterance, offset, pcm)
 }
 
 func endInput(p peer, op any, request, utterance, samples int) {
@@ -1239,7 +1235,7 @@ func TestRealtimeInputDetachClearsActualStaging(t *testing.T) {
 	if m["audio"] != base64.StdEncoding.EncodeToString(pcmA) {
 		t.Fatal("A did not stage its PCM")
 	}
-	if err := a.c.(*net.TCPConn).CloseWrite(); err != nil {
+	if err := a.c.(*socketPeer).Conn.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	// Either observation can have arrived first. The callback is after
@@ -1280,7 +1276,7 @@ func TestRealtimeInputRetiredCommit(t *testing.T) {
 			f.commit(pcm)
 			b := a
 			if detach {
-				if err := a.c.(*net.TCPConn).CloseWrite(); err != nil {
+				if err := a.c.(*socketPeer).Conn.(*net.TCPConn).CloseWrite(); err != nil {
 					t.Fatal(err)
 				}
 				observeWriter(t, f, ended, a)
@@ -1350,7 +1346,7 @@ func TestRealtimeInputRetirementBeforeCreateDispatch(t *testing.T) {
 			t.Fatal("expected independent create and TCP writer barriers")
 		}
 	}
-	if err := a.c.(*net.TCPConn).CloseWrite(); err != nil {
+	if err := a.c.(*socketPeer).Conn.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	b := f.replacementPeer()
@@ -1790,7 +1786,7 @@ func TestRealtimeInputReadyDeadlineBeatsWaitingACK(t *testing.T) {
 				a.status(op, false, false)
 				f.wsCommand("input_audio_buffer.clear")
 			}
-			if err := a.c.(*net.TCPConn).CloseWrite(); err != nil {
+			if err := a.c.(*socketPeer).Conn.(*net.TCPConn).CloseWrite(); err != nil {
 				t.Fatal(err)
 			}
 			requireSignal(t, f.ctx, ownerPaused, "serialized owner at actual writer settlement")

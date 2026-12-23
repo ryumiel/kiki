@@ -1,4 +1,4 @@
-//! Verify the managed control peer and the very TCP stream used for v3.
+//! Verify the managed control peer and the very TCP stream used for v4.
 use crate::local_rio_listener::LocalListener;
 use crate::managed_rio_wire::{self, Ready};
 use std::{

@@ -57,15 +57,15 @@ Lifecycle owner commits Ready or retires resources
 
 For [explicit protected Rio launches](../../docs/tools/integration-lifecycle-cli.md#launch-with-protected-rio),
 Desktop owns pairing, target selection, and pinned TLS authentication. It
-hands the runtime that same authenticated connection with any v3 bytes
+hands the runtime that same authenticated connection with any v4 bytes
 already read during authentication. The runtime owns the attachment and its
 generation. Desktop checks that generation before beginning the credential
 exchange and at each nonblocking socket submission of its TLS ciphertext.
 Profile access, the pinned TLS handshake, and readiness waits happen outside
 the fence. Retirement wakes the exchange and closes the socket without
 flushing its queued ciphertext. A response that arrives after retirement
-cannot start v3 negotiation. The
-[Rio v3 protocol](../../docs/ipc/rio-voice-v3.md) owns the wire rules.
+cannot start v4 negotiation. The
+[Rio v4 protocol](../../docs/ipc/rio-voice-v4.md) owns the wire rules.
 
 For Shared Conversation, the Desktop adapter checks each conversation
 envelope with the canonical decoder before the runtime advances the

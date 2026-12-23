@@ -10,7 +10,7 @@ use tokio::{
     process::{Child, Command},
 };
 
-struct ManagedFixture {
+pub(crate) struct ManagedFixture {
     binary: PathBuf,
     child: Child,
     endpoint: SocketAddr,
@@ -19,7 +19,7 @@ struct ManagedFixture {
 }
 
 impl ManagedFixture {
-    async fn start(binary: PathBuf) -> Self {
+    pub(crate) async fn start(binary: PathBuf) -> Self {
         let prior = timeout(
             WAIT,
             Command::new(&binary)
@@ -62,7 +62,24 @@ impl ManagedFixture {
         fixture
     }
 
-    async fn wait_for_clients(&mut self, count: usize) -> Value {
+    pub(crate) fn connector(&self) -> crate::application::ManagedRioConnector {
+        let (binary, endpoint, instance, pid) = (
+            self.binary.clone(),
+            self.endpoint,
+            self.instance.clone(),
+            self.pid,
+        );
+        Arc::new(move || {
+            Box::pin(fixture_voice_stream(
+                binary.clone(),
+                endpoint,
+                instance.clone(),
+                pid,
+            ))
+        })
+    }
+
+    pub(crate) async fn wait_for_clients(&mut self, count: usize) -> Value {
         timeout(WAIT, async {
             loop {
                 assert!(
@@ -70,6 +87,10 @@ impl ManagedFixture {
                     "fixture Rio exited"
                 );
                 if let Ok(status) = managed_status(&self.binary).await {
+                    if status["state"] == "starting" && self.instance.is_empty() {
+                        sleep(Duration::from_millis(25)).await;
+                        continue;
+                    }
                     assert_eq!(status["address"], self.endpoint.to_string());
                     if !self.instance.is_empty() {
                         assert_eq!(status["instance"], self.instance);
@@ -145,7 +166,7 @@ async fn fixture_voice_stream(
     Ok((stream, instance))
 }
 
-async fn observe_voice(rio: &ManagedFixture) -> (Framed, Value) {
+async fn observe_voice(rio: &ManagedFixture) -> (VoicePeer, Value) {
     let (stream, _) = fixture_voice_stream(
         rio.binary.clone(),
         rio.endpoint,
@@ -154,10 +175,10 @@ async fn observe_voice(rio: &ManagedFixture) -> (Framed, Value) {
     )
     .await
     .unwrap();
-    let mut peer = Framed::from_stream(stream);
+    let mut peer = VoicePeer::client(stream).await.unwrap();
     send(
         &mut peer,
-        json!({"type":"hello","request_id":1,"version":3}),
+        json!({"type":"hello","request_id":1,"version":4}),
     )
     .await;
     assert_eq!(next(&mut peer).await["result"], "ok");

@@ -49,6 +49,7 @@ type agentHarness struct {
 }
 
 type agentSession struct {
+	peer *socketPeer
 	net.Conn
 	results          []object
 	credits          chan struct{}
@@ -345,6 +346,12 @@ func (h *agentHarness) start(provider string) error {
 		}
 		s.stopped <- serveVoice(ctx, ln, h.configure(s, cfg))
 	}()
+	peer, err := dialVoicePeer(ctx, client)
+	if err != nil {
+		_ = h.shutdown()
+		return err
+	}
+	s.peer = peer
 	go s.receive(ctx)
 	setupCtx, stop := context.WithTimeout(ctx, 45*time.Second)
 	defer stop()
@@ -411,9 +418,9 @@ func (s *agentSession) snapshot() agentState { return *s.state.Load() }
 
 func (s *agentSession) receive(ctx context.Context) {
 	defer close(s.frames)
-	r := bufio.NewReaderSize(s.Conn, maxLine)
+
 	for {
-		raw, err := readLine(r)
+		raw, err := s.peer.nextMessage()
 		var m object
 		if err != nil || json.Unmarshal(raw, &m) != nil {
 			return
@@ -466,7 +473,7 @@ func (s *agentSession) until(ctx context.Context, kind string) (object, error) {
 func (s *agentSession) call(ctx context.Context, m object) (object, error) {
 	s.request++
 	m["request_id"] = s.request
-	if err := encode(s.Conn, m); err != nil {
+	if err := s.peer.control(m); err != nil {
 		return nil, err
 	}
 	kind := "reply"
@@ -484,7 +491,7 @@ func (s *agentSession) call(ctx context.Context, m object) (object, error) {
 }
 
 func (s *agentSession) connect(ctx context.Context) error {
-	if _, err := s.call(ctx, object{"type": "hello", "version": 3}); err != nil {
+	if _, err := s.call(ctx, object{"type": "hello", "version": 4}); err != nil {
 		return err
 	}
 	m, err := s.until(ctx, "conversation_ready")
@@ -525,7 +532,7 @@ func (s *agentSession) say(ctx context.Context, pcm []byte, out object) error {
 			}
 		}
 		frame := pcm[i:min(i+maxFrame*2, len(pcm))]
-		if err := encode(s.Conn, object{"type": "input_audio", "operation_id": s.op, "utterance_id": s.input, "start_sample": i / 2, "pcm_base64": base64.StdEncoding.EncodeToString(frame)}); err != nil {
+		if err := s.peer.sendPCM(s.op.(string), s.input, i/2, frame); err != nil {
 			return err
 		}
 	}
@@ -541,7 +548,7 @@ func (s *agentSession) say(ctx context.Context, pcm []byte, out object) error {
 		more := s.preamble.Load()
 		samples += m["final_samples"].(float64)
 		out["samples"] = samples
-		if err := encode(s.Conn, object{"type": "playback", "operation_id": s.op, "output_id": m["output_id"], "played_samples": m["final_samples"], "state": "complete"}); err != nil {
+		if err := s.peer.control(object{"type": "playback", "operation_id": s.op, "output_id": m["output_id"], "played_samples": m["final_samples"], "state": "complete"}); err != nil {
 			return err
 		}
 		for {

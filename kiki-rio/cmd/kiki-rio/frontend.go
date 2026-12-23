@@ -53,7 +53,7 @@ func serveSupervised(ctx context.Context, address string, stdin io.Reader, stdou
 		return err
 	}
 	defer ln.Close()
-	if _, err := fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", ln.Addr()); err != nil {
+	if _, err := fmt.Fprintf(stdout, "Kiki Rio v4 listening on %s\n", ln.Addr()); err != nil {
 		return err
 	}
 	return serve(ctx, ln, parent)

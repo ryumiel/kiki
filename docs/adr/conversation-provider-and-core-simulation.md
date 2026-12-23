@@ -11,15 +11,15 @@ that mocked execution qualifies DCS or a live provider.
 This decision extends the headless composition established by
 [ADR-005](headless-core-composition.md). The deployed cockpit route retains
 its separate media and control transports under [ADR-013](core-rio-audio-transport.md).
-The v3 client route carries control and both audio directions on one connection.
+The v4 client route carries control and both audio directions on one connection.
 Both retain the
 contract authority defined by [ADR-020](contract-source-of-truth.md).
 
 ## Decision
 
-Implement v3 in the independent Go module at `kiki-rio/` in the existing
+Implement v4 in the independent Go module at `kiki-rio/` in the existing
 monorepo. Its executable is `kiki-rio` (Windows: `kiki-rio.exe`). Desktop builds package the
-Go executable. Clients share the v3 contract and negotiate optional features
+Go executable. Clients share the v4 contract and negotiate optional features
 independently of the provider.
 
 Rio implements the Host role and owns the logical conversation and the OpenAI

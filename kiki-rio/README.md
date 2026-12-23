@@ -1,9 +1,9 @@
 # Kiki Rio
 
-The standalone Go v3 service listens on loopback by default and accepts one
+The standalone Go v4 service listens on loopback by default and accepts one
 voice client at a time. A [protected General profile](#protected-openai-and-grok-general)
 can add an explicit LAN listener and admit
-[shared conversation peers](../docs/ipc/rio-voice-v3.md#protected-shared-conversation). Omit `-provider` to use the CLI's deterministic development and
+[shared conversation peers](../docs/ipc/rio-voice-v4.md#protected-shared-conversation). Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
 Integration publishes its Core catalog through an authenticated relay.
@@ -42,7 +42,7 @@ launches. Frontend and Integration can also supervise a private child. See the [
 
 Run `kiki-rio --isolated -provider deterministic -listen 127.0.0.1:0` to start
 an independent development instance. On Windows use `kiki-rio.exe`. Connect
-your v3 test client to the exact loopback address printed by that process. Port
+your v4 test client to the exact loopback address printed by that process. Port
 zero lets the OS choose a free port for each invocation. A fixed port that is
 already in use fails to bind.
 
@@ -111,7 +111,7 @@ Use a fresh client profile to pair with a different Rio. After a rejected
 code, request a new code and retry on the same client profile. If the
 enrollment reply is lost, reconnect once with the staged profile to recover
 an enrollment that committed. A definitive rejection from the pinned Rio
-releases the staged profile for a fresh code. See [protected entry](../docs/ipc/rio-voice-v3.md#protected-entry).
+releases the staged profile for a fresh code. See [protected entry](../docs/ipc/rio-voice-v4.md#protected-entry).
 
 Run the subprocess acceptance on the target OS from `kiki-rio/`, under a user
 with no managed Rio running. On macOS, use a login session with access to its
@@ -134,7 +134,7 @@ Run `kiki-rio start -provider openai -pairing-profile home-rio` for OpenAI.
 For Grok, select `-provider grok` with a pairing profile. The same
 [local pairing and LAN controls](#protected-deterministic-rio) apply. Each
 provider starts a session after an explicit General Start. The client uses
-the authenticated v3 stream and the provider credential stays on the host.
+the authenticated v4 stream and the provider credential stays on the host.
 The native Frontend registers the General definition before starting voice.
 Rio reports `definition_required` until an authorized client supplies one.
 
@@ -220,7 +220,7 @@ order. A DCS tool result can continue that turn with a second response.
 A client reconnect keeps the same provider conversation while its session is
 usable. Provider session loss returns Rio to idle and requires a new Start.
 
-The local Grok tests use a loopback WebSocket peer and the v3 test client.
+The local Grok tests use a loopback WebSocket peer and the v4 test client.
 They exercise setup notices, commit and response ordering, heard-prefix
 truncation, item deletion, late acknowledgments, reconnect, and provider
 session loss. Live xAI acceptance of the product build remains pending.
@@ -253,7 +253,7 @@ allows retry at the same stage.
 The executable checks the private credential source at startup. Voice
 requires the configured provider and platform role synthesis.
 
-The [v3 protocol](../docs/ipc/rio-voice-v3.md#training) describes playback and
+The [v4 protocol](../docs/ipc/rio-voice-v4.md#training) describes playback and
 interruption. Synthetic tests establish transport behavior, not live semantic,
 device, or physical qualification.
 
@@ -338,7 +338,7 @@ is for formal qualification or regression investigation. See
 
 On Windows and macOS, the ignored [live desktop driver](../crates/kiki-desktop/src/client_transport_live_training_driver.rs)
 uses an enrolled Frontend profile directory in `KIKI_NATIVE_ENDPOINT` and
-`tls+v3://IP:PORT` in `KIKI_RIO_CLIENT_ENDPOINT`. Select a real output in
+`wss://IP:PORT/voice` in `KIKI_RIO_CLIENT_ENDPOINT`. Select a real output in
 `KIKI_TEST_OUTPUT_ID` and a directory of prepared mono PCM16LE inputs in
 `KIKI_TEST_PCM_ROOT`. Use the `training-start` command before voice `start`,
 then send `turn` commands with a case ID and absolute PCM path. Record
@@ -478,7 +478,7 @@ Generate its target after setting the Activity. Set
 `KIKI_DCS_INSTRUCTION_REFS` on the Integration host to a JSON array such as
 `[{"source":"flight","path":"brief.md","role":"assistant"}]`.
 Leave the variable unset for no guidance. Update both processes together.
-See the [publication rules](../docs/ipc/rio-voice-v3.md#dcs-core-relay).
+See the [publication rules](../docs/ipc/rio-voice-v4.md#dcs-core-relay).
 
 Rio checks all required documents against the local baseline and the
 registry's combined `limits.result_bytes` budget before starting. Check the
@@ -630,7 +630,7 @@ separately granted Core relay. Select the Integration Core activity. Integration
 publishes the definition, current context and tool catalog. It validates and
 submits scoped calls through the Core it owns. For manual operator diagnostics,
 use the [Core tool contract](../docs/ipc/core-rio.md#shared-dcs-tool-contract).
-See the [protected relay protocol](../docs/ipc/rio-voice-v3.md#dcs-core-relay)
+See the [protected relay protocol](../docs/ipc/rio-voice-v4.md#dcs-core-relay)
 for publication, dispatch and settlement.
 
 | Previous entry point | Supported replacement |
@@ -660,7 +660,7 @@ go -C kiki-rio test -mod=readonly -count=1 -v ./cmd/kiki-rio -run '^TestProtecte
 
 Build the runtime test executable with `audio-hardware` and set
 `KIKI_TEST_CORE_REPLAY_BINARY` to its absolute path. The condition and
-[mission timer](../docs/ipc/rio-voice-v3.md#timer-requests) replays send
+[mission timer](../docs/specs/interaction-model.md#mission-timers) replays send
 World Model updates to Rio. The timer replay expects one scoped write
 permit, no Integration reminder and one spoken reminder from Rio.
 The flight note replay exercises scoped pagination.
@@ -755,12 +755,12 @@ It checks that playback becomes inactive in the still-open operation before End.
 starts a second operation on the same connection, then shuts down the server
 independently.
 
-Go tests read the [shared wire cases](../contracts/fixtures/rio-voice-v3.json)
+Go tests read the [shared wire cases](../contracts/fixtures/rio-voice-v4.json)
 directly. The Go decoder checks the client direction. The repository contract validator
 also checks server messages and the declared scenario data. Device capture,
 cockpit fallback and Rust client scenario execution belong to later stages.
-See the [v3 protocol](../docs/ipc/rio-voice-v3.md) and
-[wire profile](../contracts/rio-voice-v3.json).
+See the [v4 protocol](../docs/ipc/rio-voice-v4.md) and
+[wire profile](../contracts/rio-voice-v4.json).
 
 CI checks formatting with `gofmt -l .` (empty output), builds and tests the module on
 Windows and macOS, and runs fresh race tests on macOS.
@@ -768,7 +768,7 @@ Windows and macOS, and runs fresh race tests on macOS.
 ### Agent-driven General conversations
 
 Build the [test driver](internal/voice/agent_harness_test.go) from
-`kiki-rio/`. It runs the Go voice service with an in-process shared v3
+`kiki-rio/`. It runs the Go voice service with an in-process shared v4
 attachment and a software playback sink. It exercises actual utterance
 admission, provider sessions, Memory tools and Supporting Tasks. Pairing,
 microphone capture and physical playback remain separate checks.
@@ -975,7 +975,7 @@ profile. Verify audible speech and the last words at both speeds. Check
 that all executed model nodes belong to CUDA, with zero CPU or unlabelled
 model nodes. The [Sonic sources and license](internal/trainingcuda/sonic/README.md)
 apply only to the slow repeat. Playback interruption and Training status
-use the v3 Training provider and the client's normal PTT input path.
+use the v4 Training provider and the client's normal PTT input path.
 ## Qualifying publication replacement with a fixed Windows executable
 
 Run the opt-in live test on one Windows PC with an English speech voice, an
@@ -1007,7 +1007,7 @@ frontend) gate publication on the selected features. Rio's hello selection,
 receiver dispatch and saved-action prerequisites are exercised by the pairing
 test. The shared conversation schema and its fixture corpus admit the v2
 envelopes. Old publication frames have explicit rejection coverage. See the
-[wire reference](../docs/ipc/rio-voice-v3.md) for production messages.
+[wire reference](../docs/ipc/rio-voice-v4.md) for production messages.
 
 The live run covers provider-selected calls. The adapter tests
 `TestPublicationReplacementUpdatesProviderToolSets`,

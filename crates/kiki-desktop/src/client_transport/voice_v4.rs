@@ -109,7 +109,11 @@ impl Voice {
         })
     }
 
-    pub(super) fn write_entry(&mut self, entry: &[u8]) -> io::Result<usize> {
+    #[cfg(test)]
+    fn write_entry(&mut self, entry: &[u8]) -> io::Result<usize> {
+        self.write_queued(entry, false)
+    }
+    pub(super) fn write_queued(&mut self, entry: &[u8], media: bool) -> io::Result<usize> {
         if self.closing.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -121,17 +125,17 @@ impl Voice {
             self.flushing = false;
             return Ok(entry.len());
         }
-        let value = serde_json::from_slice(entry)?;
-        let message =
-            match wire::outgoing(value, self.transport().shared_conversation(), |encoded| {
-                let bytes = STANDARD.decode(encoded).ok()?;
-                let (samples, rest) = bytes.as_chunks::<2>();
-                rest.is_empty()
-                    .then(|| samples.iter().copied().map(i16::from_le_bytes).collect())
-            })? {
-                Payload::Text(text) => Message::Text(text),
-                Payload::Binary(bytes) => Message::Binary(bytes),
+        let message = if media {
+            Message::Binary(entry.to_vec())
+        } else {
+            let value = serde_json::from_slice(entry)?;
+            let Payload::Text(text) =
+                wire::outgoing(value, self.transport().shared_conversation())?
+            else {
+                return Err(io::ErrorKind::InvalidData.into());
             };
+            Message::Text(text)
+        };
         match self.socket.send(message).map_err(failure) {
             Ok(()) => Ok(entry.len()),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -202,15 +206,10 @@ impl Voice {
             }
             Ok(Message::Binary(bytes)) => {
                 let frame = wire::output(&bytes).map_err(|_| self.reject(CloseCode::Protocol))?;
-                let pcm: Vec<_> = frame
-                    .samples
-                    .into_iter()
-                    .flat_map(i16::to_le_bytes)
-                    .collect();
                 Ok(Some(
                     json!({"type":"output_audio","operation_id":frame.operation_id,
                     "output_id":frame.stream_id,"start_sample":frame.start_sample,
-                    "pcm_base64":STANDARD.encode(pcm)}),
+                    "samples":frame.samples}),
                 ))
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => Ok(None),
@@ -228,8 +227,12 @@ impl Voice {
 }
 
 impl Worker {
-    fn attach_voice_v4(&mut self, stream: ClientStream, deadline: Instant) -> io::Result<()> {
-        if !self.endpoint.is_v3() {
+    pub(super) fn attach_voice_v4(
+        &mut self,
+        stream: ClientStream,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        if !self.endpoint.is_v4() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let voice = Voice::upgrade(stream, &self.stopped, deadline)?;

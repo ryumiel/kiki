@@ -17,21 +17,24 @@ pub(crate) enum Endpoint {
     #[cfg(any(windows, target_os = "macos"))]
     OwnedGeneral,
     Tcp(std::net::SocketAddr),
-    TcpV3(std::net::SocketAddr),
+    TcpV4(std::net::SocketAddr),
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-    ProtectedV3(std::net::SocketAddr, PathBuf),
+    ProtectedV4(std::net::SocketAddr, PathBuf),
 }
 
 impl Endpoint {
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn protected_address(value: &str) -> Option<std::net::SocketAddr> {
         let address: std::net::SocketAddr = value
-            .strip_prefix("tls+v3://")
-            .unwrap_or(value)
+            .strip_prefix("wss://")
+            .map_or(Some(value), |v| v.strip_suffix("/voice"))?
             .parse()
             .ok()?;
-        (address.port() != 0 && !address.ip().is_unspecified() && !address.ip().is_multicast())
-            .then_some(address)
+        (!value.contains('%')
+            && address.port() != 0
+            && !address.ip().is_unspecified()
+            && !address.ip().is_multicast())
+        .then_some(address)
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -53,40 +56,42 @@ impl Endpoint {
             return Ok(Self::from(path));
         };
         let invalid = || {
-            let v3 = if cfg!(target_os = "macos") {
-                ", or tcp+v3://127.0.0.1:7202 for a v3 loopback listener"
+            let v4 = if cfg!(target_os = "macos") {
+                ", or ws://127.0.0.1:7202/voice for a v4 loopback listener"
             } else {
                 ""
             };
-            format!("Invalid KIKI_RIO_CLIENT_ENDPOINT: use tcp://127.0.0.1:7202 or tcp://[::1]:7202 with a numeric address and nonzero port{v3}; omit it to use the default local target")
+            format!("Invalid KIKI_RIO_CLIENT_ENDPOINT: use tcp://127.0.0.1:7202 or tcp://[::1]:7202 with a numeric address and nonzero port{v4}; omit it to use the default local target")
         };
         let value = configured.to_str().ok_or_else(invalid)?;
-        let (address, v3) = match value.strip_prefix("tcp+v3://") {
-            Some(address) if cfg!(target_os = "macos") => (address, true),
+        let (address, v4) = match value.strip_prefix("ws://") {
+            Some(address) if cfg!(target_os = "macos") => {
+                (address.strip_suffix("/voice").ok_or_else(invalid)?, true)
+            }
             _ => (value.strip_prefix("tcp://").ok_or_else(invalid)?, false),
         };
         let address: std::net::SocketAddr = address.parse().map_err(|_| invalid())?;
         if value.len() > 256
             || address.port() == 0
             || address.ip().is_unspecified()
-            || (v3 && !address.ip().is_loopback())
+            || (v4 && (!address.ip().is_loopback() || value.contains('%')))
         {
             return Err(invalid());
         }
-        Ok(if v3 {
-            Self::TcpV3(address)
+        Ok(if v4 {
+            Self::TcpV4(address)
         } else {
             Self::Tcp(address)
         })
     }
 
-    pub(crate) fn is_v3(&self) -> bool {
+    pub(crate) fn is_v4(&self) -> bool {
         match self {
-            Self::TcpV3(_) => true,
+            Self::TcpV4(_) => true,
             #[cfg(any(windows, target_os = "macos"))]
             Self::Managed(_) | Self::OwnedGeneral => true,
             #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-            Self::ProtectedV3(..) => true,
+            Self::ProtectedV4(..) => true,
             _ => false,
         }
     }
@@ -111,22 +116,22 @@ impl Endpoint {
             #[cfg(any(windows, target_os = "macos"))]
             Self::OwnedGeneral => OWNED_GENERAL_LABEL.into(),
             Self::Tcp(address) => format!("tcp://{address}"),
-            Self::TcpV3(address) => format!("tcp+v3://{address}"),
+            Self::TcpV4(address) => format!("ws://{address}/voice"),
             #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-            Self::ProtectedV3(address, _) => format!("tls+v3://{address}"),
+            Self::ProtectedV4(address, _) => format!("wss://{address}/voice"),
         }
     }
 
     pub(crate) fn connect(&self) -> Result<ClientStream, String> {
         let socket = match self {
             #[cfg(target_os = "ios")]
-            Self::ProtectedV3(address, folder) => {
+            Self::ProtectedV4(address, folder) => {
                 return crate::ios_rio_profile::connect(folder, *address)
                     .map(|stream| ClientStream::Protected(Box::new(stream)))
                     .map_err(|error| error.to_string());
             }
             #[cfg(any(windows, target_os = "macos"))]
-            Self::ProtectedV3(address, folder) => {
+            Self::ProtectedV4(address, folder) => {
                 return crate::desktop_rio_profile::connect_frontend(folder, *address)
                     .map(|stream| ClientStream::Protected(Box::new(stream)))
                     .map_err(|error| error.to_string());
@@ -145,11 +150,11 @@ impl Endpoint {
             Self::OwnedGeneral => {
                 return Err("Run General Rio to attach a new owned connection".into())
             }
-            Self::Tcp(address) | Self::TcpV3(address) => {
+            Self::Tcp(address) | Self::TcpV4(address) => {
                 let socket = std::net::TcpStream::connect_timeout(address, std::time::Duration::from_secs(5))
                     .map_err(|_| {
-                        if self.is_v3() {
-                            format!("Rio v3 is unavailable at {}; check the loopback listener and select Connect / Recover", self.label())
+                        if self.is_v4() {
+                            format!("Rio v4 is unavailable at {}; check the loopback listener and select Connect / Recover", self.label())
                         } else {
                             format!("Rio is unavailable at tcp://{address}; check the numeric Host endpoint (KIKI_RIO_CLIENT_ENDPOINT on desktop), Rio TCP listener and iOS Settings Local Network permission; explicitly Connect / Recover after restoring access")
                         }
@@ -354,14 +359,27 @@ mod tests {
     }
 
     #[test]
-    fn v3_requires_macos_and_a_numeric_loopback_endpoint() {
+    fn v4_requires_macos_and_a_numeric_loopback_endpoint() {
+        for invalid in [
+            "tcp+v3://127.0.0.1:7202",
+            "ws://127.0.0.1:7202",
+            "ws://127.0.0.1:7202/audio",
+            "ws://127.0.0.1:7202/voice?x",
+            "ws://127.0.0.1:7202/voice#x",
+            "ws://[::1%2]:7202/voice",
+        ] {
+            assert!(
+                Endpoint::select(PathBuf::new(), Some(OsStr::new(invalid))).is_err(),
+                "{invalid}"
+            );
+        }
         for address in ["127.0.0.1:7202", "[::1]:7202"] {
-            let label = format!("tcp+v3://{address}");
+            let label = format!("ws://{address}/voice");
             let selected = Endpoint::select(PathBuf::new(), Some(OsStr::new(&label)));
             if cfg!(target_os = "macos") {
                 let endpoint = selected.unwrap();
                 assert_eq!(endpoint.label(), label);
-                assert!(endpoint.is_v3());
+                assert!(endpoint.is_v4());
             } else {
                 assert!(selected.is_err());
             }
@@ -374,11 +392,33 @@ mod tests {
             "[::ffff:127.0.0.1]:7202",
             "127.0.0.1:7202/",
         ] {
-            let label = format!("tcp+v3://{address}");
+            let label = format!("ws://{address}/voice");
             assert!(
                 Endpoint::select(PathBuf::new(), Some(OsStr::new(&label))).is_err(),
                 "{label}"
             );
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn protected_voice_requires_a_numeric_authority_and_exact_resource() {
+        assert_eq!(
+            Endpoint::protected_address("wss://[::1]:7202/voice"),
+            Some("[::1]:7202".parse().unwrap())
+        );
+        for invalid in [
+            "tls+v3://127.0.0.1:7202",
+            "wss://127.0.0.1:7202",
+            "wss://127.0.0.1:7202/voice/",
+            "wss://127.0.0.1:7202/voice?x",
+            "wss://127.0.0.1:7202/voice#x",
+            "wss://localhost:7202/voice",
+            "wss://user@127.0.0.1:7202/voice",
+            "wss://224.0.0.1:7202/voice",
+            "wss://[::1%2]:7202/voice",
+        ] {
+            assert_eq!(Endpoint::protected_address(invalid), None, "{invalid}");
         }
     }
 }

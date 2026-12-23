@@ -27,7 +27,7 @@ and executor. Rio owns the shared selection and each started incarnation.
 Registration supplies the definition and scopes its tools to the incarnation
 created by explicit Start. A successor attachment can register a definition
 again and start a fresh incarnation. See the
-[client activity protocol](../ipc/rio-voice-v3.md#client-provided-activity).
+[client activity protocol](../ipc/rio-voice-v4.md#client-provided-activity).
 
 The shared conversation can have a base definition author separate from any
 activity owner and any media owner. Its grant comes from an active protected
@@ -36,13 +36,13 @@ authoring grant at a time. Replacement requires its current incarnation and
 revision, and retirement leaves the slot vacant until explicit registration.
 Rio admits each eligible input against an immutable revision and only shares
 its source fact with that author. See the
-[base definition protocol](../ipc/rio-voice-v3.md#base-definition-authoring).
+[base definition protocol](../ipc/rio-voice-v4.md#base-definition-authoring).
 
 Session-private model work has its own protected attachment grant. Rio
 binds the admission, dispatch claim, and terminal result to the requesting
 attachment and conversation. That grant carries no public output, activity
 selection, or capability invocation authority. See the
-[session-private task protocol](../ipc/rio-voice-v3.md#session-private-model-tasks).
+[session-private task protocol](../ipc/rio-voice-v4.md#session-private-model-tasks).
 
 ### Provider authority
 
@@ -57,7 +57,7 @@ modules use their own paired installation and publish their own capabilities.
 When Integration designates DCS instructions, it publishes references as
 part of the Activity definition. Rio resolves them under its local Memory
 permissions. Peers that cannot preserve the designation must fail publication.
-The [DCS Core relay](../ipc/rio-voice-v3.md#dcs-core-relay) defines the wire rules.
+The [DCS Core relay](../ipc/rio-voice-v4.md#dcs-core-relay) defines the wire rules.
 
 For [mapped reads](../ipc/core-rio.md#query-result-migration), the Activity
 defines public result keys and explicitly maps eligible read-only keys to
@@ -73,12 +73,12 @@ incarnation an opaque identity and orders observations when it accepts a
 verified snapshot. This keeps simulator semantics local and prevents a delayed
 result from restoring superseded evidence. Rio compares owner, publication,
 context and dependency tokens independently of call settlement. Peers must
-agree on the [scoped profile](../ipc/rio-voice-v3.md) before registration
+agree on the [scoped profile](../ipc/rio-voice-v4.md) before registration
 because a typed legacy binding cannot prove this ordering.
 
 When Integration carries both observations and input, it orders their
 delivery on the shared connection. Rio uses the valid evidence available
-at [input completion](../ipc/rio-voice-v3.md#input-completion-and-scope).
+at [input completion](../ipc/rio-voice-v4.md#input-completion-and-scope).
 This responsibility leaves the transmit route and its authority with Core.
 
 Rio binds a hosted Core registration to the paired Integration enrollment and
@@ -212,7 +212,7 @@ ordering guarantee.
 Definitions without a guide remain compatible. Deployments that designate
 a guide need peers that can publish and consume the complete definition.
 
-Rio can complete [mission time](../ipc/rio-voice-v3.md#mapped-query-completion)
+Rio can complete [mission time](../ipc/rio-voice-v4.md#mapped-query-completion)
 from the same authorized publication. Core still executes other DCS
 queries and immediate action verification. Older publications without
 a clock mapping continue to serve the original query through Core.

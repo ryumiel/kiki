@@ -1,10 +1,10 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"fmt"
+	"encoding/json"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"net"
 	"strings"
@@ -44,12 +44,14 @@ func TestIsolatedForegroundBindsAndServesUntilCanceled(t *testing.T) {
 	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fmt.Fprintln(conn, `{"type":"hello","request_id":1,"version":3}`); err != nil {
+	peer := voicetest.Upgrade(t, conn)
+	if err := peer.Encode(json.RawMessage(`{"type":"hello","request_id":1,"version":4}`)); err != nil {
 		t.Fatal(err)
 	}
-	line, err := bufio.NewReader(conn).ReadString('\n')
+	raw, err := peer.Message()
+	line := string(raw)
 	if err != nil || !strings.Contains(line, `"type":"hello_reply"`) || !strings.Contains(line, `"result":"ok"`) {
-		t.Fatalf("isolated listener did not answer v3 hello: %q (%v)", line, err)
+		t.Fatalf("isolated listener did not answer v4 hello: %q (%v)", line, err)
 	}
 	cancel()
 	select {

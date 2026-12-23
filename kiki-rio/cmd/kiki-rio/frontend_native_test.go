@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"net"
 	"os"
 	"os/exec"
@@ -63,7 +64,7 @@ func testNativeLauncher(t *testing.T, mode string) {
 		}
 	}()
 	line, err := bufio.NewReader(output).ReadString('\n')
-	address, ok := strings.CutPrefix(strings.TrimSpace(line), "Kiki Rio v3 listening on ")
+	address, ok := strings.CutPrefix(strings.TrimSpace(line), "Kiki Rio v4 listening on ")
 	if err != nil || !ok {
 		t.Fatalf("owned fixture did not start: %q, %v", line, err)
 	}
@@ -74,13 +75,14 @@ func testNativeLauncher(t *testing.T, mode string) {
 		t.Fatalf("separate process fixture: %v\n%s", err, output)
 	}
 
-	conn, err := openFrontendTestStream(address, mode == "relay")
+	conn, err := openFrontendTestStream(t, address, mode == "relay")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	reader := bufio.NewReader(conn)
-	line, err = reader.ReadString('\n')
+	reader := conn
+	raw, err := reader.Message()
+	line = string(raw)
 	if err != nil || !strings.Contains(line, `"type":"hello_reply"`) {
 		t.Fatalf("original launcher did not get Ready on its stream: %q, %v", line, err)
 	}
@@ -99,7 +101,7 @@ func testNativeLauncher(t *testing.T, mode string) {
 		t.Helper()
 		for {
 			var frame map[string]any
-			line, err := reader.ReadBytes('\n')
+			line, err := reader.Message()
 			if err != nil || json.Unmarshal(line, &frame) != nil {
 				t.Fatalf("waiting for %s: %v", kind, err)
 			}
@@ -109,7 +111,7 @@ func testNativeLauncher(t *testing.T, mode string) {
 		}
 	}
 	conversation := read("conversation_ready")["conversation_id"]
-	write := json.NewEncoder(conn)
+	write := conn
 	base := map[string]any{"type": "base_definition_request", "request_id": 2, "conversation_id": conversation, "op": "status"}
 	if err := write.Encode(base); err != nil {
 		t.Fatal(err)
@@ -156,26 +158,28 @@ func testNativeLauncher(t *testing.T, mode string) {
 	}
 }
 
-func openFrontendTestStream(address string, relay bool) (net.Conn, error) {
+func openFrontendTestStream(t *testing.T, address string, relay bool) (*voicetest.Peer, error) {
 	conn, err := net.DialTimeout("tcp4", address, time.Second)
 	if err != nil {
 		return nil, err
 	}
+	var peer *voicetest.Peer
 	if err = conn.SetDeadline(time.Now().Add(time.Second)); err == nil {
-		hello := map[string]any{"type": "hello", "request_id": 1, "version": 3}
+		hello := map[string]any{"type": "hello", "request_id": 1, "version": 4}
 		features := []string{"base-definition/1", "general-definition/1", "voice-handoff/1"}
 		if relay {
 			features = append(features, "device-capabilities/2", "activity-selection/2", "scoped-relay/1", "client-activity/1",
 				"core-activity-registration/1", "core-relay-notices/1", "core-relay-records/2")
 		}
 		hello["optional_features"] = features
-		err = json.NewEncoder(conn).Encode(hello)
+		peer = voicetest.Upgrade(t, conn)
+		err = peer.Encode(hello)
 	}
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
-	return conn, nil
+	return peer, nil
 }
 
 func TestFrontendProcessFixture(t *testing.T) {

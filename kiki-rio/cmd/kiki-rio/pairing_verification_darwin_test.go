@@ -3,13 +3,13 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"debug/buildinfo"
 	"debug/macho"
 	"encoding/json"
 	"errors"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"net"
 	"os"
@@ -88,11 +88,12 @@ func TestMacOSPairingGoClientWorker(t *testing.T) {
 	if conn.SetDeadline(time.Now().Add(5*time.Second)) != nil {
 		t.Fatal("set Go client read deadline")
 	}
-	_, err = io.WriteString(conn, "{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n")
+	peer := voicetest.Upgrade(t, conn)
+	err = peer.Encode(map[string]any{"type": "hello", "version": 4, "request_id": 1})
 	if err != nil {
 		t.Fatal("send Go client hello")
 	}
-	line, err := bufio.NewReaderSize(conn, 4096).ReadSlice('\n')
+	line, err := peer.Message()
 	var reply struct{ Type string }
 	if err != nil || json.Unmarshal(line, &reply) != nil || reply.Type != "hello_reply" {
 		t.Fatal("receive Go client hello reply")

@@ -23,14 +23,12 @@ of this delivery. Actual access assumptions and minimal connection behavior
 must be specified accurately, without claiming that LAN membership proves
 peer identity or protects traffic.
 
-Use the [protected Go v3 route](../ipc/remote-client.md#iphone-v3-on-a-paired-rio-host)
-for paired clients. The [voice contract](../ipc/rio-voice-v3.md) owns feature
+Use the [protected Go v4 route](../ipc/remote-client.md#iphone-v4-on-a-paired-rio-host)
+for paired clients. The [voice contract](../ipc/rio-voice-v4.md) owns feature
 negotiation and admission. General, DCS and Fallon use the shared connection.
 Integration retains its verified Core attachment for DCS.
 
-At the coordinated Voice cutover ([VT-05](https://github.com/ryumiel/kiki/issues/1429)),
-the [Voice v4 candidate](../ipc/rio-voice-v4.md) replaces Go v3 framing for
-paired clients. Upgrade the authenticated stream in place. A single WebSocket
+Upgrade the authenticated stream in place. A single WebSocket
 keeps control and binary audio ordered across interruption and handoff.
 This preserves pinning, enrollment and relay grants. It leaves the separate
 native v2 deployment and direct Character WebRTC playback unchanged.

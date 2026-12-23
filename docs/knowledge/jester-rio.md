@@ -116,7 +116,7 @@ Files: `crates/kiki-dcs/src/vaicom/jester/mod.rs`
 ### 7. Intent Routing Through the Tool Bridge
 
 The [Rio boundary](../arch/rio-boundary.md) describes who owns simulator
-access. The [DCS Core relay](../ipc/rio-voice-v3.md#dcs-core-relay) describes
+access. The [DCS Core relay](../ipc/rio-voice-v4.md#dcs-core-relay) describes
 how Integration publishes available tools and how Rio routes calls for the
 selected activity. The [Core IPC guide](../ipc/core-rio.md) covers direct
 clients.

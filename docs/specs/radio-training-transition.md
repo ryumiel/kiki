@@ -226,7 +226,7 @@ and voice calls. Assert product outcomes across Training, General and DCS.
    input through Rio. Remove Training's native driven registration,
    turn-to-model and speech requests, scene and attempt state, and
    receipt-driven advancement from both clients.
-   Update the [owner protocol examples](../ipc/rio-voice-v3.md#activity-owner-tasks-and-playback-facts).
+   Update the [owner protocol examples](../ipc/rio-voice-v4.md#activity-owner-tasks-and-playback-facts).
    Retain generic registration, owner and observer negotiation, private
    tasks and playback facts for other consumers. Verify a synthetic driven
    Activity still controls its own response. Training no longer takes the

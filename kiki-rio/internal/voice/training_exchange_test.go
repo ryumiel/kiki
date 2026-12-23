@@ -367,7 +367,7 @@ func saveGeneralNickname(t *testing.T, primary *memory.Source) {
 	t.Helper()
 	reg := memoryFixture(t, primary)
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} }, nil, func(cfg *serviceConfig) { cfg.fixtureMemory = reg }, realtimeTestTransport{eventDriven: true})
-	p, snap := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	p, snap := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 4})
 	defer p.c.Close()
 	expectSharedFrame(p, "conversation_ready", snap, "0")
 	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})

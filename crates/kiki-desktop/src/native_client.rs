@@ -42,9 +42,9 @@ mod tests {
     }
 
     #[test]
-    fn v3_shared_wire_cases_use_the_actual_codec() {
+    fn v4_shared_wire_cases_use_the_actual_codec() {
         let vectors: Value = serde_json::from_str(include_str!(
-            "../../../contracts/fixtures/rio-voice-v3.json"
+            "../../../contracts/fixtures/rio-voice-v4.json"
         ))
         .unwrap();
         for case in vectors["wire_cases"].as_array().unwrap() {
@@ -302,8 +302,8 @@ use std::collections::HashSet;
 
 const SCHEMA: &str = include_str!("../../../contracts/native-client.schema.json");
 const PROFILE: &str = include_str!("../../../contracts/native-client-v2.json");
-const V3_SCHEMA: &str = include_str!("../../../contracts/rio-voice-v3.schema.json");
-const V3_PROFILE: &str = include_str!("../../../contracts/rio-voice-v3.json");
+const V4_SCHEMA: &str = include_str!("../../../contracts/rio-voice-v4.schema.json");
+const V4_PROFILE: &str = include_str!("../../../contracts/rio-voice-v4.json");
 const SHARED_SCHEMA: &str =
     include_str!("../../../contracts/rio-shared-conversation-v1.schema.json");
 pub(crate) const CONFIRMATION_FEATURE: &str = "command-confirmation-default/1";
@@ -364,8 +364,8 @@ pub(crate) enum CodecError {
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-pub(crate) fn protocol_version(v3: bool) -> Result<u32, CodecError> {
-    let profile: Value = serde_json::from_str(if v3 { V3_PROFILE } else { PROFILE })
+pub(crate) fn protocol_version(v4: bool) -> Result<u32, CodecError> {
+    let profile: Value = serde_json::from_str(if v4 { V4_PROFILE } else { PROFILE })
         .map_err(|_| CodecError::Contract)?;
     profile["version"]
         .as_u64()
@@ -380,9 +380,9 @@ struct Contract {
     max_frame: usize,
 }
 impl Contract {
-    fn load(v3: bool) -> Result<Self, CodecError> {
-        let (schema, profile) = if v3 {
-            (V3_SCHEMA, V3_PROFILE)
+    fn load(v4: bool) -> Result<Self, CodecError> {
+        let (schema, profile) = if v4 {
+            (V4_SCHEMA, V4_PROFILE)
         } else {
             (SCHEMA, PROFILE)
         };
@@ -390,7 +390,11 @@ impl Contract {
         let profile: Value = serde_json::from_str(profile).map_err(|_| CodecError::Contract)?;
         check_schema(&schema, &schema)?;
         let max_line = profile
-            .pointer("/limits/max_line_bytes")
+            .pointer(if v4 {
+                "/limits/max_text_bytes"
+            } else {
+                "/limits/max_line_bytes"
+            })
             .and_then(Value::as_u64)
             .ok_or(CodecError::Contract)? as usize;
         let max_frame = profile
@@ -421,7 +425,7 @@ impl Contract {
             .iter()
             .find(|r| {
                 r.pointer("/properties/type/const").and_then(Value::as_str)
-                    == Some(if v3 { "utterance_end" } else { "ptt_release" })
+                    == Some(if v4 { "utterance_end" } else { "ptt_release" })
             })
             .ok_or(CodecError::Contract)?;
         let encoded_frame_max = max_frame
@@ -450,7 +454,7 @@ impl Contract {
             || max_frame == 0
             || capacity == 0
             || max_utterance == 0
-            || !pcm_max_matches
+            || (!v4 && !pcm_max_matches)
             || release
                 .pointer("/properties/final_samples/maximum")
                 .and_then(Value::as_u64)
@@ -477,7 +481,7 @@ impl Contract {
             .ok_or(CodecError::Contract)?;
         if record.as_str()
             != Some(
-                "https://kiki.local/contracts/rio-voice-v3.schema.json#/definitions/outcome_record",
+                "https://kiki.local/contracts/rio-voice-v4.schema.json#/definitions/outcome_record",
             )
         {
             return Err(CodecError::Contract);
@@ -584,7 +588,9 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
                 if value
                     .as_str()
                     .and_then(|path| path.strip_prefix("#/definitions/"))
-                    .is_none_or(|key| root["definitions"].get(key).is_none()) =>
+                    .is_none_or(|key| {
+                        root["definitions"].pointer(&format!("/{key}")).is_none()
+                    }) =>
             {
                 return Err(CodecError::Contract)
             }
@@ -716,8 +722,10 @@ fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
         return valid;
     }
     if let Some(reference) = rule["$ref"].as_str() {
-        let key = reference.rsplit('/').next().unwrap_or("");
-        return valid(&contract.schema["definitions"][key], value, contract);
+        return reference
+            .strip_prefix('#')
+            .and_then(|path| contract.schema.pointer(path))
+            .is_some_and(|target| valid(target, value, contract));
     }
     if let Some(choices) = rule["oneOf"].as_array() {
         if choices.iter().filter(|r| valid(r, value, contract)).count() != 1 {
@@ -964,34 +972,34 @@ pub(crate) fn encode(direction: Direction, message: &Value) -> Result<Vec<u8>, C
 pub(crate) fn encode_for(
     direction: Direction,
     message: &Value,
-    v3: bool,
+    v4: bool,
 ) -> Result<Vec<u8>, CodecError> {
-    encode_stream(direction, message, v3, false)
+    encode_stream(direction, message, v4, false)
 }
 
 #[cfg(test)]
 pub(crate) fn encode_stream(
     direction: Direction,
     message: &Value,
-    v3: bool,
+    v4: bool,
     shared: bool,
 ) -> Result<Vec<u8>, CodecError> {
-    encode_entry(direction, message, v3, shared, true)
+    encode_entry(direction, message, v4, shared, true)
 }
 
 pub(crate) fn encode_entry(
     direction: Direction,
     message: &Value,
-    v3: bool,
+    v4: bool,
     shared: bool,
     line: bool,
 ) -> Result<Vec<u8>, CodecError> {
     static V2: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
-    static V3: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
+    static V4: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
     let contract = if shared {
         SHARED_CONTRACT.get_or_init(Contract::load_shared)
     } else {
-        (if v3 { &V3 } else { &V2 }).get_or_init(|| Contract::load(v3))
+        (if v4 { &V4 } else { &V2 }).get_or_init(|| Contract::load(v4))
     }
     .as_ref()
     .map_err(|_| CodecError::Contract)?;
@@ -1023,13 +1031,13 @@ impl Decoder {
         Self::new_for(direction, false)
     }
     #[cfg(test)]
-    pub(crate) fn new_for(direction: Direction, v3: bool) -> Result<Self, CodecError> {
-        Self::new_stream(direction, v3, false)
+    pub(crate) fn new_for(direction: Direction, v4: bool) -> Result<Self, CodecError> {
+        Self::new_stream(direction, v4, false)
     }
 
     pub(crate) fn new_stream(
         direction: Direction,
-        v3: bool,
+        v4: bool,
         shared: bool,
     ) -> Result<Self, CodecError> {
         Ok(Self {
@@ -1037,7 +1045,7 @@ impl Decoder {
             contract: if shared {
                 Contract::load_shared()?
             } else {
-                Contract::load(v3)?
+                Contract::load(v4)?
             },
             partial: Vec::new(),
             failed: false,
