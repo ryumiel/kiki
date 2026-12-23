@@ -43,7 +43,7 @@ function trackedPaths(root) {
     return { error: error.message };
   }
 }
-function legacyMarkdown(root) {
+function legacyMarkdown(root, tracked) {
   const found = [];
   function visit(dir) {
     let entries;
@@ -63,7 +63,25 @@ function legacyMarkdown(root) {
     }
   }
   visit(root);
-  return found;
+  if (!tracked) return found;
+  const drafts = found.filter(
+    (rel) => rel.split("/").includes(".ephemeral") && !tracked.has(rel),
+  );
+  if (!drafts.length) return found;
+
+  // Only a successful lookup can exclude inputs. Discard partial output on error.
+  const lookup = childProcess.spawnSync(
+    "git",
+    ["check-ignore", "--stdin", "-z"],
+    {
+      cwd: root,
+      encoding: "utf8",
+      input: `${drafts.join("\0")}\0`,
+    },
+  );
+  if (lookup.error || lookup.status !== 0) return found;
+  const ignored = new Set(lookup.stdout.split("\0"));
+  return found.filter((rel) => !ignored.has(rel));
 }
 function legacyEligible(ref) {
   if (!ref || ref.trim().length === 0) return false;
@@ -238,7 +256,9 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
         `${rel}:1 [coverage] incomplete coverage: tracked input is missing from the working tree`,
       );
   }
-  const legacyFiles = new Set(legacyMarkdown(root));
+  const legacyFiles = new Set(
+    legacyMarkdown(root, Array.isArray(listed) ? tracked : null),
+  );
   const markdown = [
     ...new Set([
       ...legacyFiles,
