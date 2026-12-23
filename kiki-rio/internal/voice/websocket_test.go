@@ -320,6 +320,60 @@ func TestVoiceSocketCombinedAvailabilityLimit(t *testing.T) {
 	}
 }
 
+func TestVoiceSocketReconnectRetiresOperationBeforeHello(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := Deterministic(DeterministicReply, nil)
+	useVoiceSocket(&provider.config)
+	tr, err := provider.Transport(ctx, ln)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workers := tr.Start(ctx)
+	defer func() { cancel(); tr.Stop(); workers.Wait() }()
+	step := func() any {
+		t.Helper()
+		event, err := tr.Next()
+		if err != nil || event == nil {
+			t.Fatal("missing transport event", err)
+		}
+		tr.Dispatch(event)
+		return event
+	}
+	// A shared activity owner retires the previous operation after TCP
+	// accept but before the reconnecting media client sends its HTTP GET.
+	opCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	tr.state = conversation{id: newConversationID(), nextInput: 3}
+	tr.operation = &voiceOperation{state: tr.state, ctx: opCtx, cancel: stop, provider: provider.config.immediate}
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	step()
+	tr.retireActivityVoice()
+	if event := step(); tr.current == nil || len(tr.fences) != 0 {
+		t.Fatalf("expected retirement fence, got %T", event)
+	}
+	p := upgradePeer(t, conn)
+	if err := tr.current.status("operation_ended"); err != nil {
+		t.Fatal(err)
+	}
+	p.send(object{"type": "hello", "version": 4, "request_id": 1})
+	step()
+	if m := p.read("hello_reply"); m["result"] != "ok" {
+		t.Fatal(m)
+	}
+	if m := p.read("status"); m["reason"] != "connected" || m["operation_id"] != nil {
+		t.Fatal(m)
+	}
+}
+
 func TestVoiceSocketManagedStop(t *testing.T) {
 	for _, stopFirst := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stop wins", false: "hello wins"}[stopFirst], func(t *testing.T) {

@@ -1187,6 +1187,15 @@ func (s *voiceService) post(ctx context.Context, ev any) bool {
 }
 
 func (p *voiceAttachment) enqueue(item deliveryItem) error {
+	// A reconnect can reserve media ownership while HTTP upgrade is still
+	// pending. The actor may retire a retained operation in the meantime.
+	// Settle internal fences, but let hello publish the first, current status.
+	if p.socket != nil && !p.hello && item.fence == nil {
+		if item.message["type"] == "status" {
+			return nil
+		}
+		return errWire
+	}
 	select {
 	case p.out <- item:
 		return nil
