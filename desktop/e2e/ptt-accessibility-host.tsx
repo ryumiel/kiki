@@ -158,9 +158,6 @@ export async function mountPttHost() {
           error: null,
           config_path: "ios-client-only",
         }}
-        onBootstrap={() => {
-          throw new Error("Unexpected bootstrap write");
-        }}
         eligible
         surfaceVisible
         desktopFrontend={false}

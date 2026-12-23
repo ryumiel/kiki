@@ -13,7 +13,8 @@ import App from "../App";
 import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
 import type { NativeStateIdentity } from "../contracts/NativeStateIdentity";
 import type { Request as CharacterRequest } from "../core/characterReceiver";
-import type { ClientSnapshot } from "../core/deploymentApi";
+import { retireDcsDocument } from "../core/dcsObservation";
+import type { ClientSnapshot, FrontendView } from "../core/deploymentApi";
 
 vi.mock("@ionic/react", () => import("./ionicMock"));
 beforeEach(() => {
@@ -27,6 +28,10 @@ beforeEach(() => {
 });
 
 const invoke = vi.hoisted(() => vi.fn());
+const frontendSelection = vi.fn<() => { last_view: FrontendView | null }>(
+  () => ({ last_view: null }),
+);
+const openFrontendSettings = vi.fn(() => "selection-grant");
 const observationCalls: Array<[string, Record<string, unknown> | undefined]> =
   [];
 let identity: NativeStateIdentity | undefined;
@@ -66,6 +71,11 @@ vi.mock("@tauri-apps/api/core", () => ({
     constructor(readonly onmessage: (message: null) => void) {}
   },
   invoke: async (command: string, args?: Record<string, unknown>) => {
+    if (command === "get_frontend_selection") return frontendSelection();
+    if (command === "get_settings_presentation_visibility")
+      return { visible: true, revision: 0 };
+    if (command === "open_frontend_settings") return openFrontendSettings();
+    if (command === "retire_settings_view") return;
     if (
       [
         "subscribe_native_state",
@@ -116,6 +126,8 @@ afterEach(async () => {
   cleanup();
   await new Promise((resolve) => setTimeout(resolve, 0));
   invoke.mockReset();
+  frontendSelection.mockReset();
+  openFrontendSettings.mockClear();
   holdUnsubscribe = undefined;
   attachmentEpoch = 1;
   attachmentId = "attachment";
@@ -128,7 +140,7 @@ const bootstrap = {
   pending_restart_mode: null,
   restart_required: false,
   error: null,
-  config_path: "/tmp/kiki/config/desktop-client.json",
+  config_path: "/tmp/kiki/config/frontend.json",
 };
 const client = {
   endpoint: "/tmp/kiki/runtime/rio-client/control.sock",
@@ -859,33 +871,42 @@ describe("deployment composition", () => {
     ).toHaveLength(1);
   });
 
-  it("leaves native voice untouched while browsing passive DCS on Windows", async () => {
+  it("restores passive DCS and saves the switch to native on a renamed Windows Frontend", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
-    invoke.mockResolvedValueOnce(bootstrap);
+    frontendSelection.mockReturnValueOnce({ last_view: "observation" });
+    invoke.mockImplementation(async (command) => {
+      switch (command) {
+        case "get_bootstrap":
+          return { ...bootstrap, config_path: "C:/test/desktop-client.json" };
+        case "observe_frontend_dcs":
+          throw "Select local Integration in Settings.";
+        case "stop_frontend_dcs":
+        case "save_frontend_view":
+          return;
+        case "read_native_state":
+          return client;
+        default:
+          throw new Error(`unexpected command: ${command}`);
+      }
+    });
     render(<App />);
     expect(
-      await screen.findByRole("heading", { name: "DCS observation" }),
-    ).toBeDefined();
+      await screen.findByRole("button", { name: "Choose observation source" }),
+    ).toBeVisible();
+    expect(observationCalls).toHaveLength(0);
+    expect(frontendSelection).toHaveBeenCalledOnce();
     fireEvent.click(
       screen.getByRole("button", { name: "Native conversation" }),
     );
-    expect(
-      await screen.findByRole("heading", {
-        name: "Native conversation unavailable",
-      }),
-    ).toBeDefined();
-    expect(
-      screen.getByText(
-        /Integration handles capture, push-to-talk and playback/,
-      ),
-    ).toHaveTextContent("Settings → AI provider");
-    fireEvent.click(screen.getByRole("button", { name: "DCS observation" }));
-    expect(observationCalls).toHaveLength(0);
-    expect(invoke.mock.calls).toEqual([["get_bootstrap", undefined]]);
+    expect(await screen.findByText(/Rio unavailable/)).toBeVisible();
+    expect(invoke).toHaveBeenCalledWith("save_frontend_view", {
+      view: "native",
+    });
   });
 
   it("shows the managed native conversation in the Windows Frontend", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    frontendSelection.mockReturnValueOnce({ last_view: "native" });
     const managed = {
       ...client,
       endpoint: "managed://local-rio",
@@ -898,7 +919,6 @@ describe("deployment composition", () => {
       if (command === "get_bootstrap") {
         return { ...bootstrap, config_path: "C:/test/config/frontend.json" };
       }
-      if (command === "get_frontend_selection") return { last_view: "native" };
       if (command === "read_native_state") return managed;
       throw new Error(`unexpected command: ${command}`);
     });
@@ -920,6 +940,7 @@ describe("deployment composition", () => {
     "MacIntel",
   ])("uses native v4 Start for General Rio and keeps its endpoint out of manual Connect (%s)", async (platform) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    frontendSelection.mockReturnValueOnce({ last_view: "native" });
     const general = {
       ...client,
       endpoint: "owned://general-rio",
@@ -936,8 +957,6 @@ describe("deployment composition", () => {
       async (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap")
           return { ...bootstrap, config_path: "C:/test/config/frontend.json" };
-        if (command === "get_frontend_selection")
-          return { last_view: "native" };
         if (command === "read_native_state") return general;
         if (command === "client_owned_effect") {
           return args?.request.action === "reserve"
@@ -982,6 +1001,7 @@ describe("deployment composition", () => {
 
   it("routes Windows no-selection to source selection and a selected disconnect to Retry", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    frontendSelection.mockReturnValueOnce({ last_view: "observation" });
     let emit = () => {};
     let selected = false;
     let disconnected = false;
@@ -999,10 +1019,6 @@ describe("deployment composition", () => {
       switch (command) {
         case "get_bootstrap":
           return { ...bootstrap, config_path: "C:/test/config/frontend.json" };
-        case "get_frontend_selection":
-          return { last_view: "observation" };
-        case "get_settings_presentation_visibility":
-          return { visible: true, revision: 0 };
         case "observe_frontend_dcs":
           if (!selected) throw "Select local Integration in Settings.";
           emit = () => args.channel.onmessage(null);
@@ -1019,14 +1035,11 @@ describe("deployment composition", () => {
                 }
               : projection,
           ];
-        case "open_frontend_settings":
-          return "selection-grant";
         case "select_local_integration_target":
           selected = true;
           return { selected: true, changed: true };
         case "stop_frontend_dcs":
         case "save_frontend_view":
-        case "retire_settings_view":
           return undefined;
         default:
           throw new Error(`unexpected command: ${command}`);
@@ -1160,16 +1173,8 @@ describe("deployment composition", () => {
       switch (command) {
         case "get_bootstrap":
           return { ...bootstrap, config_path: "/test/config/frontend.json" };
-        case "get_frontend_selection":
-          return { last_view: null };
         case "read_native_state":
           return initial;
-        case "get_settings_presentation_visibility":
-          return { visible: true, revision: 0 };
-        case "open_frontend_settings":
-          return "fixture-session";
-        case "retire_settings_view":
-          return;
         default:
           throw new Error(`unexpected command: ${command}`);
       }
@@ -1497,6 +1502,7 @@ describe("deployment composition", () => {
       screen.getByText(/iOS manages the microphone and playback route/),
     ).toBeVisible();
     expect(screen.queryByLabelText("Mode after restart")).toBeNull();
+    expect(frontendSelection).not.toHaveBeenCalled();
   });
 
   it("shows invalid bootstrap without Core hydration", async () => {
@@ -1515,39 +1521,37 @@ describe("deployment composition", () => {
     ).toBeVisible();
     expect(screen.queryByLabelText("Mode after restart")).toBeNull();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual(["get_bootstrap"]);
+    expect(frontendSelection).not.toHaveBeenCalled();
   });
 
-  it("retains running mode and restart notice after mode save", async () => {
-    invoke.mockImplementation((command: string) => {
-      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "read_native_state") return Promise.resolve(client);
-      if (command === "save_deployment_mode")
-        return Promise.resolve({
+  it.each([
+    "frontend.json",
+    "desktop-client.json",
+  ])("keeps Frontend settings fixed with %s", async (basename) => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap")
+        return {
           ...bootstrap,
+          config_path: `/test/${basename}`,
           pending_restart_mode: "local_runtime",
           restart_required: true,
-        });
+        };
+      if (command === "read_native_state") return client;
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-    fireEvent.change(await screen.findByLabelText("Mode after restart"), {
-      target: { value: "local_runtime" },
-    });
     await waitFor(() =>
       expect(
-        screen.getAllByText(/Restart Kiki to apply/).length,
-      ).toBeGreaterThan(0),
+        screen.getByRole("button", { name: "Select local Integration" }),
+      ).toBeEnabled(),
     );
-    expect(screen.getByText("Running: Rio client")).toBeVisible();
-    expect(
-      screen.getByText("Restart Kiki to apply the saved mode, Local runtime."),
-    ).toBeVisible();
-    expect(invoke.mock.calls.map(([name]) => name)).toEqual([
-      "get_bootstrap",
-      "read_native_state",
+    expect(openFrontendSettings).toHaveBeenCalledOnce();
+    expect(screen.queryByLabelText("Mode after restart")).toBeNull();
+    expect(screen.queryByText(/Restart Kiki to apply the saved/)).toBeNull();
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
       "save_deployment_mode",
-    ]);
+    );
   });
 
   it("permits initial Start before provider readiness and keeps a delayed rejection visible", async () => {
@@ -2109,11 +2113,10 @@ describe("deployment composition", () => {
       };
       const requests: CharacterRequest[] = [];
       const effects: NativeOwnedEffectRequest[] = [];
+      frontendSelection.mockReturnValueOnce({ last_view: "native" });
       invoke.mockImplementation(async (command, args) => {
         if (command === "get_bootstrap")
           return { ...bootstrap, config_path: "C:/test/frontend.json" };
-        if (command === "get_frontend_selection")
-          return { last_view: "native" };
         if (command === "read_native_state") return { ...state };
         if (command === "client_owned_effect") {
           effects.push(args.request);
@@ -2820,9 +2823,10 @@ it("joins old cleanup across module re-evaluation before admitting a successor",
   }
   render(<RefreshedConsumer />);
   nextRecovery = "Fresh successor projection";
-  expect(add.mock.calls.filter(([name]) => name === "pagehide")).toHaveLength(
-    0,
-  );
+  expect(add.mock.calls.filter(([name]) => name === "pagehide")).toEqual([
+    ["pagehide", retireDcsDocument],
+  ]);
+  expect(remove).toHaveBeenCalledWith("pagehide", retireDcsDocument);
   await observeWithTestClock(20, () =>
     reloaded.nativeStateObservation.setEligible(true),
   );

@@ -113,19 +113,13 @@ describe("production conversation admission projection", () => {
   });
   it.each([
     [null, false, true, {}, "Wait for client state."],
-    [
-      baseline,
-      true,
-      true,
-      {},
-      "Restart Kiki to apply the saved deployment mode.",
-    ],
+    [baseline, true, true, {}, "Restart Kiki to use Start and PTT."],
     [
       { ...baseline, restart_required: true },
       false,
       true,
       {},
-      "Restart Kiki to apply the saved deployment mode.",
+      "Restart Kiki to use Start and PTT.",
     ],
     [baseline, false, false, {}, "Return to Kiki to use the session controls."],
     [

@@ -123,11 +123,10 @@ explains the Rust/Swift ownership and focused test commands.
 
 ## Deployment settings
 
-Hosts that support deployment selection show the running mode and the mode saved
-for the next launch as **Local runtime** or **Rio client**. Restart Kiki to apply a
-pending change. If bootstrap reports invalid configuration, correct the file at
-the displayed path and restart. The fixed-role Frontend, Integration and iOS apps
-keep their assigned roles.
+The launch target fixes the running mode: **Rio client** for Frontend and
+**Local runtime** for Integration. Open the other app to use its tools.
+The iOS app always runs as a client. If startup reports invalid configuration,
+correct the file at the displayed path and restart Kiki.
 
 ## Rio client mode
 

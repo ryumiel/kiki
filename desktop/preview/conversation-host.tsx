@@ -40,9 +40,6 @@ async function mountHost() {
             error: null,
             config_path: "ios-client-only",
           }}
-          onBootstrap={() => {
-            throw new Error("Unexpected bootstrap mutation");
-          }}
           eligible
           surfaceVisible
           desktopFrontend={false}

@@ -16,13 +16,11 @@ import { useSettingsNavigation } from "../settings/SettingsNavigation";
 interface SettingsViewProps {
   active: boolean;
   bootstrap?: BootstrapSnapshot;
-  onBootstrap?: (next: BootstrapSnapshot) => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   active,
   bootstrap,
-  onBootstrap,
 }) => {
   const { view } = useSettingsSession(active);
   const settings = useSettingsNavigation();
@@ -61,9 +59,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="tab-content settings-view" ref={containerRef}>
-      {bootstrap && onBootstrap && (
-        <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
-      )}
+      {bootstrap && <DeploymentSettings bootstrap={bootstrap} />}
       {view?.adapter && <IntegrationSettingsHost adapter={view.adapter} />}
       {view?.presentation && (
         <div hidden={!!settings && settings.section !== "AI provider"}>
