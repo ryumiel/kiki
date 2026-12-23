@@ -85,10 +85,18 @@ pub fn output(bytes: &[u8]) -> io::Result<Frame> {
 /// Validate the resulting control with the selected shared or plain client
 /// schema before dispatch. Message length includes all original whitespace.
 pub fn control(text: &str) -> io::Result<Value> {
+    checked_control(text, |_| true)
+}
+
+/// Apply a wire schema before adapting the hello to the local state machine.
+pub fn checked_control(text: &str, accepts: impl FnOnce(&Value) -> bool) -> io::Result<Value> {
     if text.len() > LIMIT {
         return Err(invalid());
     }
     let Unique(mut value) = serde_json::from_str(text).map_err(|_| invalid())?;
+    if !accepts(&value) {
+        return Err(invalid());
+    }
     match value["type"].as_str().ok_or_else(invalid)? {
         "hello_reply" if value["version"] == 4 => value["version"] = json!(3),
         "hello_reply" | "input_audio" | "output_audio" => return Err(invalid()),

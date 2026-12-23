@@ -262,9 +262,41 @@ impl Drop for Plain {
 
 struct Voice {
     ws: WebSocket<Plain>,
+    server: &'static jsonschema::JSONSchema,
     admission: Arc<DesktopAdmission>,
     incoming: io::Cursor<Vec<u8>>,
     user_write: bool,
+    rejecting: bool,
+}
+
+/// Compile the selected directional schema once, resolving every dependency
+/// from the local contract registry. Never fetch a schema supplied by a peer.
+fn server_contract(shared: bool) -> io::Result<&'static jsonschema::JSONSchema> {
+    use std::sync::OnceLock;
+    static SHARED: OnceLock<Option<jsonschema::JSONSchema>> = OnceLock::new();
+    static PLAIN: OnceLock<Option<jsonschema::JSONSchema>> = OnceLock::new();
+    const V3: &str = include_str!("../../../../../../../contracts/rio-voice-v3.schema.json");
+    const V4: &str = include_str!("../../../../../../../contracts/rio-voice-v4.schema.json");
+    const CONVERSATION: &str =
+        include_str!("../../../../../../../contracts/rio-shared-conversation-v1.schema.json");
+    const SHARED_V4: &str =
+        include_str!("../../../../../../../contracts/rio-shared-conversation-voice-v4.schema.json");
+    let cache = if shared { &SHARED } else { &PLAIN };
+    cache.get_or_init(|| {
+        let mut options = jsonschema::JSONSchema::options();
+        for source in [V3, V4, CONVERSATION, SHARED_V4] {
+            let document: Value = serde_json::from_str(source).ok()?;
+            options.with_document(document["$id"].as_str()?.to_owned(), document);
+        }
+        let name = if shared { "rio-shared-conversation-voice-v4" } else { "rio-voice-v4" };
+        let root = serde_json::json!({"$ref":format!("https://kiki.local/contracts/{name}.schema.json#/definitions/server")});
+        options.should_validate_formats(true)
+            .with_format("kiki-hex-id", |s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+            .with_format("kiki-safe-text", |s| s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.: /-".contains(&b)))
+            .with_format("kiki-prompt-utf8", |s| s.len() <= 2048)
+            .with_format("kiki-pcm-base64", |s| decode_pcm(s).is_some())
+            .compile(&root).ok()
+    }).as_ref().ok_or_else(|| io::Error::other("cannot load Voice v4 server contract"))
 }
 
 impl Voice {
@@ -275,6 +307,7 @@ impl Voice {
         admission: Arc<DesktopAdmission>,
     ) -> io::Result<Self> {
         let url = wire::resource(address, protected)?;
+        let server = server_contract(stream.alpn() == ProtectedRioAlpn::SharedConversation)?;
         let config = WebSocketConfig {
             max_message_size: Some(wire::LIMIT),
             max_frame_size: Some(wire::LIMIT),
@@ -323,9 +356,11 @@ impl Voice {
                     }
                     return Ok(Self {
                         ws,
+                        server,
                         admission,
                         incoming: io::Cursor::default(),
                         user_write: false,
+                        rejecting: false,
                     });
                 }
             }
@@ -338,8 +373,7 @@ impl Voice {
                 code,
                 reason: "".into(),
             }));
-            let _ = self.admission.publish(|| self.ws.get_mut().step());
-            let _ = self.admission.publish(|| self.ws.get_mut().step());
+            self.rejecting = true;
         }
         io::ErrorKind::InvalidData.into()
     }
@@ -347,16 +381,9 @@ impl Voice {
     fn next(&mut self) -> io::Result<Option<Value>> {
         match self.ws.read() {
             Ok(Message::Text(text)) => {
-                let value = wire::control(&text).map_err(|_| self.reject(CloseCode::Protocol))?;
-                // Validate the normalized reply before negotiation strips
-                // optional features and applies the less strict plain schema.
-                if value["type"] == "hello_reply"
-                    && self.alpn() == ProtectedRioAlpn::SharedConversation
-                    && self.validate_shared_server_frame(&value).is_err()
-                {
-                    return Err(self.reject(CloseCode::Protocol));
-                }
-                Ok(Some(value))
+                wire::checked_control(&text, |value| self.server.is_valid(value))
+                    .map(Some)
+                    .map_err(|_| self.reject(CloseCode::Protocol))
             }
             Ok(Message::Binary(bytes)) => {
                 let frame = wire::output(&bytes).map_err(|_| self.reject(CloseCode::Protocol))?;
@@ -400,6 +427,21 @@ impl ProtectedRioIo for Voice {
             if !self.user_write {
                 std::task::ready!(self.ws.get_mut().poll_submit(cx, &self.admission))?;
             }
+            if self.rejecting {
+                // A frame-size failure leaves unread TCP bytes behind. On
+                // Windows dropping that socket can reset the connection and
+                // erase the Close we just submitted. Consume at most one
+                // window of immediately available plaintext, never wait for it.
+                let mut bytes = [0; 8192];
+                for _ in 0..=wire::LIMIT / bytes.len() {
+                    let mut dst = ReadBuf::new(&mut bytes);
+                    if !matches!(self.ws.get_mut().stream.poll_read_plain(cx, &mut dst), Poll::Ready(Ok(())) if !dst.filled().is_empty())
+                    {
+                        break;
+                    }
+                }
+                return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
+            }
             let count = self.incoming.read(dst.initialize_unfilled())?;
             if count != 0 {
                 dst.advance(count);
@@ -417,6 +459,7 @@ impl ProtectedRioIo for Voice {
                     self.ws.flush().map_err(io::Error::other)?;
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Poll::Pending,
+                Err(_) if self.rejecting => continue,
                 Err(error) => return Poll::Ready(Err(error)),
             }
         }
@@ -425,6 +468,9 @@ impl ProtectedRioIo for Voice {
         self.ws.get_ref().stream.poll_write_ready(cx)
     }
     fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.rejecting {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let message = match wire::outgoing(serde_json::from_slice(bytes)?, decode_pcm)? {
             Payload::Text(text) => Message::Text(text),
             Payload::Binary(data) => Message::Binary(data),

@@ -303,25 +303,29 @@ fn supervised_socket_keeps_launch_fence_after_upgrade() {
 }
 
 #[test]
-fn explicit_loopback_rejects_old_hello_without_opening_audio() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
-    let stream = w.connect_socket().unwrap();
-    let server = thread::spawn(move || {
-        let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
-        let hello = read(&mut ws);
-        assert_eq!(hello["version"], 4);
-        send(
-            &mut ws,
-            json!({"type":"hello_reply","request_id":hello["request_id"],
+fn explicit_loopback_rejects_old_or_oversized_hello_without_opening_audio() {
+    for expected in [CloseCode::Protocol, CloseCode::Size] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut w = worker(Endpoint::TcpV3(listener.local_addr().unwrap()));
+        let stream = w.connect_socket().unwrap();
+        let server = thread::spawn(move || {
+            let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            let hello = read(&mut ws);
+            assert_eq!(hello["version"], 4);
+            if expected == CloseCode::Size {
+                ws.send(Message::Text(" ".repeat(wire::LIMIT + 1))).unwrap();
+            } else {
+                send(
+                    &mut ws,
+                    json!({"type":"hello_reply","request_id":hello["request_id"],
             "version":3,"result":"ok","mode":"general","reason":"version_accepted"}),
-        );
-        assert!(
-            matches!(ws.read(), Ok(Message::Close(Some(frame))) if frame.code == CloseCode::Protocol)
-        );
-    });
-    w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
-    drive(&mut w, |w| w.socket.is_none());
-    assert!(w.media.is_none() && !w.hello);
-    server.join().unwrap();
+                );
+            }
+            assert!(matches!(ws.read(), Ok(Message::Close(Some(frame))) if frame.code == expected));
+        });
+        w.attach_voice_v4(stream, Instant::now() + WAIT).unwrap();
+        drive(&mut w, |w| w.socket.is_none());
+        assert!(w.media.is_none() && !w.hello);
+        server.join().unwrap();
+    }
 }

@@ -130,6 +130,91 @@ async fn loopback_stalled_upgrade_expires_at_one_second() {
 }
 
 #[tokio::test]
+async fn peer_observes_protocol_utf8_and_size_close_codes_before_admission() {
+    use tokio_tungstenite::tungstenite::protocol::frame::{
+        coding::{Data, OpCode},
+        Frame as WsFrame,
+    };
+    let missing_mode = json!({"type":"hello_reply","request_id":1,"version":4,
+        "result":"ok","reason":"version_accepted"});
+    for (message, expected) in [
+        (Message::Text(missing_mode.to_string()), CloseCode::Protocol),
+        (
+            Message::Text(r#"{"type":"heartbeat","type":"heartbeat"}"#.into()),
+            CloseCode::Protocol,
+        ),
+        (
+            Message::Frame(WsFrame::message(vec![0xff], OpCode::Data(Data::Text), true)),
+            CloseCode::Invalid,
+        ),
+        (Message::Text(" ".repeat(wire::LIMIT + 1)), CloseCode::Size),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = Route::Loopback(listener.local_addr().unwrap());
+        let dial = route.attach(
+            Arc::new(DesktopAdmission::default()),
+            Arc::new(Sink::default()),
+            1,
+            None,
+        );
+        let server = async {
+            let mut ws = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            assert_eq!(read(&mut ws).await["version"], 4);
+            ws.send(message).await.unwrap();
+            let close = ws
+                .next()
+                .await
+                .unwrap()
+                .unwrap_or_else(|error| panic!("expected {expected:?}: {error}"));
+            assert!(
+                matches!(&close, Message::Close(Some(frame)) if frame.code == expected),
+                "{close:?}"
+            );
+        };
+        let (result, ()) = tokio::join!(dial, server);
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+#[tokio::test]
+async fn malformed_live_controls_close_both_routes_before_dispatch() {
+    for shared in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let route = if shared {
+            shared_route(addr).await
+        } else {
+            Route::Loopback(addr)
+        };
+        let dial = route.attach(
+            Arc::new(DesktopAdmission::default()),
+            Arc::new(Sink::default()),
+            1,
+            None,
+        );
+        let (result, mut ws) = tokio::join!(dial, admit(listener, 4, shared));
+        let mut peer = result.unwrap();
+        if shared {
+            assert_eq!(peer.socket.read().await.unwrap()["type"], "status");
+        }
+        send(
+            &mut ws,
+            json!({"type":"output_done","output_id":1,"operation_id":OP,"final_samples":-1}),
+        )
+        .await;
+        assert_eq!(
+            peer.socket.read().await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(
+            matches!(ws.next().await, Some(Ok(Message::Close(Some(frame)))) if frame.code == CloseCode::Protocol)
+        );
+    }
+}
+
+#[tokio::test]
 async fn shared_success_requires_version_accepted_before_negotiation() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let route = shared_route(listener.local_addr().unwrap()).await;

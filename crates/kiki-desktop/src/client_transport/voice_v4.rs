@@ -114,6 +114,16 @@ impl Voice {
             code,
             reason: "".into(),
         }));
+        if code == CloseCode::Size {
+            // Discard only already queued plaintext. Unread frame bytes can
+            // otherwise turn a submitted Close into a TCP reset on Windows.
+            let mut bytes = [0; 8192];
+            for _ in 0..=wire::LIMIT / bytes.len() {
+                if !matches!(self.socket.get_mut().read(&mut bytes), Ok(n) if n > 0) {
+                    break;
+                }
+            }
+        }
         io::ErrorKind::InvalidData.into()
     }
 
