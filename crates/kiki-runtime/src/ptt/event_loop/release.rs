@@ -111,17 +111,8 @@ pub(crate) async fn handle_released(
 
     crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, false);
 
-    let remaining_samples = {
-        if state.local_only {
-            state.stop_local_capture().await;
-            ctx.audio_capture.on_ptt_release()
-        } else {
-            let mut client = ctx.bridge_client.lock().await;
-            let samples = client.stop_capture();
-            client.send_final_frame(&samples);
-            samples
-        }
-    };
+    state.stop_local_capture().await;
+    let remaining_samples = ctx.audio_capture.on_ptt_release();
 
     if !remaining_samples.is_empty() {
         let _ = ctx.speech_handle.push_audio_chunk_24k(&remaining_samples);
@@ -328,10 +319,7 @@ pub(crate) async fn handle_released(
         );
     }
 
-    log::info!(
-        "[{}] BridgeClient: stop_capture + final_frame complete",
-        utc_timestamp_ms()
-    );
+    log::info!("[{}] PTT capture stopped", utc_timestamp_ms());
 }
 
 pub(super) fn emit_session_end(

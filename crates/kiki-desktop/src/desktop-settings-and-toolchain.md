@@ -53,8 +53,7 @@ environment explicitly.
 7. **PTT uses Windows Raw Input API on a dedicated thread; audio uses always-on capture.**
    Global PTT capture avoids hook-based input and uses a preroll ring buffer so there is zero RTT
    on PTT press. `AudioCapture` uses `Arc<AtomicU32>` with f32 bit-packing (`to_bits`/`from_bits`)
-   and `Relaxed` ordering for lock-free RMS metering. The bridge audio pipeline connects to
-   `ws://localhost:8080/audio`; it reconnects on press if the stream was closed.
+   and `Relaxed` ordering for lock-free RMS metering. See [PTT delivery](../../../docs/ipc/desktop-rio-audio.md).
 
 8. **The shared settings editor displays volume as a percentage.**
    In `desktop/src/components/settings/AudioVolumes.tsx`, `volumeDraft` displays a stored
@@ -113,10 +112,6 @@ environment explicitly.
 - **Rebuilding VrBridge on settings change**: Calling `VrBridge::new()` or `VrBridge::with_settings()`
   at runtime drops the `ShmProducer`, disconnecting all consumers. Always use
   `update_settings(&mut self)` in-place.
-- **WS mutex deadlock in BridgeClient**: The background audio streaming task holds the WS lock
-  across `ws.send().await`; `stop_audio_streaming()` waits for the same lock while holding the
-  BridgeClient mutex. This freezes the PTT event loop. Fix: dedicated WS writer task via `mpsc`
-  channel (`AudioCommand::Send(bytes)`, `AudioCommand::Stop`).
 - **Volume units inconsistency**: Rust/Tauri `audio.input-volume` config key is 0.0-1.0; old UI
   code saved 0-100. Always apply the migration guard when reading saved settings.
 - **Adding a remote Rust cache to CI**: Current self-hosted CI deliberately retains the workspace

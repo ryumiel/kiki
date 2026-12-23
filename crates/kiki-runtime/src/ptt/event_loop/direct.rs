@@ -198,10 +198,6 @@ pub(crate) struct DirectTestControls {
     #[cfg(windows)]
     pub(crate) fallback_requests:
         parking_lot::Mutex<Option<mpsc::Sender<kiki_speech::FallbackRequest>>>,
-    #[cfg(windows)]
-    pub(crate) fallback_url: String,
-    #[cfg(windows)]
-    pub(crate) bridge_url: Option<String>,
     pub(crate) local_cancel: Option<Arc<LocalCancelTestControls>>,
 }
 
@@ -231,7 +227,6 @@ pub(crate) async fn run_selected_desktop_ptt_event_loop(
 ) -> bool {
     let mut state = PttMutableState {
         retiring_tasks: Some(Vec::new()),
-        local_only: true,
         ..PttMutableState::default()
     };
     let dispatcher = PttDispatcher::new(ctx.core_runtime.clone(), ctx.world_model.clone(), "cli");
@@ -250,7 +245,7 @@ pub(crate) async fn run_selected_desktop_ptt_event_loop(
             }
             run_selected(&ctx, &dispatcher, &mut state, direct, &mut peer).await;
         } else {
-            // Installation failure still closes both legacy network paths.
+            // Without direct capture, keep the local PTT path available.
             let events = ctx.ptt_handler.get_event_rx();
             while let Some(event) = events.lock().await.recv().await {
                 dispatch_event(&ctx, &dispatcher, event, &mut state, None).await;
@@ -956,11 +951,16 @@ async fn run_selected(
                         associate_fallback(Some(&mut released), request, #[cfg(test)] input.controls.as_deref());
                     }
                 }
+                // Keep local no-match feedback when this press has no current voice route.
+                let epoch = released.capture.tagged.epoch;
                 let fallback = !timed_out && matches!(result, RecognitionResult::Fallback)
-                    && released.fallback_class.is_some();
+                    && released.fallback_class.is_some()
+                    && ctx.ptt_handler.latest_direct_epoch() == epoch
+                    && released.route.is_some()
+                    && released.route == peer.as_ref().and_then(|peer| peer.radio_route(epoch));
                 state.tagged_release = Some((result, fallback));
                 dispatch_event(ctx, dispatcher, PttEvent::Released(released.slot), state, None).await;
-                if fallback && ctx.ptt_handler.latest_direct_epoch() == released.capture.tagged.epoch {
+                if fallback && ctx.ptt_handler.latest_direct_epoch() == epoch {
                     let offered = match (released.route, released.fallback_class, peer.as_mut()) {
                         (Some((generation, operation)), Some(class), Some(peer)) => {
                             let press = Press {
@@ -1408,7 +1408,7 @@ async fn begin_tagged_radio(
     }
     let radio = edge.radio.take()?;
     let committed = radio.committed.clone()?;
-    let channel = radio.bridge_context.clone();
+    let channel = radio.channel_context.clone();
     state.tagged_radio = Some(radio);
     state.partial_epoch = Some((epochs.clone(), edge.id));
     dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;

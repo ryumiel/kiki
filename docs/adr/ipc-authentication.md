@@ -36,10 +36,6 @@ writes the token file). See [docs/ipc/core-rio.md](../ipc/core-rio.md)
 **Core audio WebSocket** (port 7202) validates `auth_token` in its initial
 `rio_audio` handshake.
 
-**Rio PCM input WebSocket** (port 8080) accepts the token as a
-`?token=<value>` query parameter on WS upgrade. It is outside the Core-Rio
-IPC boundary.
-
 Token comparison uses `subtle::ConstantTimeEq` to prevent timing side-channels.
 
 ### Drivers

@@ -167,7 +167,6 @@ struct Fixture {
     allow_admission: watch::Sender<bool>,
     observations: mpsc::UnboundedReceiver<Value>,
     device: Arc<OutputDevice>,
-    legacy: TcpListener,
 }
 
 impl Fixture {
@@ -200,8 +199,6 @@ impl Fixture {
     ) -> Self {
         let (_temp, host) = direct_runtime_host().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let legacy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let legacy_url = format!("ws://{}/", legacy.local_addr().unwrap());
         let (commands, command_rx) = mpsc::channel(8);
         let (observed, observations) = mpsc::unbounded_channel();
         let (_allow, allowed) = watch::channel(true);
@@ -248,8 +245,6 @@ impl Fixture {
                         allow_packets: allowed.clone(),
                         allow_admission: admission_allowed,
                         fallback_requests: Mutex::new(None),
-                        fallback_url: legacy_url.clone(),
-                        bridge_url: Some(legacy_url),
                         local_cancel: Some(Arc::new(LocalCancelTestControls {
                             backend: Mutex::new(Some(backend)),
                             session_timeout: WAIT,
@@ -265,11 +260,10 @@ impl Fixture {
         let startup = timeout(WAIT, app.startup()).await;
         if !matches!(startup, Ok(HeadlessStartup::Ready)) {
             eprintln!(
-                "Integration Ready failed: {startup:?}; {}; parent={}, peer={endpoint}, local fixture listener={:?}, legacy={:?}",
+                "Integration Ready failed: {startup:?}; {}; parent={}, peer={endpoint}, local fixture listener={:?}",
                 startup_snapshot(&app),
                 std::process::id(),
                 listener.local_addr(),
-                legacy.local_addr(),
             );
             let retirement = app.quit().wait().await;
             let host_retirement = timeout(WAIT, host.retire()).await;
@@ -287,7 +281,6 @@ impl Fixture {
             allow_admission,
             observations,
             device,
-            legacy,
         }
     }
 
@@ -406,7 +399,6 @@ impl Fixture {
     }
 
     async fn quit(&self) {
-        assert!(timeout(QUIET, self.legacy.accept()).await.is_err());
         assert_eq!(
             self.app.quit().wait().await,
             HeadlessRetirement::Complete,
@@ -2054,6 +2046,44 @@ async fn guarded_integration_keeps_radio_press_and_pcm_during_authority_contenti
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_radio_miss_cannot_follow_a_new_operation() {
+    for original in [None, Some(A)] {
+        let mut fixture = Fixture::start().await;
+        let mut peer = fixture.connect(original, 1, "radio_initial").await;
+        let wiring = fixture.app.wiring().unwrap();
+        setup_jester_world(&wiring.world_model).await;
+        let mut pcm = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        let handler = &wiring.ptt_handler;
+        let tx1 = bind_radio(handler);
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let epoch = handler.latest_direct_epoch();
+        fixture
+            .observe(|value| value["test_edge_epoch"] == epoch)
+            .await;
+        pcm(&[0.25; 4_800]);
+        fixture
+            .status(&mut peer, Some(B), 1, "radio_replaced")
+            .await;
+        handler.on_joystick_button_up(&tx1);
+        pcm(&[]);
+        until(|| {
+            fixture
+                .local_events
+                .events()
+                .iter()
+                .any(|(_, value)| value["reason"] == "no_match")
+        })
+        .await;
+        quiet(&mut peer).await;
+        drop(wiring);
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guarded_integration_radio_withdrawal_fences_captured_local_and_fallback_results() {
     for outcome in [
         kiki_speech::RecognitionOutcome::Intent {
@@ -2106,7 +2136,6 @@ async fn guarded_integration_radio_withdrawal_fences_captured_local_and_fallback
             .iter()
             .any(|(_, value)| value["kind"] == "tool_dispatched"));
         quiet(&mut peer).await;
-        timeout(QUIET, fixture.legacy.accept()).await.unwrap_err();
         drop(wiring);
         fixture.finish().await;
     }

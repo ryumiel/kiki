@@ -15,7 +15,6 @@ pub(crate) struct PttMutableState {
     pub(crate) last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>>,
     pub(super) retiring_tasks: Option<Vec<JoinHandle<()>>>,
     pub(super) headless_press_admitted: bool,
-    pub(super) local_only: bool,
     pub(super) local_capture: Option<(Option<tokio::sync::oneshot::Sender<()>>, JoinHandle<()>)>,
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(super) partial_epoch: Option<(Arc<crate::audio::capture::direct_input::Epochs>, u64)>,

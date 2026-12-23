@@ -151,41 +151,31 @@ test("only existing routine compiler jobs install caching before their compiler 
 test("binary fixture LFS pointers are rejected by the actual validator", (t) => {
   const fixturesDir = fs.mkdtempSync(path.join(tmpdir(), "kiki-binary-lfs-"));
   t.after(() => fs.rmSync(fixturesDir, { recursive: true, force: true }));
-  const file = "capture-frame.bin";
+  const file = "owned-begin.bin";
   const fixture = path.join(fixturesDir, file);
   fs.writeFileSync(
     path.join(fixturesDir, "manifest.json"),
     JSON.stringify({
-      fixtures: [
-        {
-          file,
-          expected: {
-            msgType: 2,
-            sampleRate: 24000,
-            isFinal: false,
-            payloadLength: 2,
-          },
-        },
-      ],
+      owned_output: [{ file, valid: true }],
     }),
   );
 
-  // Run the capture validator from the production contract command with the
-  // temporary fixture directory as its only input.
+  // Use the production profile and validator with an isolated fixture directory.
   const source = fs.readFileSync(
     path.join(root, "scripts/contracts/validate-contracts.js"),
     "utf8",
   );
   const binaryValidator = source.slice(
-    source.indexOf("const decodeBinaryHeader ="),
     source.indexOf("const validateOwnedBinaryFixtures ="),
+    source.indexOf("const run ="),
   );
-  assert(binaryValidator.includes("const validateBinaryFixtures ="));
+  assert(binaryValidator.includes("const validateOwnedBinaryFixtures ="));
   const validate = () =>
-    runInNewContext(`${binaryValidator}\nvalidateBinaryFixtures();`, {
+    runInNewContext(`${binaryValidator}\nvalidateOwnedBinaryFixtures();`, {
       fs,
       path,
       fixturesDir,
+      loadJson: (file) => require(path.join(root, "contracts", file)),
       console: { log() {} },
     });
 
@@ -194,16 +184,16 @@ test("binary fixture LFS pointers are rejected by the actual validator", (t) => 
     [
       "version https://git-lfs.github.com/spec/v1",
       `oid sha256:${"a".repeat(64)}`,
-      "size 8",
+      "size 23",
       "",
     ].join("\n"),
   );
-  assert.throws(validate, /capture-frame\.bin: msgType mismatch/);
+  assert.throws(validate, /owned-begin\.bin: message type mismatch/);
 
-  const bytes = Buffer.alloc(8);
-  bytes[0] = 2;
-  bytes.writeUInt32LE(24000, 1);
-  bytes.writeInt16LE(12345, 6);
+  const bytes = Buffer.alloc(23);
+  bytes.set([3, 1, 1]);
+  bytes.writeBigUInt64LE(1n, 3);
+  bytes.writeUInt32LE(24000, 19);
   fs.writeFileSync(fixture, bytes);
   assert.doesNotThrow(validate);
 });

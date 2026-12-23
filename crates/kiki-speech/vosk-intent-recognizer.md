@@ -1,7 +1,7 @@
 # Vosk Intent Recognizer
 
 > **Status:** Implemented (including two-stage grammar swap)
-> **Implementation:** [Local Vosk worker](src/worker.rs), [fallback wiring](../kiki-runtime/src/wiring.rs), and [audio sender](../kiki-runtime/src/rio_audio_sender.rs)
+> **Implementation:** [Local Vosk worker](src/worker.rs), [fallback wiring](../kiki-runtime/src/wiring.rs), and [Voice v4 delivery](../kiki-runtime/src/ptt/event_loop/direct.rs)
 > **Priority:** HIGH
 > **Components:** `kiki-speech` owns recognition; `kiki-runtime` sends fallback audio. The former `rio/` package is historical.
 
@@ -34,7 +34,7 @@ values rather than `Result<_, String>`.
 - **RecognitionOrchestrator (`crates/kiki-speech/src/orchestrator.rs`):** Coordinates PTT lifecycle, grammar selection via `IntentCatalog`, and fallback behavior while being driven from actor-owned async context.
 - **GrammarManager (`crates/kiki-speech/src/grammar.rs`):** Generates Vosk-compatible JSON grammars from the `IntentCatalog` for each `RecipientClass`.
 - **AgentAudioBuffer (`crates/kiki-speech/src/audio_buffer.rs`):** Retains 24 kHz fallback audio while 16 kHz recognition audio arrives on the separate direct path.
-- **RioAudioSender (`crates/kiki-runtime/src/rio_audio_sender.rs`):** Handles the handoff to rio when local recognition fails or is unavailable. Uses `FallbackContext` from `crates/kiki-speech/src/lib.rs` to track session and recipient information.
+- **Radio handoff:** The runtime matches the request to the original press and checks [delivery eligibility](../../docs/ipc/desktop-rio-audio.md).
 - **IntentCatalog (`crates/kiki-core/src/intents/catalog.rs`):** Authoritative source of intent definitions and phrases, used to map transcribed text back to canonical `IntentId`s.
 
 ### Implementation Details
@@ -76,7 +76,7 @@ PTT Press → SpeechHandle.press() → RecipientClass session
 Audio callback / drain thread → SpeechHandle.push_audio_chunk_24k() (bounded try_send)
   ↓
 AgentAudioBuffer.push_chunk_24k_only()
-    └─ 24k Ring Buffer ──────────────────────→ (on fallback) RioAudioSender
+    └─ 24k Ring Buffer → local fallback request
 ```
 
 1. **PTT Press:** The pilot activates a radio or ICS. The `main.rs` PTT loop identifies the `RecipientClass` based on the PTT channel.
@@ -87,7 +87,7 @@ AgentAudioBuffer.push_chunk_24k_only()
 4. **Recognition:** The worker processes audio against the constrained grammar.
 5. **Outcome:**
     - **Intent:** `RecognitionOrchestrator` resolves the canonical intent through the catalog/finalizer path and returns a structured `RecognitionResult`.
-    - **Unknown/Timeout/Overloaded/Error:** The 24kHz audio buffer is drained and sent to Rio via `RioAudioSender::send_audio_for_recognition()`.
+    - **Fallback:** The selected runtime voice loop may offer the original radio capture. Recognizer errors remain local.
 
 ## Two-Stage Grammar Swap
 
