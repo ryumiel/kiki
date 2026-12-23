@@ -199,6 +199,10 @@ func uniqueVoiceFields(line []byte, only ...string) bool {
 
 func (c command) num(k string) int { return int(c.data[k].(float64)) }
 func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, error) {
+	return d.decodeControl(line, shared, wireVersion)
+}
+
+func (d relayPayloadPolicy) decodeControl(line []byte, shared bool, version int) (command, error) {
 	var m object
 	if !utf8.Valid(line) {
 		return command{}, errWire
@@ -249,10 +253,10 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 	case "hello":
 		required = "request_id version"
 		optional = "optional_features"
-		valid = m["version"] == float64(wireVersion) ||
+		valid = m["version"] == float64(version) ||
 			(shared && integer(m["version"], 1, maxID))
 		if v, exists := m["optional_features"]; exists {
-			valid = valid && featureList(v)
+			valid = valid && (shared || version == wireVersion) && featureList(v)
 		}
 	case confirmationGet:
 		required = "request_id"
@@ -338,6 +342,9 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 		required = "request_id operation_id utterance_id final_samples"
 		valid = integer(m["final_samples"], 0, maxUtterance)
 	case "input_audio":
+		if version != wireVersion {
+			return command{}, errWire
+		}
 		required = "operation_id utterance_id start_sample pcm_base64"
 		s, ok := m["pcm_base64"].(string)
 		if !ok || len(s) > 4*((maxFrame*2+2)/3) {
@@ -444,7 +451,20 @@ func (d relayPayloadPolicy) decodeCapabilityPublication(line []byte, shared bool
 // Normalize an already syntax-checked JSON number without rounding a
 // fractional request ID to a neighboring integer.
 func publicationRequestID(raw json.RawMessage) (uint64, bool) {
+	return exactVoiceInteger(raw, 1, maxID)
+}
+
+func exactVoiceInteger(raw json.RawMessage, min, max uint64) (uint64, bool) {
 	number := string(raw)
+	if min == 0 {
+		mantissa := number
+		if i := strings.IndexAny(number, "eE"); i >= 0 {
+			mantissa = number[:i]
+		}
+		if mantissa != "" && strings.Trim(mantissa, "-0.") == "" {
+			return 0, true
+		}
+	}
 	if number == "" || number[0] < '0' || number[0] > '9' {
 		return 0, false
 	}
@@ -461,11 +481,11 @@ func publicationRequestID(raw json.RawMessage) (uint64, bool) {
 	digits := strings.TrimLeft(whole+fraction, "0")
 	significant := strings.TrimRight(digits, "0")
 	scale := exponent - int64(len(fraction)) + int64(len(digits)-len(significant))
-	if significant == "" || scale < 0 || int64(len(significant))+scale > 10 {
+	if significant == "" || scale < 0 || int64(len(significant))+scale > 16 {
 		return 0, false
 	}
-	id, err := strconv.ParseUint(significant+strings.Repeat("0", int(scale)), 10, 31)
-	return id, err == nil && id != 0
+	id, err := strconv.ParseUint(significant+strings.Repeat("0", int(scale)), 10, 53)
+	return id, err == nil && id >= min && id <= max
 }
 
 func encode(w io.Writer, m object) error {

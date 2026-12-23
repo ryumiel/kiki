@@ -756,8 +756,7 @@ func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRel
 		}
 		frame["scope_id"] = call.moduleScope
 	}
-	encoded, err := json.Marshal(frame)
-	if err != nil || len(encoded)+1 > maxLine || p.enqueue(deliveryItem{coreRelay: &coreRelayDelivery{relay: relay, call: call, frame: frame, admit: relay.admit}}) != nil {
+	if !s.shared.fitsFrame(frame) || p.enqueue(deliveryItem{coreRelay: &coreRelayDelivery{relay: relay, call: call, frame: frame, admit: relay.admit}}) != nil {
 		relay.state.retire(call)
 		return false
 	}

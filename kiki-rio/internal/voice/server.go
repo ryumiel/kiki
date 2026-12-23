@@ -35,6 +35,9 @@ const (
 )
 
 type serviceConfig struct {
+	// Only test entry points install candidate framing. Keep the accepted
+	// connection itself for identity, revocation, shutdown and managed Admit.
+	fixtureWire func(net.Conn) *voiceSocket
 	// In-process fixtures can supply a bound registry and observe the save
 	// request independently of repository setup and publication.
 	fixtureMemory             *memory.Registry
@@ -229,6 +232,7 @@ type deliveryPCM struct {
 type voiceAttachment struct {
 	*attachment
 	conn                     net.Conn
+	socket                   *voiceSocket
 	out                      chan deliveryItem
 	epoch                    *deliveryEpoch
 	epochID                  uint64
@@ -582,6 +586,7 @@ func (p Provider) Transport(ctx context.Context, ln net.Listener) (*Transport, e
 
 	return &Transport{listener: ln, supervisedRelay: supervisedRelay, supervisedFrontend: supervisedFrontend,
 		voiceService: &voiceService{config: cfg, events: make(chan any),
+			shared:       sharedConversation{messageFraming: cfg.fixtureWire != nil},
 			baseRequired: cfg.clientPolicy,
 			peers:        make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
 			fences: make(map[*deliveryEpoch]*voiceAttachment)}}, nil
@@ -1017,23 +1022,26 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		return
 	}
 	if p.shared && cmd.kind == "hello" && !p.hello {
-		if cmd.data["version"] == float64(wireVersion) {
-			s.negotiateVoiceHandoff(p, cmd)
-			offered, _ := cmd.data["optional_features"].([]any)
-			if target := s.config.character; p.voiceHandoff && target != nil && slices.Contains(offered, any(target.feature())) {
-				p.characterFeature = target.feature()
+		s.negotiateVoiceHandoff(p, cmd)
+		offered, _ := cmd.data["optional_features"].([]any)
+		if p.voiceHandoff && s.config.character != nil {
+			switch {
+			case slices.Contains(offered, any(persistentCharacter)):
+				p.characterFeature = persistentCharacter
+			case slices.Contains(offered, any(characterFeature)):
+				p.characterFeature = characterFeature
 			}
-			features, _ := cmd.data["optional_features"].([]any)
-			p.activityObserver = p.capabilityEnrollment.active() &&
-				slices.Contains(features, clientActivityOwnerFeature) && slices.Contains(features, clientActivityObserverFeature)
 		}
+		if s.config.fixtureWire != nil {
+			p.settingsAdvertised = p.settingsAdvertised && slices.Contains(offered, any(confirmationFeature))
+		}
+		p.activityObserver = p.capabilityEnrollment.active() &&
+			slices.Contains(offered, clientActivityOwnerFeature) && slices.Contains(offered, clientActivityObserverFeature)
 		s.admitSharedHello(p)
-		if cmd.data["version"] == float64(wireVersion) {
-			s.negotiateCapabilities(p, cmd)
-			s.negotiateActivities(p, cmd)
-			s.negotiateBaseDefinition(p, cmd)
-			s.negotiatePrivateTasks(p, cmd)
-		}
+		s.negotiateCapabilities(p, cmd)
+		s.negotiateActivities(p, cmd)
+		s.negotiateBaseDefinition(p, cmd)
+		s.negotiatePrivateTasks(p, cmd)
 	}
 	if p.hello && cmd.rejectedPublicationReply != "" {
 		if p.send(object{"type": cmd.rejectedPublicationReply, "request_id": cmd.data["request_id"], "result": "invalid"}) != nil {
@@ -1184,6 +1192,15 @@ func (s *voiceService) post(ctx context.Context, ev any) bool {
 }
 
 func (p *voiceAttachment) enqueue(item deliveryItem) error {
+	// A reconnect can reserve media ownership while HTTP upgrade is still
+	// pending. The actor may retire a retained operation in the meantime.
+	// Settle internal fences, but let hello publish the first, current status.
+	if p.socket != nil && !p.hello && item.fence == nil {
+		if item.message["type"] == "status" {
+			return nil
+		}
+		return errWire
+	}
 	select {
 	case p.out <- item:
 		return nil
@@ -1210,6 +1227,13 @@ func pairingRevoked(conn net.Conn) bool {
 	return ok && protected.PairingRevoked()
 }
 
+func (p *voiceAttachment) wire() net.Conn {
+	if p.socket != nil {
+		return p.socket
+	}
+	return p.conn
+}
+
 func (s *voiceService) attach(conn net.Conn) bool {
 	if s.current != nil && pairingRevoked(s.current.conn) {
 		s.detach(s.current)
@@ -1230,6 +1254,9 @@ func (s *voiceService) attach(conn net.Conn) bool {
 		s.shared.Open()
 	}
 	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}, connectionDone: make(chan struct{})}
+	if open := s.config.fixtureWire; open != nil {
+		p.socket = open(conn)
+	}
 	ownedDCS, _ := conn.(*integrationDCSConn)
 	if manualCoreEligible(s.config.dcs, conn, shared) && ownedDCS == nil {
 		p.manualAuthority, p.cancelManualAuthority = context.WithCancel(s.ctx)
@@ -1272,6 +1299,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 			if p.delivery != nil && p.delivery.character != nil {
 				c := p.delivery.character
 				if c.persistent && c.phase == "drained" {
+					c.retired.Store(int64(c.output))
 					c.phase, c.output = "ready", 0
 					p.characterState("idle")
 				} else {
@@ -1328,7 +1356,7 @@ func (s *voiceService) prepareMemory(p *voiceAttachment) memory.Snapshot {
 }
 
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
-	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, s.config.clientPolicy, func(c command) bool {
+	err := s.config.relayPayload.readVoiceCommands(p.wire(), shared, s.config.clientPolicy, func(c command) bool {
 		if s.memoryConfigured && (c.kind == "start" || c.kind == "utterance_start") {
 			c.memoryPins = s.prepareMemory(p)
 			if s.ctx.Err() != nil {
@@ -1389,6 +1417,9 @@ func (s *voiceService) claimMediaOwner(p *voiceAttachment) {
 func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared, requireShared bool, forward func(command) bool) error {
 	if err := conn.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
 		return err
+	}
+	if ws, ok := conn.(*voiceSocket); ok {
+		return ws.readCommands(d, shared, requireShared, forward)
 	}
 	r := bufio.NewReaderSize(conn, maxLine)
 	first := true
@@ -1467,7 +1498,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			continue
 		}
 		if item.recovery != nil {
-			if err := item.recovery.write(p.conn); err != nil {
+			if err := item.recovery.write(p.wire()); err != nil {
 				return err
 			}
 			continue
@@ -1503,7 +1534,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			if item.epoch.revoked.Load() || item.completed != nil && !item.completed.owner.Live() {
 				continue
 			}
-			if err := writeMessage(p.conn, item.transcript, voiceWriteTimeout); err != nil {
+			if err := writeMessage(p.wire(), item.transcript, voiceWriteTimeout); err != nil {
 				return err
 			}
 			// A stop may have retired the output while the transcript write
@@ -1528,7 +1559,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			if before := s.config.beforeActivityPCM; item.pcm.state.activityOutput != nil && before != nil {
 				before()
 			}
-			if err := writeAudio(p.conn, item.epoch, item.pcm); err != nil {
+			if err := writeAudio(p.wire(), item.epoch, item.pcm); err != nil {
 				if lost, ok := err.(*activityOutputLost); ok {
 					s.post(s.ctx, lost)
 					continue
@@ -1583,7 +1614,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 
 func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) error {
 	if message["type"] != "hello_reply" || p.managedHello == nil {
-		return writeMessage(p.conn, message, voiceWriteTimeout)
+		return writeMessage(p.wire(), message, voiceWriteTimeout)
 	}
 	p.managedMu.Lock()
 	defer p.managedMu.Unlock()
@@ -1591,7 +1622,7 @@ func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) 
 		return net.ErrClosed
 	}
 	write := func() error {
-		return writeMessage(p.conn, message, voiceWriteTimeout)
+		return writeMessage(p.wire(), message, voiceWriteTimeout)
 	}
 	if message["result"] == "ok" {
 		detach, err := s.config.lifecycle.Admit(p.conn, write)
@@ -1717,19 +1748,7 @@ func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 		start := audio.offset + offset/2
 		audio.state.inFlightEnd = start + len(frame)/2
 		audio.state.frames.Unlock()
-		m := object{"type": "output_audio", "operation_id": audio.operation, "output_id": audio.output, "start_sample": start, "pcm_base64": base64.StdEncoding.EncodeToString(frame)}
-		if c := audio.state.character; c != nil {
-			if start == 0 {
-				message := object{"type": "context", "state": "speaking"}
-				if c.persistent {
-					message["operation_id"], message["output_id"] = audio.operation, audio.output
-				}
-				c.submit(message)
-			}
-			c.submit(m)
-			m = object{"type": "character_audio", "operation_id": audio.operation, "output_id": audio.output, "session_id": c.id, "start_sample": start, "samples": len(frame) / 2}
-		}
-		err := writeMessage(conn, m, voiceWriteTimeout)
+		err := audio.routeFrame(conn, start, frame)
 		audio.state.frames.Lock()
 		if err == nil {
 			audio.state.sent = audio.state.inFlightEnd
@@ -1746,6 +1765,21 @@ func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 		audio.state.published.Store(true)
 	}
 	return nil
+}
+
+func (audio *deliveryPCM) routeFrame(conn net.Conn, start int, frame []byte) error {
+	if c := audio.state.character; c != nil {
+		c.sendPCM(audio, start, frame)
+		return writeMessage(conn, object{"type": "character_audio", "operation_id": audio.operation, "output_id": audio.output, "session_id": c.id, "start_sample": start, "samples": len(frame) / 2}, voiceWriteTimeout)
+	}
+	if ws, ok := conn.(*voiceSocket); ok {
+		return ws.writePCM(audio, start, frame)
+	}
+	return writeMessage(conn, audio.jsonFrame(start, frame), voiceWriteTimeout)
+}
+
+func (audio *deliveryPCM) jsonFrame(start int, frame []byte) object {
+	return object{"type": "output_audio", "operation_id": audio.operation, "output_id": audio.output, "start_sample": start, "pcm_base64": base64.StdEncoding.EncodeToString(frame)}
 }
 
 func (g *generation) retireTools() {
@@ -4043,6 +4077,9 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 }
 
 func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) error {
+	if len(pcm) == 0 || len(pcm)%2 != 0 || len(pcm)/2 > maxID-p.outputSamples {
+		return errWire
+	}
 	if g.memoryContext != nil && g.memoryContext.activity != "" && !g.memoryContext.audience[p] {
 		return errWire
 	}
@@ -4084,6 +4121,9 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 
 // Keep the deadline on the whole frame, including its terminating LF.
 func writeMessage(conn net.Conn, message object, timeout time.Duration) error {
+	if ws, ok := conn.(*voiceSocket); ok {
+		return ws.writeText(message, timeout)
+	}
 	if err := conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}

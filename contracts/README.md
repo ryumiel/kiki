@@ -194,7 +194,7 @@ available entries and validates the binding at invocation.
 [Rio voice v3 schema](rio-voice-v3.schema.json) and [profile](rio-voice-v3.json) define the shipped Kiki Rio v3 wire contract. The [IPC guide](../docs/ipc/rio-voice-v3.md) describes admission and reconnect ordering.
 
 The candidate [Voice v4 profile](rio-voice-v4.json) owns WebSocket bounds and
-the binary PCM layout shared with the next Character sender. The
+the binary PCM layout shared with the Character publisher. The
 [non-shared](rio-voice-v4.schema.json) and
 [shared](rio-shared-conversation-voice-v4.schema.json) schemas own text messages
 by direction. They reference unchanged control shapes in the v3 and shared
@@ -203,8 +203,12 @@ The [IPC guide](../docs/ipc/rio-voice-v4.md) defines sequencing and cutover.
 The [contract validator](../scripts/contracts/validate-rio-voice-v4.cjs)
 checks [curated examples](fixtures/rio-voice-v4.json). There are no generated mirrors.
 
-[Persistent Character A/V v2](character-av-v2.json) adds response identity, state and cancellation.
-[Character A/V v1](character-av-v1.json) defines the publisher exchange, required fields and optional extensions.
+[Character A/V v3](character-av-v3.json) owns the publisher WSS path, text
+frames and binding to the Voice v4 output PCM layout. The
+[validator](../scripts/contracts/validate-character-av-v3.cjs) checks the
+frame table. See [Character audio and video](../docs/ipc/rio-voice-v3.md#character-audio-and-video)
+for subscription and playback ordering. There are no generated mirrors.
+[Publisher v2](character-av-v2.json) and [v1](character-av-v1.json) are retired.
 
 [Rio shared conversation schema](rio-shared-conversation-v1.schema.json) owns
 the protected initial exchange, General settings, ordered conversation messages, and the

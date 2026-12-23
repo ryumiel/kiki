@@ -1042,6 +1042,10 @@ func TestDeterministicReadinessRevocationSettlesPendingReply(t *testing.T) {
 }
 
 func sendInputFrame(p peer, op any, utterance, offset int, pcm []byte) {
+	if socket, ok := p.c.(*socketPeer); ok {
+		socket.input(p.t, op.(string), utterance, offset, pcm)
+		return
+	}
 	p.send(object{"type": "input_audio", "operation_id": op, "utterance_id": utterance, "start_sample": offset, "pcm_base64": base64.StdEncoding.EncodeToString(pcm)})
 }
 

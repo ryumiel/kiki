@@ -17,7 +17,11 @@ import (
 	"github.com/coder/websocket"
 )
 
-const characterFeature = "character-av/1"
+const (
+	characterFeature       = "character-av/1"
+	persistentCharacter    = "character-av/2"
+	characterPublisherPath = "/character-av/3"
+)
 
 // Native General definitions also use a dcsTurn for shared orchestration.
 // The admission token identifies General speech independently of the adapter.
@@ -36,7 +40,9 @@ type characterEndpoint struct {
 func configuredCharacter() *characterEndpoint {
 	address, token := os.Getenv("KIKI_CHARACTER_URL"), os.Getenv("KIKI_CHARACTER_TOKEN")
 	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || len(token) < 32 || strings.ContainsAny(token, " \t\r\n") {
+	if err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.User != nil ||
+		u.EscapedPath() != characterPublisherPath || strings.ContainsAny(address, "?#") ||
+		len(token) < 32 || strings.ContainsAny(token, " \t\r\n") {
 		return nil
 	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
@@ -51,15 +57,6 @@ func configuredCharacter() *characterEndpoint {
 	return &characterEndpoint{address, token, &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
-const persistentCharacter = "character-av/2"
-
-func (target *characterEndpoint) feature() string {
-	if strings.HasSuffix(target.address, "/"+persistentCharacter) {
-		return persistentCharacter
-	}
-	return characterFeature
-}
-
 func (p *voiceAttachment) characterState(state string) {
 	if p == nil || p.epoch == nil {
 		return
@@ -69,7 +66,7 @@ func (p *voiceAttachment) characterState(state string) {
 	}
 }
 
-// V2 spans multiple outputs on one subscription. Only the voice loop
+// The persistent Frontend feature spans multiple outputs. Only the voice loop
 // changes the phase. The attachment writer only submits immutable packets.
 type characterSession struct {
 	persistent bool
@@ -77,27 +74,60 @@ type characterSession struct {
 	id         string
 	ctx        context.Context
 	cancel     context.CancelFunc
-	out        chan object
+	out        chan characterPacket
 	failed     chan struct{}
 	ready      chan struct{}
 	phase      string
 	output     int
 }
+
+// Keep control and media ordered and fence both by the same output ID.
+type characterPacket struct {
+	control object
+	pcm     []byte
+	output  int
+}
+
+func (packet characterPacket) stale(retired int64) bool {
+	return packet.output > 0 && int64(packet.output) <= retired && packet.control["type"] != "cancel"
+}
+
 type characterEvent struct {
 	peer    *voiceAttachment
 	session *characterSession
 	message object
 }
 
+func (c *characterSession) sendPCM(audio *deliveryPCM, start int, frame []byte) {
+	raw, err := encodeOutputPCM(audio, start, frame)
+	if err != nil {
+		c.fail()
+		return
+	}
+	if start == 0 {
+		c.submit(object{"type": "context", "state": "speaking", "operation_id": audio.operation, "output_id": audio.output})
+	}
+	c.enqueue(characterPacket{pcm: raw, output: audio.output})
+}
+
 func (c *characterSession) submit(m object) {
+	id, _ := m["output_id"].(int)
+	c.enqueue(characterPacket{control: m, output: id})
+}
+
+func (c *characterSession) enqueue(packet characterPacket) {
 	select {
 	case <-c.ctx.Done():
-	case c.out <- m:
+	case c.out <- packet:
 	default:
-		select {
-		case c.failed <- struct{}{}:
-		default:
-		}
+		c.fail()
+	}
+}
+
+func (c *characterSession) fail() {
+	select {
+	case c.failed <- struct{}{}:
+	default:
 	}
 }
 
@@ -138,26 +168,27 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 	// if the publisher leaves the socket open after a protocol error.
 	media, stopMedia := context.WithCancel(c.ctx)
 	defer stopMedia()
-	write := func(m object) error {
-		data, err := json.Marshal(m)
-		if err != nil || len(data) >= maxLine {
-			return errWire
+	write := func(packet characterPacket) error {
+		typ, data := websocket.MessageBinary, packet.pcm
+		if packet.control != nil {
+			typ = websocket.MessageText
+			var err error
+			data, err = json.Marshal(packet.control)
+			if err != nil || len(data) >= maxLine {
+				return errWire
+			}
 		}
 		writeCtx := media
 		// An idle update can race an immediate leave after playback completion.
 		// Let only an in-flight state write finish before the close handshake.
-		if m["type"] == "state" {
+		if packet.control["type"] == "state" {
 			writeCtx = ctx
 		}
 		t, cancel := context.WithTimeout(writeCtx, 3*time.Second)
 		defer cancel()
-		return conn.Write(t, websocket.MessageText, data)
+		return conn.Write(t, typ, data)
 	}
-	version := 1
-	if c.persistent {
-		version = 2
-	}
-	if write(object{"type": "open", "version": version, "session_id": c.id}) != nil {
+	if write(characterPacket{control: object{"type": "open", "version": 3, "session_id": c.id}}) != nil {
 		return
 	}
 	stopped := make(chan struct{})
@@ -199,17 +230,17 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 			}
 		case <-c.failed:
 			return
-		case m := <-c.out:
+		case packet := <-c.out:
 			if media.Err() != nil || ctx.Err() != nil {
 				return
 			}
-			if id, ok := m["output_id"].(int); ok && int64(id) <= c.retired.Load() && m["type"] != "cancel" {
+			if packet.stale(c.retired.Load()) {
 				continue
 			}
-			if write(m) != nil {
+			if write(packet) != nil {
 				return
 			}
-			if !c.persistent && m["type"] != "answer" {
+			if !c.persistent && packet.control["type"] != "answer" {
 				waitingForAudio = false
 				timer.Reset(90 * time.Second)
 			}
@@ -256,7 +287,7 @@ func (s *voiceService) characterCommand(p *voiceAttachment, cmd command) error {
 			return closed()
 		}
 		ctx, cancel := context.WithCancel(s.ctx)
-		c := &characterSession{persistent: p.characterFeature == persistentCharacter, id: id, ctx: ctx, cancel: cancel, out: make(chan object, 2048), failed: make(chan struct{}, 1), ready: make(chan struct{}, 1), phase: "opening"}
+		c := &characterSession{persistent: p.characterFeature == persistentCharacter, id: id, ctx: ctx, cancel: cancel, out: make(chan characterPacket, 2048), failed: make(chan struct{}, 1), ready: make(chan struct{}, 1), phase: "opening"}
 		p.epoch.character = c
 		s.launch(func() { s.connectCharacter(p, c) })
 		return nil
@@ -300,10 +331,11 @@ func (s *voiceService) characterUpdate(e characterEvent) {
 		return
 	}
 	next := object{"session_id": c.id}
-	if c.persistent && (m["type"] == "playing" || m["type"] == "drained" || m["type"] == "cancelled") {
+	if m["type"] == "playing" || m["type"] == "drained" || m["type"] == "cancelled" {
 		if m["operation_id"] != p.id() || !integer(m["output_id"], 1, maxID) {
 			m = nil
-		} else if m["type"] != "cancelled" && m["output_id"].(float64) <= float64(c.retired.Load()) {
+		} else if m["output_id"].(float64) <= float64(c.retired.Load()) &&
+			!(m["type"] == "cancelled" && c.phase == "cancelling" && m["output_id"] == float64(c.output)) {
 			return
 		}
 	}
@@ -332,7 +364,7 @@ func (s *voiceService) characterUpdate(e characterEvent) {
 			return
 		}
 	}
-	if b, err := json.Marshal(next); err != nil || len(b) >= maxLine {
+	if !s.shared.fitsFrame(next) {
 		p.closeCharacter()
 		next = object{"type": "character_closed", "session_id": c.id}
 	}
