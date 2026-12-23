@@ -314,7 +314,14 @@ impl ClientState {
         prompt_source: crate::client_transport::PromptSource,
     ) -> Self {
         let configured = std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT");
-        Self::launch_frontend(endpoint, configured.as_deref(), preferences, prompt_source)
+        Self::launch_frontend(
+            endpoint,
+            configured.as_deref(),
+            preferences,
+            prompt_source,
+            #[cfg(test)]
+            false,
+        )
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -323,10 +330,15 @@ impl ClientState {
         configured: Option<&std::ffi::OsStr>,
         preferences: crate::frontend_preferences::InitialPreferences,
         prompt_source: crate::client_transport::PromptSource,
+        #[cfg(test)] isolated: bool,
     ) -> Self {
         let local = Endpoint::local(endpoint);
         let managed = configured.is_none().then(|| local.clone());
         let mut state = Self::attach_with_devices(local, configured, Some(preferences));
+        #[cfg(test)]
+        if isolated {
+            state.inner.isolate_endpoint_test();
+        }
         state.prompt_source = Some(prompt_source);
         if let Some(endpoint) = managed {
             match ClientTransport::try_spawn(
@@ -567,6 +579,21 @@ impl ClientState {
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    fn replacement_inventory(&self, endpoint: String) -> Self {
+        #[cfg(all(test, any(windows, target_os = "macos")))]
+        if self.inner.is_isolated_endpoint_test() {
+            let fixture = Self::transport_fixture(endpoint);
+            fixture.inner.isolate_endpoint_test();
+            return fixture;
+        }
+        Self::with_inventory(
+            endpoint,
+            crate::native_media::available_devices(true),
+            crate::native_media::available_devices(false),
+        )
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     fn replace_selected(
         &self,
         selected: Endpoint,
@@ -628,11 +655,7 @@ impl ClientState {
                 ));
             }
         }
-        let fresh = Self::with_inventory(
-            selected.label(),
-            crate::native_media::available_devices(true),
-            crate::native_media::available_devices(false),
-        );
+        let fresh = self.replacement_inventory(selected.label());
         {
             let mut snapshot = fresh.inner.lock();
             #[cfg(any(windows, target_os = "macos"))]
@@ -1820,11 +1843,15 @@ mod tests {
                     configured,
                     Default::default(),
                     Arc::new(|_| Ok(None)),
+                    true,
                 )
             };
             let managed = launch(None);
             assert_eq!(managed.snapshot().endpoint, MANAGED_LABEL);
-            managed.transport.lock().as_ref().unwrap().stop();
+            let startup_worker = managed.transport.lock().clone().unwrap();
+            startup_worker.stop();
+            assert!(startup_worker.cleanup_complete());
+            assert!(!managed.snapshot().authorized);
             check_storage();
 
             let configured = "ws://127.0.0.1:7202/voice";
@@ -1856,6 +1883,7 @@ mod tests {
             let check_failed_retirement = |target| {
                 let error = connect(target).unwrap_err();
                 assert!(error.message.contains("still retiring"));
+                assert!(worker.stopped.load(std::sync::atomic::Ordering::Acquire));
                 assert!(Arc::ptr_eq(
                     state.transport.lock().as_ref().unwrap(),
                     &worker
@@ -1878,6 +1906,7 @@ mod tests {
         let file = root.path().join("rio-endpoint.txt");
         std::fs::create_dir(&file).unwrap();
         let state = ClientState::transport_fixture("original".into());
+        state.inner.isolate_endpoint_test();
         let snapshot = state
             .connect_selected(
                 MANAGED_LABEL,
@@ -1888,7 +1917,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(snapshot.endpoint, MANAGED_LABEL);
-        state.transport.lock().as_ref().unwrap().stop();
+        let worker = state.transport.lock().clone().unwrap();
+        worker.stop();
+        assert!(worker.cleanup_complete());
         assert!(file.is_dir());
         assert!(!file.with_extension("pending").try_exists().unwrap());
     }
@@ -2144,6 +2175,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("rio-endpoint.txt");
         let state = ClientState::with_inventory("original".into(), vec![], vec![]);
+        state.inner.isolate_endpoint_test();
         let mut peers = Vec::new();
         let mut joins = Vec::new();
         for attempt in 0..3 {
