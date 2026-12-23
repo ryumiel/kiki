@@ -56,18 +56,29 @@ Selected crates with cross-module architectural significance:
 | Crate | Role | Key Dependencies |
 |-------|------|-----------------|
 | `kiki-api` | HTTP/SSE API layer, unified state shaping, `WorldModel` | `kiki-core` |
-| `kiki-core` | Domain logic, rules, contracts, intent catalog, overlay abstractions | None from platform layer |
+| `kiki-core` | Domain logic, rules, contracts, intent catalog, overlay abstractions | `kiki-desktop-contracts` |
 | `kiki-dcs` | DCS-BIOS, DCS Lua, and VAICOM domain adapters and protocol types | `kiki-core` |
 | `kiki-speech` | Speech actor, grammars, recipient resolution, recognizer orchestration | `kiki-core` |
-| `kiki-runtime` | Runtime supervisor: ingest tasks, audio, PTT, bridge, settings, overlay bootstrap | `kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`, `kiki-vr` (Windows) |
+| `kiki-runtime` | Runtime supervisor: ingest tasks, audio, PTT, bridge, settings, overlay bootstrap | `kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`, `kiki-desktop-contracts`, `kiki-spatial`, `kiki-vr` (Windows) |
 | `kiki-desktop` (Tauri) | Product entrypoints, generated Tauri context and package inputs, client-only iOS library entry | Desktop: `kiki-desktop-app`, `kiki-runtime`, `kiki-tools`; iOS: Tauri and shared client codec/worker |
 | `kiki-desktop-app` | Shared non-iOS application assembly in a private Rust library | `kiki-desktop-contracts`, `kiki-runtime`, Tauri |
-| `kiki-desktop-contracts` | Rust types shared by the Desktop app and the TypeScript binding exporter | Serde, optional `ts-rs` for type export |
+| `kiki-desktop-contracts` | Shared telemetry and conversation types, Voice v4 codecs, and Desktop DTOs for TypeScript export | Serde, optional `ts-rs` for type export |
 | `kiki-headless` | Headless binary — full runtime without desktop UI | `kiki-runtime`, `kiki-core` |
 | `kiki-vr` | VR overlay handle, bridge, settings, profiles | `kiki-core`, `kiki-vr-compositor` |
 | `kiki-vr-compositor` | Atlas rendering, zone layout, shared memory | None |
 | `kiki-cli` | Runtime-backed command line | `kiki-runtime`, `kiki-core`, `kiki-dcs` |
 | `kiki-tools` | VAICOM and DCS operational CLIs and libraries | `kiki-core`, `kiki-dcs` |
+
+Core re-exports `kiki_desktop_contracts::telemetry::FlightPhase` and uses it to
+classify flight phases. Runtime Integration and the native Frontend both use
+`rio_voice_v4::output` from the same crate to decode incoming PCM frames.
+The [contract registry](../../contracts/README.md#tiers) distinguishes Rust
+types that define Desktop DTOs from the Voice profile and schemas that define
+the wire formats implemented by the Rust codecs.
+
+Runtime depends directly on both `kiki-desktop-contracts` and `kiki-spatial`
+on all targets. Integration uses Spatial to pin an observation for a PTT turn
+and answer Rio queries about it. The Spatial supervisor runs only on Windows.
 
 `kiki-runtime` defaults to the `audio-hardware`, `gamepad`, and `vosk-recognition` feature set so reduced builds can compile without local device backends when needed.
 
@@ -77,6 +88,8 @@ for deciding when to split a crate and verifying the affected build paths.
 ### Crate Dependency Graph
 
 Arrows point from each non-iOS consumer to selected direct dependencies.
+On iOS, `kiki-desktop` still depends on `kiki-desktop-contracts` for the native
+client, but omits the other outgoing dependencies shown here.
 
 ```mermaid
 flowchart TD
@@ -91,21 +104,27 @@ flowchart TD
     KDESK[kiki-desktop]
     KAPP[kiki-desktop-app]
     KCONTRACTS[kiki-desktop-contracts]
+    KSPATIAL[kiki-spatial]
     KHEAD[kiki-headless]
     KCLI[kiki-cli]
     KTOOLS[kiki-tools]
-    KVR["kiki-vr (Windows only)"]
+    KVR[kiki-vr]
     KCOMP[kiki-vr-compositor]
 
     KD --> KC
     KS --> KC
     KA --> KC
+    KC --> KCONTRACTS
+    KS --> KCONTRACTS
+    KA --> KCONTRACTS
 
     KR --> KC
     KR --> KD
     KR --> KS
     KR --> KA
-    KR --> KVR
+    KR --> KCONTRACTS
+    KR --> KSPATIAL
+    KR -->|Windows only| KVR
 
     KDESK --> KR
     KDESK --> KAPP
@@ -130,6 +149,7 @@ flowchart TD
     KTOOLS --> KD
 
     KVR --> KC
+    KVR --> KCONTRACTS
     KVR --> KCOMP
 ```
 
