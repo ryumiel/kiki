@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - "kiki-rio/**"
+      - "contracts/character-av-v3.json"
+      - "contracts/fixtures/flight-note-transfer-v1.json"
       - "contracts/rio-voice-v4.json"
       - "contracts/rio-voice-v4.schema.json"
       - "contracts/fixtures/rio-voice-v4.json"
@@ -15,6 +17,8 @@ on:
   pull_request:
     paths:
       - "kiki-rio/**"
+      - "contracts/character-av-v3.json"
+      - "contracts/fixtures/flight-note-transfer-v1.json"
       - "contracts/rio-voice-v4.json"
       - "contracts/rio-voice-v4.schema.json"
       - "contracts/fixtures/rio-voice-v4.json"
