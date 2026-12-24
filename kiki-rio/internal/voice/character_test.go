@@ -127,6 +127,93 @@ func TestCharacterNativeGeneralRoute(t *testing.T) {
 	}
 }
 
+func TestCharacterStalePublisherAfterResubscribe(t *testing.T) {
+	for _, mode := range []string{"same-attachment", "reconnect"} {
+		t.Run(mode, func(t *testing.T) {
+			var frames []object
+			s := voiceService{peers: make(map[*voiceAttachment]struct{})}
+			s.state.id = strings.Repeat("a", 32)
+			attach := func() *voiceAttachment {
+				p := &voiceAttachment{epoch: &deliveryEpoch{}, mediaOwner: true, attachment: &attachment{
+					session: &s.state, hello: true, shared: true, ready: true,
+					send: func(m object) error { frames = append(frames, m); return nil },
+				}}
+				s.current = p
+				s.peers[p] = struct{}{}
+				return p
+			}
+			// Reuse the wire IDs so only publisher and attachment identity
+			// distinguish the delayed events from valid replacement events.
+			subscribe := func(p *voiceAttachment) *characterSession {
+				ctx, cancel := context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				c := &characterSession{id: strings.Repeat("b", 32), persistent: true, ctx: ctx, cancel: cancel,
+					phase: "answered", ready: make(chan struct{}, 1), out: make(chan characterPacket, 1)}
+				p.epoch.character = c
+				s.characterUpdate(characterEvent{p, c, object{"type": "ready"}})
+				if len(frames) != 1 || frames[0]["type"] != "character_ready" || c.phase != "ready" {
+					t.Fatalf("subscription not ready: %v", frames)
+				}
+				frames = nil
+				return c
+			}
+			oldPeer := attach()
+			old := subscribe(oldPeer)
+			old.startPlayback(1)
+			p := oldPeer
+			if mode == "reconnect" {
+				delete(s.peers, oldPeer)
+				old.cancel()
+				p = attach()
+			} else {
+				p.closeCharacter()
+			}
+			current := subscribe(p)
+			p.output, p.outputSamples = 1, 681
+			p.delivery = &deliveryState{character: current}
+			current.startPlayback(p.output)
+
+			// Dispatch synchronously on the voice loop boundary, with each
+			// delayed progress event arriving in its otherwise valid phase.
+			stale := func(m object, phase string) {
+				t.Helper()
+				s.characterUpdate(characterEvent{oldPeer, old, m})
+				if len(frames) != 0 || s.current != p || p.epoch.character != current || current.ctx.Err() != nil ||
+					current.phase != phase || current.output != 1 || p.output != 1 || p.played != 0 {
+					t.Fatalf("stale %v affected replacement: frames=%v phase=%s output=%d played=%d", m, frames, current.phase, p.output, p.played)
+				}
+			}
+			playing := object{"type": "playing", "operation_id": p.id(), "output_id": float64(1)}
+			drained := object{"type": "drained", "operation_id": p.id(), "output_id": float64(1), "final_samples": float64(681)}
+			stale(nil, "busy")
+			stale(playing, "busy")
+			s.characterUpdate(characterEvent{p, current, playing})
+			if len(frames) != 1 || frames[0]["type"] != "character_playing" || frames[0]["session_id"] != current.id {
+				t.Fatalf("replacement playing: %v", frames)
+			}
+			frames = nil
+			stale(drained, "playing")
+			s.characterUpdate(characterEvent{p, current, drained})
+			if len(frames) != 1 || frames[0]["type"] != "character_drained" || frames[0]["final_samples"] != 681 ||
+				current.phase != "drained" || p.output != 1 || p.played != 0 {
+				t.Fatalf("replacement drain: %v", frames)
+			}
+			p.onDrain = func() {
+				if !p.delivery.character.finishPlayback() {
+					t.Fatal("replacement could not finish playback")
+				}
+			}
+			if err := p.handle(command{kind: "playback", data: object{"state": "complete", "operation_id": p.id(),
+				"output_id": float64(1), "played_samples": float64(681)}}); err != nil {
+				t.Fatal(err)
+			}
+			if p.output != 0 || p.epoch.character != current || current.phase != "ready" || current.retired.Load() != 1 {
+				t.Fatal("replacement did not return to ready after owner completion")
+			}
+		})
+	}
+}
+
 func TestCharacterOwnerOutput(t *testing.T) {
 	for _, mode := range []string{"complete", "leave", "lost", "lost-ptt", "malformed", "interrupt", "persistent", "unconfirmed", "consecutive", "binary-ready"} {
 		t.Run(mode, func(t *testing.T) { characterOwnerOutput(t, mode) })
