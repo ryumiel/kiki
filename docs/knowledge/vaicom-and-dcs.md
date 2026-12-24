@@ -120,7 +120,8 @@ normalized form). The canonical power-state signal is the gun rate LEDs:
 - Both off → `Unpowered`
 - Neither data present → `Unknown`
 
-Implementation: `crates/kiki-api/src/world_model/bios_mapping.rs` — `determine_power_state()`
+Implementation: [`derive_power_state()`](../../crates/kiki-core/src/context_v2.rs).
+One known off indication with the other missing also yields `Unknown`.
 
 ### 9. DCS Lua Adapter: Lua Is the Server, Core Is the Client (Port 44100)
 
@@ -140,47 +141,39 @@ The `LoIsOwnshipExportAllowed` capability check has a subtle Lua pitfall:
 `fn and fn() or true` evaluates to `true` even when `fn()` returns `false`. Use an explicit
 `pcall` + `result ~= false` pattern instead.
 
-### 11. Unified World Model: Per-Section Multi-Source Merge
+### 11. Comparing cockpit and export readings
 
-`WorldModel` (`crates/kiki-api/src/world_model/mod.rs`) owns both a v1 `ContextSnapshot`
-(deprecated) and the authoritative `ContextSnapshotV2` (`snapshot_v2`). Updates are split by
-source:
+When an instrument disagrees with Lua, inspect the BIOS control ID in `bios`,
+the reconstructed indication in `gauges` and the exported value in `lua`.
+The [source mapping guide](../arch/dcs-data-source-implementation.md#multi-source-merge-strategy)
+explains how Core uses those readings to compute `derived.phase`.
 
-- `update_bios_sections(&HashMap<String, ControlValue>)` — replaces the `bios` control map and re-derives power state and flight phase
-- `merge_lua(&LuaSnapshot)` — merges engine actuals, fuel, extended kinematics, identity, armament into the `lua` section
+### 12. Reading the state response
 
-A critical bug: `update_from_telemetry()` previously passed a default telemetry struct to
-`update_bios_sections()`, which silently zeroed all v2 BIOS sections at runtime. The fix passes
-the live control map that `IngestCoordinator::extract_bios_map()` returns.
+In [`GET /v1/state`](../arch/dcs-data-source-implementation.md#http-state-response),
+look for the four sections at the top level. `snapshot` summarizes phase and
+confidence. Check `status` for source health. References to `kinematics_meta`
+and `engine_meta` belong to an older layout.
 
-### 12. ContextSnapshotV2 and the `_meta` Fields
+### 13. F-14 warning identifiers
 
-The v2 snapshot (`crates/kiki-core/src/context_v2.rs`) has `_meta` fields (e.g., `kinematics_meta`,
-`engine_meta`) for internal staleness tracking. These must be annotated with
-`#[serde(skip_serializing, default)]` so they are excluded from JSON output — the contract
-schema (`contracts/unified-state.schema.json`) has `additionalProperties: false` and will
-reject them otherwise.
-
-### 13. Warning Key Naming: Bare Names Without Prefix
-
-The `SnapshotWarnings.warnings` field is a `HashMap<String, bool>`. Keys must use bare names
-without a "warn_" prefix. Canonical names: `bingo`, `lgen`, `rgen`, `fuel_low_l`, `fuel_low_r`.
-Using prefixed keys (e.g., `warn_bingo`) caused inconsistency between the world model and the
-ingest coordinator.
+Keep the full DCS-BIOS ID when tracing a warning. For example, search for
+`PLT_WARN_BINGO` and `PLT_WARN_LGEN` rather than the historical bare keys
+`bingo` and `lgen`. The [warning sampler](../../crates/kiki-api/src/world_model/f14_display.rs)
+also accepts `PLT_MASTER_CAUTION` alongside `PLT_WARN_` controls.
 
 ### 14. Multi-Source State Reconciliation: VAICOM as Comms Source, DCS-BIOS as Telemetry Source
 
-The `WorldModel` aggregates three source channels, each tracked independently via
-`SourceStatusMap`:
+Core tracks four DCS-related channels independently:
 
 - `dcs_bios` — cockpit gauges, gear, warnings, weight-on-wheels (UDP multicast 239.255.50.10:5010)
 - `vaicom_state` — comms world (recipients, mission, player, radios) via UDP 33492
 - `vaicom_events` — mission lifecycle events (start/end, radio messages) via UDP 44111
 - `dcs_lua` — flight actuals (IAS, VS, mach, engine, armament) via TCP 44100
 
-Lua IAS overrides DCS-BIOS IAS when available. Phase detection falls back to `Enroute` with
-0.3 confidence when IAS is `None` (Lua disconnected); it must not assume 0 kt (that would trigger
-false `Approach` classification).
+If the cockpit shows airspeed but `lua.ias_kts` is missing, check the Lua
+feed. The [approach checks](../arch/dcs-data-source-implementation.md#phase-calculation)
+require Lua IAS even when a BIOS airspeed indication is available.
 
 ### 15. Terrain Preset Radio Frequencies Are Stored in Hz
 
@@ -228,7 +221,8 @@ were current.
   verified active session keeps its UUID.
 
 - **DCS-BIOS ID lookup failures**: IDs that work in theory but produce no data at runtime are
-  almost always renamed. Verify every new ID against `contracts/f14-catalog.json` before coding.
+  often renamed. Check the [BIOS catalog loader](../../crates/kiki-dcs/src/dcs_bios/json_loader.rs)
+  and the installed control definitions.
 
 - **`luac` is unavailable on Windows dev machines**: Use `python -c "from luaparser import ast;
   ast.parse(...)"` for Lua syntax validation, or manual block-balance analysis.
@@ -237,8 +231,8 @@ were current.
   "if no data, assume speed OK for Approach" — this triggers false Approach at altitude when
   DCS Lua is disconnected. Always use `unwrap_or(false)` for approach gate speed checks.
 
-- **v2 BIOS sections zeroed at runtime**: Passing an empty control map to
-  `update_bios_sections` silently zeroes all BIOS v2 data. Always pass the live map from
+- **Empty BIOS map**: Passing an empty control map to
+  `update_bios_sections` replaces all previous controls. Pass the live map from
   `IngestCoordinator::extract_bios_map()`.
 
 ## Related Docs

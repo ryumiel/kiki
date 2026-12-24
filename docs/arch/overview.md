@@ -317,21 +317,9 @@ flowchart LR
 
 **Additional Data Paths:**
 - **DCS Lua TCP (port 44100)**: Optional high-fidelity telemetry/events feed from a DCS export script. The Core connects as a TCP **client** to `127.0.0.1:44100` (DCS hosts the TCP server). **Legacy note**: Older iterations used this channel for comm/Jester command control; current `vaicom_mode` uses VAICOM UDP for comm automation and Jester execution.
-- **Lua Telemetry Data Flow**: 
-  - **Source**: DCS Lua TCP adapter → `TelemetryPayload` (`crates/kiki-dcs/src/dcs_lua/protocol.rs`).
-  - **Path**: `TelemetryPayload` → `lua_payload_to_snapshot()` (`crates/kiki-dcs/src/dcs_lua/mod.rs`) → `WorldModel::update_from_lua()` → `merge_lua()` → `ContextSnapshotV2` fields.
-  - **Source Mapping & Priority**:
-
-    | Field Category | Source Priority | Notes |
-    |----------------|-----------------|-------|
-    | **Lua Exclusive** | Lua only | `afterburner_l/r`, engine actuals, identity, armament, fuel totals |
-    | **BIOS Exclusive** | BIOS only | Engine indicated (RPM/TIT), systems, controls, warnings |
-    | **Overwrites** | Lua > BIOS | `radar_alt_ft` (Lua always overwrites BIOS) |
-    | **Fallbacks** | BIOS > Lua | `altitude_ft` (Lua `altitude_ft_fallback` only writes if BIOS is `None`) |
-    | **Shared** | Last-writer-wins | `ias_kts`, `vs_fpm`, `mach_number` |
-
+- **Telemetry sources**: `WorldModel.snapshot_v2` keeps DCS-BIOS controls (`bios`), reconstructed indications (`gauges`), Lua telemetry and inventory (`lua`), and computed state (`derived`) separate. Lua IAS, vertical speed, Mach, altitude and radar altitude coexist with cockpit readings regardless of arrival order. Each consumer chooses the readings it needs. For example, the powered approach check uses Lua IAS and falls back from Lua radar altitude to the BIOS radar needle. See [source mapping and phase calculation](dcs-data-source-implementation.md#multi-source-merge-strategy).
 - **VAICOM Adapter**: By default, Core sends commands to VAICOM on UDP port 33491 and listens for state on UDP port 33492 and events on UDP port 44111. Enables comm menu automation, message interception with enriched events, and terrain-specific radio presets (Sinai, Kola). See [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
-- **V2 Data Flow**: `kiki-api::WorldModel` is the reconciliation point for external sources and carries `snapshot_v2`, the authoritative published world model. It provides a logically sectioned model (Kinematics, Engine, Fuel, Controls, etc.) with improved multi-source reconciliation. The original `ContextSnapshot` (v1) is deprecated and retained only for internal phase heuristics. Matching BIOS and reconstructed gauges are installed before deriving phase. The phase heuristic consumes compatible, available primary flap categories from reconstruction; managed invalid or intermediate indications provide no flap evidence. Legacy snapshots without reconstruction ownership retain their existing raw-flap behavior. Gauge expiry withdraws flap evidence before phase derivation, including Lua updates and publication between timeout ticks. Existing phase thresholds and checklist rules remain unchanged.
+- **Phase calculation**: Core installs matching BIOS and reconstructed gauges before deriving phase. The phase heuristic consumes compatible, available primary flap categories from reconstruction; managed invalid or intermediate indications provide no flap evidence. Legacy snapshots without reconstruction ownership retain their existing raw-flap behavior. Gauge expiry withdraws flap evidence before phase derivation, including Lua updates and publication between timeout ticks.
 
 For the stable source-reconciliation and state-streaming boundary, see [Unified DCS Data Plane](unified-dcs-data-plane.md).
 
