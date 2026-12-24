@@ -1064,9 +1064,17 @@ Direct SSE clients use these replay rules with `Last-Event-ID`.
     "dcs_lua": 0
   },
   "payload": {
-    "kinematics": {
-      "indicated_airspeed_kt": 350.5,
+    "bios": {
+      "PLT_AIRSPEED_NEEDLE": 350.5
+    },
+    "lua": {
+      "ias_kts": 350.5,
       "altitude_ft": 15000.0
+    },
+    "derived": {
+      "power_state": "running",
+      "phase": "Enroute",
+      "phase_confidence": 0.85
     }
   }
 }
