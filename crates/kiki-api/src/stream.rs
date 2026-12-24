@@ -111,6 +111,12 @@ pub struct StreamBroadcaster {
 
 impl StreamBroadcaster {
     pub fn new(catalog: Box<dyn ControlCatalog>) -> Arc<Self> {
+        Self::new_with_flush_task(catalog).0
+    }
+
+    fn new_with_flush_task(
+        catalog: Box<dyn ControlCatalog>,
+    ) -> (Arc<Self>, tokio::task::JoinHandle<()>) {
         let cockpit_metadata = catalog.cockpit_metadata();
         let (tx, _) = broadcast::channel::<StreamFrame>(64);
         let broadcaster = Arc::new(Self {
@@ -132,8 +138,8 @@ impl StreamBroadcaster {
             active_clients: Default::default(),
         });
 
-        broadcaster.spawn_telemetry_flush_task();
-        broadcaster
+        let task = broadcaster.spawn_telemetry_flush_task();
+        (broadcaster, task)
     }
 
     /// Immutable projection for the read-only cockpit catalog.
@@ -280,7 +286,12 @@ impl StreamBroadcaster {
         let client_id = requested_client_id
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| format!("sse-{}", self.client_seq.fetch_add(1, Ordering::SeqCst)));
+            .unwrap_or_else(|| loop {
+                let id = format!("sse-{}", self.client_seq.fetch_add(1, Ordering::SeqCst));
+                if !clients.contains(&id) {
+                    break id;
+                }
+            });
         if !clients.insert(client_id.clone()) {
             return Err(StreamRegistrationError::DuplicateClient(client_id));
         }
@@ -408,16 +419,19 @@ impl StreamBroadcaster {
         )
     }
 
-    fn spawn_telemetry_flush_task(self: &Arc<Self>) {
-        let this = Arc::clone(self);
+    fn spawn_telemetry_flush_task(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let broadcaster = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_millis(TELEMETRY_COALESCE_MS));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
+                let Some(this) = broadcaster.upgrade() else {
+                    break;
+                };
                 this.flush_telemetry_if_due();
             }
-        });
+        })
     }
 
     fn flush_telemetry_if_due(&self) {
@@ -779,6 +793,37 @@ mod tests {
     use serde_json::Value;
 
     const HISTORY_BUDGET: usize = 8 * 1024 * 1024;
+
+    #[tokio::test]
+    async fn telemetry_flush_coalesces_and_exits_after_last_owner_drops() {
+        for _ in 0..3 {
+            let (broadcaster, task) = StreamBroadcaster::new_with_flush_task(Box::new(
+                DcsControlCatalog::new(HashMap::new()),
+            ));
+            let weak = Arc::downgrade(&broadcaster);
+            let mut received = broadcaster.subscribe();
+            let mut model = WorldModel::default();
+            // Hold the coalescing window open until both updates are queued.
+            *broadcaster.last_telemetry_emit.lock().unwrap() =
+                Instant::now() + Duration::from_secs(60);
+            broadcaster.emit_telemetry(&model);
+            model.revision += 1;
+            broadcaster.emit_telemetry(&model);
+            assert!(received.try_recv().is_err());
+            *broadcaster.last_telemetry_emit.lock().unwrap() = Instant::now();
+            let frame = tokio::time::timeout(Duration::from_secs(2), received.recv())
+                .await
+                .expect("flush task should publish pending telemetry")
+                .unwrap();
+            assert_eq!(frame.snapshot_seq, Some(model.revision));
+            drop(broadcaster);
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .expect("flush task should exit")
+                .unwrap();
+            assert!(weak.upgrade().is_none());
+        }
+    }
 
     #[tokio::test]
     async fn context_fence_retires_coalesced_old_player_telemetry() {
@@ -1195,6 +1240,29 @@ mod tests {
             ));
             assert_eq!(replay_sequences(&broadcaster, Some(3)), vec![4]);
         }
+    }
+
+    #[tokio::test]
+    async fn automatic_client_id_skips_live_explicit_id() {
+        let broadcaster = history_broadcaster();
+        let register = || broadcaster.try_register_client(Some("sse-1".into()));
+        let explicit = register().unwrap();
+        let automatic = broadcaster.try_register_client(None).unwrap();
+        assert_ne!(automatic.client_id, explicit.client_id);
+        assert!(matches!(
+            register(),
+            Err(StreamRegistrationError::DuplicateClient(id)) if id == "sse-1"
+        ));
+        let _remaining: Vec<_> = (2..MAX_SSE_CLIENTS)
+            .map(|_| broadcaster.try_register_client(None).unwrap())
+            .collect();
+        assert!(matches!(
+            broadcaster.try_register_client(None),
+            Err(StreamRegistrationError::MaxClientsReached)
+        ));
+        drop(explicit);
+        let _reconnected = register().unwrap();
+        assert_eq!(broadcaster.client_count(), MAX_SSE_CLIENTS);
     }
 
     #[tokio::test]
