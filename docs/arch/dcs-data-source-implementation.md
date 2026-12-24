@@ -13,7 +13,7 @@ Unlike [unified-dcs-data-plane.md](unified-dcs-data-plane.md), which owns the st
 
 ## Semantic Layer Taxonomy
 
-This implementation follows the 6-layer taxonomy established by [ADR-008](../adr/dcs-source-selection.md).
+These categories illustrate how Core applies [ADR-008](../adr/dcs-source-selection.md) by semantic intent.
 
 - **Actual**: Physics-engine truth (KikiExport LoGet APIs)
 - **Indicated**: Cockpit instrument readings (DCS-BIOS)
@@ -27,9 +27,9 @@ This implementation follows the 6-layer taxonomy established by [ADR-008](../adr
 ```mermaid
 flowchart LR
       DcsBios["DCS-BIOS UDP multicast"] --> Ingest["IngestCoordinator"]
-      Lua["DCS Lua export TCP 44100"] --> Ingest
-      Ingest --> Snapshot["ContextSnapshotV2 patches"]
-      Snapshot --> WorldModel["kiki-api WorldModel"]
+      Lua["DCS Lua export TCP 44100"] --> Adapter["Lua adapter"]
+      Ingest -->|Controls and gauges| WorldModel["kiki-api WorldModel"]
+      Adapter -->|LuaSnapshot| WorldModel
       Vaicom["VAICOM UDP 33492 and 44111"] --> WorldModel
       WorldModel --> State["/v1/state"]
       WorldModel --> Stream["/v1/stream and local consumers"]
@@ -114,16 +114,23 @@ The following table maps identifiers used in investigation documentation to the 
 
 ## ContextSnapshotV2 Structure
 
-`ContextSnapshotV2` is organized into logical sections to improve maintainability and support granular merge strategies.
+[WorldModel](../../crates/kiki-api/src/world_model/mod.rs) stores telemetry in
+[`snapshot_v2`](../../crates/kiki-core/src/context_v2.rs). Its four sections are:
 
-- **Kinematics**: High-rate flight data including speed, altitude, attitude, and AoA units.
-- **Engine**: Detailed engine performance metrics (Actual and Indicated) for both engines.
-- **Fuel**: Comprehensive fuel state including internal, external, and display quantities.
-- **Controls**: Command and position status for gear, flaps, hook, and wing sweep.
-- **Systems**: Electrical, hydraulic, and stabilization system states.
-- **Warnings**: Master caution and specific warning panel bitfields.
-- **Armament**: Weapon inventory, cannon shells, and station readiness.
-- **Identity**: Aircraft variant, callsign, and mission metadata.
+- `bios`: a flat `HashMap<String, ControlValue>` keyed by DCS-BIOS control ID.
+  Values can be booleans, integers, floats or strings.
+- `gauges`: `GaugeSnapshot` holds reconstructed cockpit indications and their
+  source and availability information.
+- `lua`: `LuaSnapshot` holds flight readings, engine actuals, fuel, identity,
+  ownship data and inventory.
+- `derived`: `DerivedState` holds `power_state`, `phase` and `phase_confidence`.
+
+The [F-14 warning sampler](../../crates/kiki-api/src/world_model/f14_display.rs)
+requires a BIOS watermark and a non-stale BIOS source. It preserves full IDs
+from the F-14 BIOS observations: `PLT_MASTER_CAUTION` and IDs starting with
+`PLT_WARN_`, such as `PLT_WARN_BINGO`, `PLT_WARN_LGEN`, `PLT_WARN_RGEN`,
+`PLT_WARN_LFUELLOW` and `PLT_WARN_RFUELLOW`. A historical `SnapshotWarnings`
+map with bare keys such as `bingo` is absent from this model.
 
 ## Cold-Dark Detection
 
@@ -137,45 +144,73 @@ A state machine governs the interpretation of zero-valued telemetry:
 
 ## Multi-Source Merge Strategy
 
-Ownership of fields is assigned per-section to prevent conflicting updates in the `WorldModel`.
+[`update_bios_sections`](../../crates/kiki-api/src/world_model/bios_mapping.rs)
+replaces `bios` with the incoming control map and derives power and phase.
+`merge_lua` updates `lua` and recalculates phase. Neither operation writes
+the other source's readings. VAICOM supplies [comms](vaicom-comms-model.md)
+separately.
 
-- **DCS-BIOS Owned**: Controls, Systems, Warnings, and Indicated layers of Kinematics/Engine.
-- **DCS-Lua (KikiExport) Owned**: Actual layers of Kinematics/Engine, Fuel actuals, Identity, and Inventory.
-- **VAICOM Pro Owned**: Comms context and radio metadata.
+### Flight readings and inventory
 
-The `WorldModel` performs partial updates to the `ContextSnapshotV2` based on the source of the incoming telemetry frame.
+The [Lua adapter](../../crates/kiki-dcs/src/dcs_lua/mod.rs) converts
+`TelemetryPayload` to `LuaSnapshot` with `lua_payload_to_snapshot()`.
+For captures with a mission clock, [WorldModel::apply_lua](../../crates/kiki-api/src/world_model/mod.rs)
+clears IAS, altitude, both fuel quantities, weapon stations and cannon shells
+before merging. Missing values in that group therefore withdraw previous
+readings. Compatibility updates without a clock skip this clearing step.
 
-## V2 Migration (Complete)
+| Payload field | Stored reading | How `merge_lua` updates it |
+|---|---|---|
+| `indicated_airspeed_kt` | `lua.ias_kts` | Copies a supplied IAS. The BIOS airspeed needle stays separate. |
+| `vertical_speed_fpm` | `lua.vs_fpm` | Copies a supplied value; omission retains the previous value. |
+| `mach_number` | `lua.mach_number` | Copies a supplied value; omission retains the previous value. |
+| `altitude_ft_fallback` | `lua.altitude_ft` | Fills an empty Lua altitude after applying any incoming primary `altitude_ft`. The adapter leaves the primary empty. BIOS drums play no part in this merge. |
+| `radar_alt_ft` | `lua.radar_alt_ft` | Copies a supplied value; omission retains the previous value independently of `bios.PLT_RADARALTI_NEEDLE`. |
 
-The v2 migration is complete. `ContextSnapshotV2` is now the authoritative data model used across the entire system.
+[KikiExport](../../scripts/dcs/KikiExport.lua) converts `LoGetAltitude()` from
+meters to feet for the fallback and passes `LoGetRadarAltimeter()` through
+as `radar_alt_ft`. For inventory, it reads `LoGetPayloadInfo()` when permitted.
+The adapter maps stations to `WeaponStation` entries (`index`, `count`,
+optional `weapon_name`) and accepts whole cannon counts in the `u16` range.
+`merge_lua` copies nonempty lists into `lua.weapon_stations` and supplied
+counts into `lua.cannon_shells`. Older references to `SnapshotArmament`
+describe a historical layout. See [DCS Lua API coverage](../knowledge/dcs-lua-api.md).
 
-## Current Path to Implementation
+### Phase calculation
 
-- `crates/kiki-dcs/src/ingest.rs` wires the DCS-BIOS ingest coordinator and packet readers.
-- `crates/kiki-api/src/world_model/bios_mapping.rs` owns the DCS-BIOS to `ContextSnapshotV2` mapping rules.
-- `crates/kiki-api/src/world_model/mod.rs` owns the authoritative `WorldModel` used for reconciliation and publication.
-- `crates/kiki-runtime/src/runtime/startup.rs` starts the DCS-facing tasks and feeds their outputs into the runtime.
-- `scripts/dcs/KikiExport.lua` remains the optional Lua-side companion for host metadata and harness-driven flows.
+[`update_phase_v2`](../../crates/kiki-core/src/context_v2.rs) returns `Startup`
+for unpowered aircraft. With power running, it returns `Approach` immediately
+when **all three** conditions hold:
 
-### Summary of Changes
+- Radar altitude is below 1,500 ft. Use `lua.radar_alt_ft` if present,
+  otherwise the numeric BIOS `PLT_RADARALTI_NEEDLE`.
+- BIOS reports gear down through the lever or all three indicator lights.
+- `lua.ias_kts` is present and below 200 kt.
 
-- **Authoritative Data Model**: `ContextSnapshotV2` is used for all rule evaluations, checklists, and telemetry emission. The v2 schema is defined in `contracts/unified-state.schema.json`.
-- **Serialization**: The state API (`/v1/state`) and Tauri IPC return v2 sections at the top level via direct `serde` serialization of the `WorldModel`.
-- **Fixed Data Flow**: F14Telemetry→WorldModel data flow is fixed, ensuring v2 BIOS sections are populated at runtime.
-- **First-Class Phase**: `phase` and `phase_confidence` are now first-class fields on `ContextSnapshotV2`.
-- **Weapon Station Data Flow**: Lua `LoGetPayloadInfo` → `TelemetryPayload` → `SnapshotArmament` → `ContextSnapshotV2`.
-- **Warning Standardization**: `SnapshotWarnings` keys use bare names (e.g., `bingo`, `lgen`, `rgen`, `fuel_low_l`, `fuel_low_r`).
-- **Deprecated V1**: The original `ContextSnapshot` (v1) is deprecated (`#[deprecated(since = "0.2.0")]`) and should not be used for new features.
+This radar fallback is local to the calculation. It leaves both readings
+intact. If the check fails, or power is unknown, `calculate_phase_heuristic`
+builds a temporary legacy `ContextSnapshot`. It uses the same radar choice
+and tries Lua altitude, BIOS altimeter drums, then radar altitude for its
+altitude input. IAS, vertical speed and Mach come from Lua. Only IAS of
+those three affects the [legacy phase rules](../../crates/kiki-core/src/context.rs):
+an airborne aircraft with gear down or flaps extended can still qualify for
+`Approach` below 250 kt if altitude is absent or below 10,000 ft. Missing IAS
+fails both approach speed checks. Unknown power sets v2 confidence to 0.3.
 
-### New Lua APIs
+The [tool validation context](../../crates/kiki-api/src/world_model/types.rs)
+separately checks for finite IAS in the latest Lua update and a current Lua
+source. A retained IAS alone cannot satisfy that check.
 
-The `KikiExport.lua` script has been extended with the following APIs:
-- `LoGetPayloadInfo`: Provides weapon station inventory (OWNSHIP-gated).
-- `LoGetRadarAltimeter`: Provides direct radar altitude in feet (OWNSHIP-gated).
-- `LoGetAltitude`: Provides barometric altitude (ALWAYS-available). Converted from meters to feet (× 3.28084).
-- `afterburner`: State captured for both engines.
+## HTTP state response
 
-Detailed DCS Lua surface coverage, return shapes, capability gates, and cockpit/UI APIs live in [../knowledge/dcs-lua-api.md](../knowledge/dcs-lua-api.md).
+For `GET /v1/state`, [server.rs](../../crates/kiki-api/src/server.rs) calls
+`build_unified_state` with no audio snapshot. It serializes the
+`UnifiedStateResponse` assembled by `build_unified_state_typed`.
+`snapshot_for_publication()` supplies top-level `bios`, `gauges`, `lua` and
+`derived` after freshness checks. The response's `snapshot` contains just
+`phase` and `phase_confidence` from `derived`. The builder adds version,
+revision, status, context, comms and optional audio. See the
+[unified state schema](../../contracts/unified-state.schema.json) for the wire shape.
 
 ## Implementation References
 

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { prepareUnifiedStateFixture } from "../prepare-unified-state-fixture.cjs";
 import { validateCharacterAVContract } from "./validate-character-av-v3.cjs";
 import { validateFrontendActivationContract } from "./validate-frontend-activation-contract.cjs";
@@ -48,6 +49,29 @@ const validateFile = (
     throw new Error(`Validation failed for ${dataFile}:\n${errors}`);
   }
   return { validate, data };
+};
+
+const validateTelemetryExample = (validate) => {
+  const file = "docs/ipc/core-rio.md";
+  const label = `${file}: Example Stream Frame`;
+  const { children } = fromMarkdown(
+    fs.readFileSync(path.join(rootDir, file), "utf8"),
+  );
+  const headings = children.filter(
+    (node) =>
+      node.type === "heading" &&
+      node.depth === 3 &&
+      node.children[0]?.value === "Example Stream Frame",
+  );
+  assert.equal(headings.length, 1, `Expected one heading for ${label}`);
+  const block = children[children.indexOf(headings[0]) + 1];
+  assert.ok(
+    block?.type === "code" && block.lang === "json",
+    `Expected JSON after ${label}`,
+  );
+  const frame = JSON.parse(block.value);
+  assert.equal(frame?.type, "telemetry", label);
+  assert.ok(validate(frame), `${label}: ${ajv.errorsText(validate.errors)}`);
 };
 
 const validateTelemetryValues = (name, validate, data) => {
@@ -248,6 +272,7 @@ const run = () => {
     "stream-frame.schema.json",
     "fixtures/stream-frame-telemetry.json",
   );
+  validateTelemetryExample(telemetry.validate);
   validateTelemetryValues(
     "TelemetryPayload",
     ajv.getSchema("urn:kiki:telemetry-payload"),
