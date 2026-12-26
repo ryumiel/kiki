@@ -457,11 +457,8 @@ async fn run_selected(
                 }
             }
         }
-        if local.is_some_and(|(epoch, _)| input.epochs.faulted(epoch)) {
-            local = None;
-            state.stop_local_capture().await;
-            let _ = ctx.audio_capture.on_ptt_release();
-            ctx.active_tx_tx.send_replace(ActiveTx::None);
+        if let Some(epoch) = take_faulted_local(&mut local, &input.epochs, state) {
+            local_capture_allowed = retire_local_radio(ctx, state, &input, epoch).await;
         }
         if let Some(attachment) = &mut retired_output {
             attachment.settle_retiring_output(input.sink.as_ref());
@@ -790,7 +787,7 @@ async fn run_selected(
                             active.capture.tagged.released = Some(tokio::time::Instant::now());
                         }
                     }
-                    if local.is_some_and(|(epoch, _)| epoch == edge.id) {
+                    if local == Some(edge.id) {
                         local = None;
                         dispatch_event(ctx, dispatcher, PttEvent::Released(edge.slot), state, None).await;
                     }
@@ -852,10 +849,10 @@ async fn run_selected(
                             });
                         }
                     } else if radio.is_none() {
-                        local = Some((edge.id, edge.slot));
                         state.partial_epoch = Some((input.epochs.clone(), edge.id));
                         dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
                         state.partial_epoch = None;
+                        local = Some(edge.id);
                     }
                 }
                 #[cfg(test)]
@@ -1392,6 +1389,46 @@ fn radio_access(edge: &DirectEdge) -> RadioAccess {
         .as_ref()
         .and_then(|radio| radio.committed.as_ref())
         .map_or(RadioAccess::Withdrawn, CommittedRadioContext::access)
+}
+
+fn take_faulted_local(
+    local: &mut Option<u64>,
+    epochs: &Epochs,
+    state: &PttMutableState,
+) -> Option<u64> {
+    // The edge pairs release feedback even for an unmapped TX4 press.
+    // Only an admitted TX4 session owns the capture that a fault can retire.
+    local.take_if(|epoch| epochs.faulted(*epoch)).filter(|_| {
+        state
+            .active_session
+            .as_ref()
+            .is_some_and(|session| session.claim.channel == PttTxSlot::TX4)
+    })
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn rejected_tx4_fault_cannot_retire_test_capture() {
+    use super::test_support::make_test_context;
+
+    let (ctx, _handles) = make_test_context();
+    let mut state = PttMutableState::default();
+    let epochs = Epochs::default();
+    *ctx.session_owner.lock() = SessionOwner::Test(RecipientClass::ATC);
+    ctx.speech_handle
+        .start_test(RecipientClass::ATC)
+        .await
+        .unwrap();
+
+    super::press::handle_pressed(&ctx, PttTxSlot::TX4, &mut state, None).await;
+    let mut local = Some(1);
+    epochs.fault(1);
+    assert_eq!(take_faulted_local(&mut local, &epochs, &state), None);
+    assert_eq!(local, None);
+    assert_eq!(
+        ctx.speech_handle.stop_test().await,
+        RecognitionResult::Fallback
+    );
 }
 
 async fn begin_tagged_radio(
