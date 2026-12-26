@@ -64,6 +64,32 @@ func clockTerminal(responseID string) object {
 	}}
 }
 
+func TestDeviceClockTerminalRequiresEmptyArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name, arguments string
+		valid           bool
+	}{
+		{"empty object", "{ \n }", true},
+		{"extra arguments", `{"zone":"UTC"}`, false},
+		{"null", "null", false},
+		{"array", "[]", false},
+		{"malformed", "{", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			terminal := clockTerminal("reply")
+			terminal["response"].(object)["output"].([]object)[0]["arguments"] = tc.arguments
+			raw, err := json.Marshal(terminal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fact := providerFact{response: "reply"}
+			if decodeDeviceClockTerminal(raw, &fact) != tc.valid || (fact.kind == factDeviceClock) != tc.valid {
+				t.Fatalf("expected valid=%t, got %+v", tc.valid, fact)
+			}
+		})
+	}
+}
+
 func TestDeviceClockCancelledTerminalDoesNotYieldInvocation(t *testing.T) {
 	terminal := clockTerminal("cancelled")
 	response := terminal["response"].(object)

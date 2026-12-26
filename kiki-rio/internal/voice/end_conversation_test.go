@@ -37,6 +37,8 @@ func TestEndConversationCallRequiresOneCompletedEndCall(t *testing.T) {
 		{name: "extra arguments", field: "arguments", value: `{"operation_id":"other"}`},
 		{name: "missing arguments", field: "arguments", value: nil},
 		{name: "ambiguous null arguments", field: "arguments", value: "null"},
+		{name: "array arguments", field: "arguments", value: "[]"},
+		{name: "malformed arguments", field: "arguments", value: "{"},
 		{name: "wrong tool", field: "name", value: "some_other_tool"},
 		{name: "missing call ID", field: "call_id", value: ""},
 		{name: "missing item ID", field: "id", value: ""},
@@ -52,6 +54,7 @@ func TestEndConversationCallRequiresOneCompletedEndCall(t *testing.T) {
 			switch tc.name {
 			case "cancelled response":
 				response["status"] = "cancelled"
+				response["output"].([]object)[0]["arguments"] = "{"
 			case "assistant audio and End":
 				message = endConversationWithAudio("reply")
 			case "unknown mixed output":
