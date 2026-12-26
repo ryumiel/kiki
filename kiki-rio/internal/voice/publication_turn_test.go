@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -121,8 +122,17 @@ func TestSharedDCSFollowupRejectsUnpublishedToolsAndDeviceReads(t *testing.T) {
 	}
 }
 
+func fixtureTools(prefix string, count int, readOnly bool) []any {
+	tools := make([]any, count)
+	for i := range tools {
+		id := prefix + strconv.Itoa(i)
+		tools[i] = object{"id": id, "readOnly": readOnly, "tool": dcsTool(id, "Fixture tool "+id, object{})}
+	}
+	return tools
+}
+
 func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
-	for _, adapter := range []string{"OpenAI", "Grok", "OpenAI end"} {
+	for _, adapter := range []string{"OpenAI", "Grok", "OpenAI end", "OpenAI 17 tools"} {
 		t.Run(adapter, func(t *testing.T) {
 			wrap := func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} }
 			var f *realtimeFixture
@@ -139,12 +149,27 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 			expectSharedFrame(p, "conversation_ready", initial, "0")
 			p.read("capability_availability")
 			definition := object{"id": "fixture-reading", "readOnly": true, "tool": dcsTool("read_fixture", "Return a fixture reading.", object{"zone": object{"type": "string"}, "scaled": object{"type": "boolean"}}, "zone")}
-			p.send(object{"type": capabilityPublish, "request_id": 2, "context": object{"device": "Desk", "reading": "Overcast"}, "capabilities": []object{definition}})
+			definitions := []any{definition}
+			if adapter == "OpenAI 17 tools" {
+				definitions = append(definitions, fixtureTools("read_extra_", 16, true)...)
+			}
+			p.send(object{"type": capabilityPublish, "request_id": 2, "context": object{"device": "Desk", "reading": "Overcast"}, "capabilities": definitions})
 			publication := p.read("capability_publish_reply")
 			if publication["result"] != "ok" {
 				t.Fatal(publication)
 			}
-			p.read("capability_availability")
+			providers := p.read("capability_availability")["providers"].([]any)
+			if len(providers) != 1 || providers[0].(object)["provider_id"] != publication["provider_id"] {
+				t.Fatalf("unexpected availability: %v", providers)
+			}
+			available, err := json.Marshal(providers[0].(object)["capabilities"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			published, err := json.Marshal(definitions)
+			if err != nil || string(available) != string(published) {
+				t.Fatalf("availability differs from publication: %s, %v", available, err)
+			}
 			p.send(object{"type": "media_ready", "request_id": 4, "ready": true})
 			p.reply(4)
 			p.status(nil, false, false)
@@ -183,8 +208,17 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 				}
 				return
 			}
-			if len(list) != 1 || list[0].(object)["name"] != "read_fixture" {
-				t.Fatal(offered)
+			var got, want []string
+			for _, tool := range list {
+				got = append(got, tool.(object)["name"].(string))
+			}
+			for _, descriptor := range definitions {
+				want = append(want, descriptor.(object)["tool"].(object)["name"].(string))
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("model tools = %v, want %v", got, want)
 			}
 			response, callID := "fixture-response", "fixture-call"
 			args := "{\"zone\":\"UTC\",\"scaled\":true}"

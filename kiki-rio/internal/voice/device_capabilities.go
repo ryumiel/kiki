@@ -22,7 +22,6 @@ const (
 	capabilityFeature      = "device-capabilities/2"
 	capabilityPublish      = "capability_publish_v2"
 	capabilityResult       = "capability_result"
-	maxCapabilities        = 16
 	maxCapabilityArguments = 16
 	maxCapabilityCallID    = 9_999_999_999_999_999_999
 	capabilityTimeout      = 5 * time.Second
@@ -385,9 +384,6 @@ func capabilityDescriptors(raw []any) ([]object, bool) {
 }
 
 func (d relayPayloadPolicy) descriptors(raw []any, core bool) ([]object, bool) {
-	if len(raw) > maxCapabilities {
-		return nil, false
-	}
 	items := make([]object, 0, len(raw))
 	seen := make(map[string]bool, len(raw))
 	for _, value := range raw {

@@ -739,8 +739,8 @@ provider-scoped stable `id`, boolean `readOnly`, and one complete Rio function
 parameter objects with up to 16 named string, boolean, number, or integer
 properties. Capability IDs, tool names, and parameter names use 1–64 ASCII
 letters, digits, underscores, or hyphens. Integer values are limited
-to ±2,147,483,647. Every required property must be declared. A publication
-can contain up to 16 descriptors with distinct IDs. An empty array withdraws the installation's
+to ±2,147,483,647. Every required property must be declared. Descriptors in
+a publication must have distinct IDs and tool names. An empty array withdraws the installation's
 capabilities. Rio accepts the entire publication or preserves the prior set.
 The correlated `capability_publish_reply` returns `ok` with a Rio-assigned
 `provider_id` and `publication_id`, or `invalid` for a rejected publication.
@@ -1423,7 +1423,7 @@ may show the approved aircraft label and offer `query_mission_time` with
 empty object parameters. Compare the complete offered name and argument
 sets across the local and delegated query paths. The recorded clock-only
 publisher lacks the timer feature, so exclude both legacy timer offers.
-Keep the model catalog within the limit of 16. No extra local tool appears. Resolve an
+No extra local tool appears. Resolve an
 offered alias such as `clock_2` only through that response's captured
 descriptor. An identically named tool from another publisher cannot use
 this mapping.

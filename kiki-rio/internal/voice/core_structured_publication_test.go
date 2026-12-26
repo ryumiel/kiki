@@ -197,4 +197,35 @@ func TestIntegrationToolPublication(t *testing.T) {
 	if !slices.Equal(module, want) {
 		t.Errorf("module tools = %v, want %v", module, want)
 	}
+
+	t.Run("seventeen tools per list", func(t *testing.T) {
+		core := append(publication.Capabilities, fixtureTools("core_read_", max(0, 17-len(publication.Capabilities)), true)...)
+		modules := publication.Module
+		for _, tool := range fixtureTools("module_action_", max(0, 17-len(modules)), false) {
+			modules = append(modules, object{"capability": tool})
+		}
+		message := scopedFixture(object{
+			"type": coreRelayPublish, "request_id": 1, "context": object{}, "core_instance_id": "fixture",
+			"mission_state":       object{"status": "current", "binding": object{"core_instance_id": "fixture"}},
+			"activity_definition": fixtureRelayDefinition(), "capabilities": core, "module_capabilities": modules,
+		})
+		accepted := func() bool {
+			wire, err := json.Marshal(message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd, err := decodeShared(wire, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return !cmd.invalidCapabilityBody
+		}
+		if !accepted() {
+			t.Fatal("rejected Core and Module publication")
+		}
+		message["module_capabilities"] = append(modules, modules[0])
+		if accepted() {
+			t.Fatal("accepted duplicate Module tool")
+		}
+	})
 }

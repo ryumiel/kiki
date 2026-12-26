@@ -43,6 +43,55 @@ mod tests {
     }
 
     #[test]
+    fn shared_codec_accepts_seventeen_tools_per_list() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../contracts/fixtures/rio-shared-conversation-v1.json"
+        ))
+        .unwrap();
+        let message = |id: &str| {
+            fixtures["wire_cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["id"] == id)
+                .unwrap()["message"]
+                .clone()
+        };
+        let mut availability = message("capability_availability");
+        let mut relay = message("core_module_records_metadata");
+        let mut registration = message("driven_activity_register");
+        let mut tools = Vec::new();
+        let mut modules = Vec::new();
+        let mut ids = Vec::new();
+        for i in 0..17 {
+            let mut tool = availability["providers"][0]["capabilities"][0].clone();
+            let mut module = relay["module_capabilities"][0].clone();
+            let id = json!(format!("read_fixture_{i}"));
+            tool["id"] = id.clone();
+            tool["tool"]["name"] = id.clone();
+            module["capability"]["id"] = json!(format!("module_fixture_{i}"));
+            module["capability"]["tool"]["name"] = module["capability"]["id"].clone();
+            tools.push(tool);
+            modules.push(module);
+            ids.push(id);
+        }
+        let mut device = message("device_mixed_inputs");
+        device["capabilities"] = json!(tools);
+        encode_entry(Direction::Client, &device, true).unwrap();
+        availability["providers"][0]["capabilities"] = json!(tools);
+        encode_entry(Direction::Server, &availability, true).unwrap();
+        relay["capabilities"] = json!(tools);
+        relay["module_capabilities"] = json!(modules);
+        encode_entry(Direction::Client, &relay, true).unwrap();
+        registration["capability_ids"] = json!(ids);
+        encode_entry(Direction::Client, &registration, true).unwrap();
+        registration.as_object_mut().unwrap().remove("driven");
+        encode_entry(Direction::Client, &registration, true).unwrap();
+        registration["capability_ids"][16] = ids[0].clone();
+        assert!(encode_entry(Direction::Client, &registration, true).is_err());
+    }
+
+    #[test]
     fn protected_shared_wire_cases_use_the_selected_codec() {
         let fixtures: Value = serde_json::from_str(include_str!(
             "../../../contracts/fixtures/rio-shared-conversation-v1.json"

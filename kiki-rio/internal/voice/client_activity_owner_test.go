@@ -295,6 +295,24 @@ func startActivityOwnerFixture(t *testing.T, cfg serviceConfig) net.Listener {
 	return startActivityOwnerFixtureOnEnrollment(t, cfg, nil)
 }
 
+func TestClientActivityRegistersSeventeenCapabilities(t *testing.T) {
+	owner := attachOwnerFixture(t, startActivityOwnerFixture(t, activityOwnerFixtureConfig()), false)
+	tools := fixtureTools("activity_read_", 17, true)
+	var ids []string
+	for _, tool := range tools {
+		entry := tool.(object)
+		entry["activity_scoped"] = true
+		ids = append(ids, entry["id"].(string))
+	}
+	owner.send(object{"type": capabilityPublish, "context": object{}, "request_id": 90, "capabilities": tools})
+	reply := owner.until("capability_publish_reply", object{"request_id": float64(90)})
+	if reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+	owner.answer(owner.request("register", object{"publication_id": reply["publication_id"],
+		"capability_ids": ids, "instructions": "Use the fixture tools.", "driven": true}), "ok")
+}
+
 func TestClientActivityOwnerGuardedRegistrationAndRemoteEnd(t *testing.T) {
 	listener := startActivityOwnerFixture(t, activityOwnerFixtureConfig())
 	owner := attachOwnerFixture(t, listener, false)
