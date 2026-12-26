@@ -173,7 +173,7 @@ enum Commands {
     },
     /// Show recent comm transcript from Core
     Transcript {
-        /// Filter by category: ingame, agent, all (default: all)
+        /// Filter by category: ingame, rio, local_recognition, all
         #[arg(long, default_value = "all")]
         category: String,
         /// Output raw JSON instead of formatted table
