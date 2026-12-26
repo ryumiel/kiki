@@ -133,13 +133,13 @@ func TestConditionalTransportDirectAndRecovery(t *testing.T) {
 	op := &voiceOperation{ctx: context.Background()}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	s.updateDCSContext(op, current)
+	op.fixtureApplication().ObserveSnapshot(current)
 	if op.fixtureApplication().Pilot.LastConditional == nil || len(op.fixtureApplication().Pilot.LastConditional.Destinations) != 1 {
 		t.Fatal("missing direct projection")
 	}
 	intermediate := *current
 	intermediate.PilotAlertObservation = nil
-	s.updateDCSContext(op, &intermediate)
+	op.fixtureApplication().ObserveSnapshot(&intermediate)
 	if op.fixtureApplication().Pilot.LastConditional == nil || len(op.fixtureApplication().Pilot.LastConditional.Destinations) != 1 {
 		t.Fatal("omitted intermediate projection discarded current readings")
 	}
@@ -150,17 +150,17 @@ func TestConditionalTransportDirectAndRecovery(t *testing.T) {
 		t.Fatalf("registration after intermediate snapshot: %v", result)
 	}
 	intermediate.Binding.Revision++
-	s.updateDCSContext(op, &intermediate)
+	op.fixtureApplication().ObserveSnapshot(&intermediate)
 	if op.fixtureApplication().Pilot.LastConditional != nil || len(op.fixtureApplication().Pilot.ConditionalAlerts) != 0 {
 		t.Fatal("changed player retained old observation or alert")
 	}
 	current.Binding.Revision++
-	s.updateDCSContext(op, current)
-	s.updateDCSContext(op, nil)
+	op.fixtureApplication().ObserveSnapshot(current)
+	op.fixtureApplication().ObserveSnapshot(nil)
 	if op.fixtureApplication().Pilot.LastConditional != nil {
 		t.Fatal("stale projection retained after stream loss")
 	}
-	s.updateDCSContext(op, current)
+	op.fixtureApplication().ObserveSnapshot(current)
 	if op.fixtureApplication().Pilot.LastConditional == nil {
 		t.Fatal("projection did not recover")
 	}
@@ -184,7 +184,7 @@ func TestContextSnapshotBoundCoversTimerAndAlertProjection(t *testing.T) {
 	}
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(raw) }))
 	defer core.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	route, err := newModuleHTTP(core.URL, fixtureToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,9 +274,7 @@ func TestDirectNoteProjectionKeepsLandingObservation(t *testing.T) {
 	current := &coreContext{Observation: "one", Binding: binding, PilotAlertObservation: projection}
 	current.Lifecycle.Status = "active"
 	op := &voiceOperation{}
-	s := &voiceService{operation: op}
-	op.fixtureApplication()
-	s.updateDCSContext(op, current)
+	op.fixtureApplication().ObserveSnapshot(current)
 	if op.fixtureApplication().Pilot.LastNoteObservation == nil || op.fixtureApplication().Pilot.LastNoteObservation.SortieID != "sortie-one" {
 		t.Fatal("note observation missing from direct context update")
 	}
@@ -392,22 +390,21 @@ func TestManualRebindClearsNoticeWithoutAlertProjection(t *testing.T) {
 	previous.Lifecycle.Status = "active"
 	op := &voiceOperation{}
 	app := op.fixtureApplication()
-	s := &voiceService{operation: op}
-	s.updateDCSContext(op, previous)
+	app.ObserveSnapshot(previous)
 	fuel := 1.0
 	app.Pilot.ObserveCondition(coremodule.ConditionalObservation{Binding: previous.Binding, FuelLB: &fuel}, app)
 	result := app.LocalTool("set_condition_alert", object{"kind": "fuel", "threshold": 2.0})
 	if result["result"] != "ok" || len(op.pendingTimerSpeech) != 1 {
 		t.Fatalf("fixture didn't queue an alert: result=%v pending=%v", result, op.pendingTimerSpeech)
 	}
-	s.updateDCSContext(op, nil)
+	op.fixtureApplication().ObserveSnapshot(nil)
 	if len(op.pendingTimerSpeech) != 1 {
 		t.Fatal("transient outage discarded the alert")
 	}
 	next := *previous
 	next.Observation = "replacement"
 	next.Binding.Revision++
-	s.updateDCSContext(op, &next)
+	op.fixtureApplication().ObserveSnapshot(&next)
 	if len(op.pendingTimerSpeech) != 0 {
 		t.Fatal("replacement retained the old binding's notice")
 	}

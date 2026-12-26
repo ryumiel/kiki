@@ -148,10 +148,20 @@ func TestSavedDCSGrokOptionsReachExplicitStart(t *testing.T) {
 		wantSettingsError bool
 	}{
 		{"unmarked DCS", "", func(ctx context.Context, ln net.Listener) error {
-			return serveCoreGrok(ctx, ln, "", &DCSRoute{}, false)
+			provider, err := SupervisedRelayGrok("", false)
+			if err != nil {
+				return err
+			}
+			defer provider.Close()
+			return serveVoice(ctx, ln, provider.config)
 		}, false},
 		{"marked DCS without credential diagnostics", "1", func(ctx context.Context, ln net.Listener) error {
-			return serveCoreGrok(ctx, ln, "", &DCSRoute{}, false)
+			provider, err := SupervisedRelayGrok("", false)
+			if err != nil {
+				return err
+			}
+			defer provider.Close()
+			return serveVoice(ctx, ln, provider.config)
 		}, runtime.GOOS == "windows" || runtime.GOOS == "darwin"},
 		{"marked General", "1", func(ctx context.Context, ln net.Listener) error {
 			provider := Grok("", nil)

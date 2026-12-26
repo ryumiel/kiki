@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -70,14 +69,14 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 		}
 	}))
 	defer core.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	route, err := newModuleHTTP(core.URL, fixtureToken)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	turn := &dcsTurn{core: &fixtureDirectTurn{}, ctx: ctx, route: route, attachment: &integrationDCSConn{ctx: ctx}, actions: true}
-	fixtureCoreTurn(turn).Baseline.Store(&baseline)
+	turn := &moduleFixture{ctx: ctx, route: route, authority: ctx, actions: true}
+	turn.core.Baseline.Store(&baseline)
 	if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 		t.Fatal(err)
 	}
@@ -154,15 +153,15 @@ func TestCoreReadRequiresValidObservationAndKeepsUnavailableData(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(tc.reply)
 			}))
 			defer core.Close()
-			route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+			route, err := newModuleHTTP(core.URL, fixtureToken)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route, ctx: ctx}
-			fixtureCoreTurn(turn).Baseline.Store(&baseline)
-			fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
+			turn := &moduleFixture{route: route, ctx: ctx}
+			turn.core.Baseline.Store(&baseline)
+			turn.core.Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
 			call := calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
 			result := turn.currentResult(call, turn.handle(ctx, call))
 			if tc.want == "" {
@@ -200,16 +199,16 @@ func TestFailedProofDoesNotFenceNextTurn(t *testing.T) {
 		}})
 	}))
 	defer core.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	route, err := newModuleHTTP(core.URL, fixtureToken)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	newTurn := func() *dcsTurn {
-		turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route, ctx: ctx}
-		fixtureCoreTurn(turn).Baseline.Store(&baseline)
-		fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
+	newTurn := func() *moduleFixture {
+		turn := &moduleFixture{route: route, ctx: ctx}
+		turn.core.Baseline.Store(&baseline)
+		turn.core.Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
 		return turn
 	}
 	call := calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
@@ -217,12 +216,6 @@ func TestFailedProofDoesNotFenceNextTurn(t *testing.T) {
 	result := old.currentResult(call, old.handle(ctx, call))
 	if result["reason"] != "core_observation_unavailable" {
 		t.Fatalf("malformed read result: %v", result)
-	}
-	op := &voiceOperation{dcsCurrent: &baseline, dcsLast: &baseline}
-	s := &voiceService{operation: op}
-	s.onDCSToolResult(dcsToolResult{operation: op, generation: &generation{dcs: old, retired: true, tools: retiredTools(&call)}, call: &call, result: result})
-	if op.dcsFenced != nil || op.dcsCurrent != &baseline {
-		t.Fatal("malformed proof fenced the current flight")
 	}
 	next := newTurn()
 	result = next.currentResult(call, next.handle(ctx, call))
@@ -240,28 +233,21 @@ func TestWithdrawnProofRetiresTurnWithoutFencingFlight(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(current)
 	}))
 	defer core.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	route, err := newModuleHTTP(core.URL, fixtureToken)
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route, ctx: context.Background()}
-	fixtureCoreTurn(turn).Baseline.Store(current)
-	fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
+	turn := &moduleFixture{route: route, ctx: context.Background()}
+	turn.core.Baseline.Store(current)
+	turn.core.Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
 	call := calls.Call{Name: "query_flight_state"}
 	pending := &dcsObservation{Proof: observationProof{Binding: binding, Scopes: map[string]string{"source": "v1"}}}
 	if result := turn.qualifyResult(context.Background(), call, object{"status": "current"}, pending); result["reason"] != "observation_withdrawn" {
 		t.Fatalf("changed token was not withdrawn: %v", result)
 	}
-	op := &voiceOperation{dcsCurrent: current, dcsLast: current}
-	generation := &generation{token: 7, dcs: turn}
-	service := &voiceService{operation: op, generation: generation}
-	service.retireDCSWriterTurn(dcsWriterWithdrawal{operation: op, turn: 7, rejected: &binding, withdrawn: true})
-	if op.dcsCurrent != current || op.dcsFenced != nil {
-		t.Fatal("withdrawn observation fenced the current flight")
-	}
 	// An SSE gap revokes this turn even if a later HTTP snapshot happens
 	// to contain the same binding and token.
-	fixtureCoreTurn(turn).Baseline.Store(nil)
+	turn.core.Baseline.Store(nil)
 	pending.Proof.Scopes["source"] = "v2"
 	if result := turn.qualifyResult(context.Background(), call, object{"status": "current"}, pending); result["reason"] != "observation_withdrawn" {
 		t.Fatalf("pre-gap reading survived reconnection: %v", result)
@@ -275,12 +261,12 @@ func TestOwnedCoreCatalogRejectsDifferentPlayer(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(object{"binding": object{"instance": "core-1", "mission": object{"mission": mission, "generation": 7, "player_revision": 4}}, "tools": []object{}})
 	}))
 	defer core.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	route, err := newModuleHTTP(core.URL, fixtureToken)
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route}
-	if err := turn.loadCoreCatalog(context.Background(), baseline); err == nil || fixtureCoreTurn(turn).Catalog.Load() != nil {
+	turn := &moduleFixture{route: route}
+	if err := turn.loadCoreCatalog(context.Background(), baseline); err == nil || turn.core.Catalog.Load() != nil {
 		t.Fatal("accepted a different player's catalog")
 	}
 }
@@ -297,11 +283,11 @@ func TestOwnedCoreCatalogRetriesTransientBusyRead(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(object{"binding": object{"instance": "core-1", "mission": object{"mission": mission, "generation": 7, "player_revision": 3}}, "tools": []object{}})
 	}))
 	defer core.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	route, err := newModuleHTTP(core.URL, fixtureToken)
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route}
+	turn := &moduleFixture{route: route}
 	if err := turn.loadCoreCatalog(context.Background(), baseline); err != nil || attempts.Load() != 2 {
 		t.Fatalf("catalog unavailable after temporary contention: %v, attempts=%d", err, attempts.Load())
 	}
@@ -327,14 +313,14 @@ func TestOwnedCoreMutationLostReplyIsUnknownAndNotRetried(t *testing.T) {
 		}
 	}))
 	defer core.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	route, err := newModuleHTTP(core.URL, fixtureToken)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	turn := &dcsTurn{core: &fixtureDirectTurn{}, ctx: ctx, route: route, attachment: &integrationDCSConn{ctx: ctx}, actions: true}
-	fixtureCoreTurn(turn).Baseline.Store(&baseline)
+	turn := &moduleFixture{ctx: ctx, route: route, authority: ctx, actions: true}
+	turn.core.Baseline.Store(&baseline)
 	if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 		t.Fatal(err)
 	}
@@ -351,8 +337,8 @@ func TestSupervisedMissingCatalogNeverFallsBack(t *testing.T) {
 	baseline.Lifecycle.Status = "active"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	turn := &dcsTurn{core: &fixtureDirectTurn{}, ctx: ctx, route: &DCSRoute{supervised: true}, attachment: &integrationDCSConn{ctx: ctx}, actions: true}
-	fixtureCoreTurn(turn).Baseline.Store(&baseline)
+	turn := &moduleFixture{ctx: ctx, route: &moduleHTTP{}, authority: ctx, actions: true}
+	turn.core.Baseline.Store(&baseline)
 	call := calls.Call{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action"}
 	if tools := turn.availableTools(false, false); len(tools) != 0 {
 		t.Fatalf("offered legacy tools without a Core catalog: %v", tools)
@@ -371,19 +357,13 @@ func TestOwnedCoreNativeCatalogPublishesMissionTime(t *testing.T) {
 		t.Skip("set KIKI_RIO_TEST_CORE for native fixture")
 	}
 	route := nativeDCSFixture(t, binary, "ready")
-	// Use the fixture's authorized peer as the supervised connection. The
-	// request still traverses the running Core's authenticated HTTP endpoints.
-	base, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	attachment := &integrationDCSConn{ctx: base, token: fixtureToken}
-	ctx := context.WithValue(base, coreAttachmentContextKey{}, attachment)
-	route.supervised = true
+	ctx := t.Context()
 	baseline, err := route.readContext(ctx)
 	if err != nil || !baseline.Usable() {
 		t.Fatalf("native Core baseline unavailable: %v", err)
 	}
-	turn := &dcsTurn{core: &fixtureDirectTurn{}, ctx: ctx, route: route, attachment: attachment}
-	fixtureCoreTurn(turn).Baseline.Store(&baseline)
+	turn := &moduleFixture{ctx: ctx, route: route}
+	turn.core.Baseline.Store(&baseline)
 	current, err := turn.verifyBinding()
 	if err != nil || current == nil {
 		t.Fatalf("native catalog admission failed: %v", err)
@@ -448,14 +428,14 @@ func TestCoreToolConflictPreservesRejectionReason(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(object{"error": object{"code": scenario.code}})
 			}))
 			defer core.Close()
-			route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+			route, err := newModuleHTTP(core.URL, fixtureToken)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			turn := &dcsTurn{core: &fixtureDirectTurn{}, ctx: ctx, route: route, attachment: &integrationDCSConn{ctx: ctx}, actions: true}
-			fixtureCoreTurn(turn).Baseline.Store(&baseline)
+			turn := &moduleFixture{ctx: ctx, route: route, authority: ctx, actions: true}
+			turn.core.Baseline.Store(&baseline)
 			if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 				t.Fatal(err)
 			}

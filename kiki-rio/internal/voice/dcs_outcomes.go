@@ -10,9 +10,8 @@ const maxDCSOutcomes = 128
 const dcsOutcomeLifetime = time.Minute
 
 type dcsOutcomeRecord struct {
-	at              time.Time
-	wire            object
-	manualProtected bool
+	at   time.Time
+	wire object
 }
 
 func (s *voiceService) expireOutcomes(now time.Time) {
@@ -56,12 +55,7 @@ func (s *voiceService) settleDCSOutcome(event dcsToolResult) {
 		"intent_id": intent, "result": outcome, "reason": reason}
 	now := time.Now()
 	s.expireOutcomes(now)
-	origin := event.operation.origin
-	manualProtected := origin != nil && origin.manualAuthenticated
-	s.outcomes = append(s.outcomes, dcsOutcomeRecord{at: now, wire: record, manualProtected: manualProtected})
-	if manualProtected && (origin.manualAuthority == nil || origin.manualAuthority.Err() != nil || s.current != origin) {
-		return
-	}
+	s.outcomes = append(s.outcomes, dcsOutcomeRecord{at: now, wire: record})
 	if origin := event.operation.origin; origin != nil {
 		if owned := supervisedVoiceOwner(origin.conn); owned != nil && owned.ctx.Err() != nil {
 			return
@@ -94,12 +88,12 @@ func safeOutcomeReason(reason string) bool {
 	return true
 }
 
-func (s *voiceService) outcomeSnapshot(c command, manualAuthenticated bool) object {
+func (s *voiceService) outcomeSnapshot(c command) object {
 	s.expireOutcomes(time.Now())
 	operation := c.data["operation_id"]
 	records := []object{}
 	for _, record := range s.outcomes {
-		if record.wire["operation_id"] == operation && (!record.manualProtected || manualAuthenticated) {
+		if record.wire["operation_id"] == operation {
 			records = append(records, record.wire)
 		}
 	}

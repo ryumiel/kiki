@@ -69,7 +69,6 @@ type serviceConfig struct {
 	activityPlaybackTimer    func(time.Duration) (<-chan time.Time, func())
 	activityPlaybackNow      func() time.Time
 	immediate                *responderProvider
-	dcs                      coreRoute
 	setup                    func(context.Context, object) (streamingProvider, error)
 	setupTimeout             time.Duration
 	setupDeadline            func(context.Context, time.Duration) (context.Context, context.CancelFunc)
@@ -77,8 +76,6 @@ type serviceConfig struct {
 	beforeProviderWrite      func(context.Context, providerActionID) bool
 	afterProviderWrite       func(providerActionID, bool)
 	afterVoiceStep           func(attached, admitted bool)
-	afterCoreProbe           func()
-	coreProbeTick            func(time.Duration) (<-chan time.Time, func())
 	beforeProviderFact       func(context.Context, providerFact)
 	inputNow                 func() time.Time
 	writerSettled            func(net.Conn)
@@ -93,7 +90,6 @@ type serviceConfig struct {
 	afterVoiceCommand        func(command)
 	observeOutputCompletion  func(*deliveryState)
 	afterDCSRetirement       func()
-	afterDCSContextUpdate    func(*coreContext)
 	beforeInterruptionResult func(context.Context, interruptionWriteResult)
 	afterInterruptionResult  func(interruptionWriteResult, bool)
 	lifecycle                *Lifecycle
@@ -193,12 +189,11 @@ type playbackReceipt struct {
 }
 
 type dcsOutputHistory struct {
-	owner       dcsOutputOwner
-	pilotItem   string
-	items       []string
-	part        assistantPart
-	observation *dcsObservation
-	actionSent  bool
+	owner      dcsOutputOwner
+	pilotItem  string
+	items      []string
+	part       assistantPart
+	actionSent bool
 }
 
 type dcsOutputOwner struct {
@@ -258,12 +253,6 @@ type voiceAttachment struct {
 	coreRelay                *attachedCoreRelay
 	endedPlayback            *playbackReceipt
 	retiredActivityCapture   *retiredActivityCapture
-	manualAuthority          context.Context
-	cancelManualAuthority    context.CancelFunc
-	manualAuthenticated      bool
-	manualChallenge          [32]byte
-	manualChallengeIssued    bool
-	manualChallengeDeadline  time.Time
 }
 
 type acceptedPeer struct{ net.Conn }
@@ -301,7 +290,6 @@ type setupResult struct {
 	operation *voiceOperation
 	provider  streamingProvider
 	err       error
-	admission context.Context
 }
 type providerUpdate struct {
 	operation *voiceOperation
@@ -310,8 +298,6 @@ type providerUpdate struct {
 type dcsWriterWithdrawal struct {
 	operation *voiceOperation
 	turn      uint64
-	current   *coreContext
-	rejected  *coreBinding
 	withdrawn bool
 }
 type dcsToolResult struct {
@@ -376,7 +362,6 @@ type inputLease struct {
 	reportInactive     bool
 	routing            object
 	dcs                *dcsTurn
-	dcsStart           *coreContext
 	sharedFlightStart  *relayAdmission
 	cutoff             inputCutoff
 }
@@ -415,14 +400,9 @@ type voiceOperation struct {
 	programASR                   bool // The provider session was set up to request ASR evidence.
 	programRetired               atomic.Bool
 	handoffPilotFinals           map[string]handoffFinal
-	dcsLast, dcsCurrent          *coreContext
-	dcsConfirmed                 *coreContext
-	dcsRetiredInstances          map[string]bool
 	dcsMissionVersion            uint64
 	dcsMissionEpoch              uint64
 	lastSharedFlight             *relayAdmission
-	dcsFenced                    *coreBinding
-	dcsActions                   bool
 	state                        conversation
 	origin                       *voiceAttachment
 	start                        command
@@ -565,9 +545,6 @@ func (p Provider) Transport(ctx context.Context, ln net.Listener) (*Transport, e
 	cfg := configure(ctx, p.config)
 	if cfg.mode == "" {
 		cfg.mode = "general"
-	}
-	if cfg.mode != "dcs" {
-		cfg.dcs = nil
 	}
 	if cfg.character == nil && cfg.mode == "general" && cfg.immediate == nil {
 		cfg.character = configuredCharacter()
@@ -899,20 +876,6 @@ func (s *Transport) Dispatch(item any) {
 		}
 	case timerExpired:
 		s.onTimerExpired(e)
-	case dcsHealthUpdate:
-		if s.operation == e.operation {
-			s.publishDCSHealth()
-			if observe := s.config.afterCoreProbe; observe != nil {
-				observe()
-			}
-		}
-	case dcsContextUpdate:
-		if !e.onlyIfMissing || e.operation.dcsCurrent == nil {
-			s.updateDCSContext(e.operation, e.current)
-			if s.config.afterDCSContextUpdate != nil {
-				s.config.afterDCSContextUpdate(e.current)
-			}
-		}
 	case dcsWriterWithdrawal:
 		s.retireDCSWriterTurn(e)
 	case *maintenanceBatch:
@@ -1010,7 +973,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			s.detach(p)
 			return
 		}
-		if err := s.handleManualCoreAuth(p, cmd); err != nil {
+		if err := p.reply(cmd, "not_ready", "manual_auth_unavailable"); err != nil {
 			s.detach(p)
 		}
 		return
@@ -1253,10 +1216,6 @@ func (s *voiceService) attach(conn net.Conn) bool {
 	}
 	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}, connectionDone: make(chan struct{})}
 	p.socket = &voiceSocket{Conn: conn}
-	ownedDCS, _ := conn.(*integrationDCSConn)
-	if manualCoreEligible(s.config.dcs, conn, shared) && ownedDCS == nil {
-		p.manualAuthority, p.cancelManualAuthority = context.WithCancel(s.ctx)
-	}
 	if lifecycle := s.config.lifecycle; lifecycle != nil && lifecycle.Admit != nil {
 		p.managedHello = make(chan struct{}, 1)
 	}
@@ -1268,18 +1227,13 @@ func (s *voiceService) attach(conn net.Conn) bool {
 	}
 	var outcomes func(command) object
 	_, ownedRelay := conn.(*supervisedRelayConn)
-	if s.config.dcs != nil || ownedRelay {
-		outcomes = func(c command) object {
-			return s.outcomeSnapshot(c, p.manualAuthenticated && p.manualAuthority != nil && p.manualAuthority.Err() == nil)
-		}
+	if ownedRelay {
+		outcomes = s.outcomeSnapshot
 	}
 	p.attachment = &attachment{
 		settingsAdvertised: p.commandConfirmation != nil,
 		session:            &s.state,
 		shared:             shared,
-		dcs:                s.config.dcs,
-		dcsActions:         s.config.dcs != nil && ownedDCS != nil,
-		coreStatus:         s.dcsHealth,
 		outcomes:           outcomes,
 		mode:               s.config.mode,
 		send:               func(m object) error { return p.enqueue(deliveryItem{message: m}) },
@@ -1370,12 +1324,6 @@ func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
 		}
 		return true
 	})
-	if p.cancelManualAuthority != nil {
-		p.cancelManualAuthority()
-		// A half-closed client can still read. Close both halves before the
-		// service processes readEnd so no retired output reaches that peer.
-		s.closeConnection(p.conn)
-	}
 	if supervisedVoiceOwner(p.conn) != nil {
 		// The service may still have earlier events to process. Revoke
 		// provider work as soon as this verified socket stops receiving.
@@ -1398,11 +1346,6 @@ func (s *voiceService) claimMediaOwner(p *voiceAttachment) {
 	s.checkMemoryAudience(p)
 	p.mediaOwner = true
 	s.current = p
-	if s.operation != nil && !p.dcsActions {
-		// An unverified media attachment cannot recover action authority
-		// through a later reconnect.
-		s.operation.dcsActions = false
-	}
 	s.voiceRevision++
 	s.broadcastVoiceState(p)
 }
@@ -1416,9 +1359,6 @@ func (d relayPayloadPolicy) readVoiceCommands(conn *voiceSocket, shared, require
 
 func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 	for item := range p.out {
-		if p.manualAuthority != nil && p.manualAuthority.Err() != nil {
-			return net.ErrClosed
-		}
 		if receipt := item.coreReceipt; receipt != nil {
 			receipt.delivery.Store(coreReceiptWriting)
 			if err := s.writeDeliveryMessage(p, receipt.frame); err != nil {
@@ -1612,12 +1552,6 @@ func (s *voiceService) closeConnection(conn net.Conn) {
 func (s *voiceService) detach(p *voiceAttachment) {
 	if _, attached := s.peers[p]; !attached {
 		return
-	}
-	if p.cancelManualAuthority != nil {
-		p.cancelManualAuthority()
-	}
-	if p.manualAuthenticated && s.operation != nil && s.operation.origin == p {
-		s.end()
 	}
 	p.withdrawProgramAuthority()
 	delete(s.peers, p)
@@ -1944,9 +1878,9 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		lifetime = context.WithValue(attachment.ctx, coreAttachmentContextKey{}, attachment)
 	}
 	ctx, cancel := context.WithCancel(lifetime)
-	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: p.dcsActions,
+	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel,
 		sharedID: s.shared.ID(), activityOwner: activityOwner}
-	if s.config.application != nil && (!s.config.clientPolicy && p.shared || !p.shared && s.config.dcs != nil) {
+	if s.config.application != nil && !s.config.clientPolicy && p.shared {
 		op.application = s.config.application(op)
 	}
 	s.operation = op
@@ -1976,47 +1910,8 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 	if op.programASR {
 		setupCtx = context.WithValue(setupCtx, savedProgramASRContextKey{}, true)
 	}
-	attachment, _ := op.origin.conn.(*integrationDCSConn)
 	prompts := op.state.prompts
-	setup, dcs := s.config.setup, s.config.dcs
-	var probeDone, contextDone chan struct{}
-	if dcs != nil {
-		contextDone = make(chan struct{})
-		s.launch(func() {
-			dcs.watchContext(op.ctx, contextDone, func(snapshot *coreContext) bool {
-				return s.post(op.ctx, dcsContextUpdate{operation: op, current: snapshot})
-			}, func(instance, id string) bool {
-				return s.post(op.ctx, timerExpired{operation: op, timerID: id, kind: "mission", instance: instance})
-			})
-		})
-		probeDone = make(chan struct{})
-		s.launch(func() {
-			if attachment == nil {
-				probeCore(setupCtx, dcs, nil)
-			}
-			close(probeDone)
-			ticks := s.config.coreProbeTick
-			if ticks == nil {
-				ticks = func(interval time.Duration) (<-chan time.Time, func()) {
-					ticker := time.NewTicker(interval)
-					return ticker.C, ticker.Stop
-				}
-			}
-			tick, stop := ticks(2 * time.Second)
-			defer stop()
-			for {
-				select {
-				case <-op.ctx.Done():
-					return
-				case <-tick:
-					probeCore(op.ctx, dcs, attachment)
-					if !s.post(op.ctx, dcsHealthUpdate{operation: op}) {
-						return
-					}
-				}
-			}
-		})
-	}
+	setup := s.config.setup
 	s.launch(func() {
 		if setupCtx.Err() != nil {
 			return
@@ -2025,72 +1920,15 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 			s.post(s.ctx, setupResult{operation: op, err: context.Canceled})
 			return
 		}
-		providerContext := setupCtx
-		var admission context.Context
-		if attachment != nil {
-			// The event queue can still contain a Start after Core has
-			// revoked the socket. Obtain admission again before setup.
-			admitCtx, cancel := context.WithTimeout(setupCtx, dcsCorePeerTimeout)
-			control, err := dcs.connect(admitCtx, attachment)
-			cancel()
-			if err != nil {
-				s.post(s.ctx, setupResult{operation: op, err: err})
-				return
-			}
-			if setupCtx.Err() != nil {
-				control.CloseNow()
-				return
-			}
-			// Keep the admission socket open through setup. Core closes it
-			// on revocation independently of the queued voice-reader EOF.
-			live, stop := context.WithCancel(setupCtx)
-			providerContext = live
-			admission = live
-			finished := make(chan struct{})
-			go func() {
-				defer close(finished)
-				defer stop()
-				_, _, _ = control.Read(live)
-			}()
-			defer func() {
-				stop()
-				control.CloseNow()
-				<-finished
-			}()
-			dcs.coreReadyAt().Store(time.Now().UnixNano())
-			// The initial snapshot can report an unavailable context. Let
-			// that bounded read settle while the admission socket is live.
-			select {
-			case <-contextDone:
-			case <-providerContext.Done():
-				s.post(s.ctx, setupResult{operation: op, err: providerContext.Err()})
-				return
-			}
-		}
-		provider, err := setup(providerContext, prompts)
+		provider, err := setup(setupCtx, prompts)
 		if realtime, ok := provider.(*realtimeProvider); ok && err == nil {
-			err = history.restore(providerContext, realtime)
+			err = history.restore(setupCtx, realtime)
 		}
-		if providerContext.Err() != nil && err == nil {
-			err = providerContext.Err()
+		if setupCtx.Err() != nil && err == nil {
+			err = setupCtx.Err()
 		}
-		if err == nil && probeDone != nil {
-			select {
-			case <-probeDone:
-			case <-setupCtx.Done():
-			}
-			select {
-			case <-contextDone:
-			case <-setupCtx.Done():
-			}
-		}
-		if s.post(s.ctx, setupResult{operation: op, provider: provider, err: err, admission: admission}) {
-			if admission != nil {
-				// The actor may still be processing earlier events. Keep the
-				// admission monitor live until setup is accepted or abandoned.
-				<-setupCtx.Done()
-			}
-		} else if provider != nil {
+
+		if !s.post(s.ctx, setupResult{operation: op, provider: provider, err: err}) && provider != nil {
 			provider.close()
 		}
 	})
@@ -2104,9 +1942,6 @@ func (s *voiceService) setupFinished(e setupResult) {
 		return
 	}
 	op := e.operation
-	if e.admission != nil && e.admission.Err() != nil {
-		e.err = e.admission.Err()
-	}
 	// The setup worker restores only General history. When another
 	// Activity owns admission, discard any stale restoration separately.
 	// A successfully written item still needs its deletion receipt.
@@ -2159,8 +1994,7 @@ func (s *voiceService) setupFailed(op *voiceOperation, cause error) {
 	p := s.current
 	reason := ""
 	_, ownedRelay := op.origin.conn.(*supervisedRelayConn)
-	legacyDCS := s.config.mode == "dcs" && s.config.dcs != nil
-	if s.config.credentialDiagnostics && (ownedRelay || legacyDCS) && s.config.lifecycle == nil &&
+	if s.config.credentialDiagnostics && ownedRelay && s.config.lifecycle == nil &&
 		p != nil && p == op.origin && p.hello && !setupExpiredAt(op.setupCtx, time.Now()) {
 		switch {
 		case errors.Is(cause, errOpenAIAuthRequired):
@@ -2430,12 +2264,8 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	}
 	waiting := s.operation.interrupt.waiting
 	if waiting != nil && waiting.origin == p && waiting.command.num("request_id") == c.num("request_id") {
-		s.input.dcsStart = waiting.dcsStart
 		s.input.sharedFlightStart = waiting.sharedFlightStart
 	} else {
-		if current := s.operation.dcsCurrent; current != nil && current.Usable() {
-			s.input.dcsStart = current
-		}
 		if p.shared {
 			s.input.sharedFlightStart = s.selectedFlightBinding()
 		}
@@ -2778,7 +2608,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 			} else if op.activityOwner != nil {
 				action.dispatch.requireAuthorization(op.activityAuthorized)
 			}
-			if action.tool != nil && dcs != nil && dcs.actionAuthorityRevoked() {
+			if action.tool != nil && op.ctx.Err() != nil {
 				return
 			}
 			if action.kind == providerCreate || action.kind == providerCommit {
@@ -2809,12 +2639,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 			}
 			var withdrawal dcsWriterContextChange
 			if errors.As(err, &withdrawal) {
-				var rejected *coreBinding
-				if dcs != nil && dcs.admitted != nil {
-					binding := dcs.admitted.Binding
-					rejected = &binding
-				}
-				s.post(op.ctx, dcsWriterWithdrawal{operation: op, turn: id.turn, current: withdrawal.current, rejected: rejected, withdrawn: withdrawal.withdrawn})
+				s.post(op.ctx, dcsWriterWithdrawal{operation: op, turn: id.turn, withdrawn: withdrawal.withdrawn})
 				continue
 			}
 			if action.isInterruption() {
@@ -3219,7 +3044,7 @@ func (g *generation) outputHistory(op *voiceOperation, items []string) *dcsOutpu
 		items = slices.Concat(items, []string{g.dcsActionItem, dcsResultItemID(g.token)})
 	}
 	return &dcsOutputHistory{owner: owner, pilotItem: g.dcsInputItem, items: items, part: g.progress.part,
-		observation: g.dcs.currentObservation(), actionSent: actionSent}
+		actionSent: actionSent}
 }
 
 func (s *voiceService) finishDCSRetirement(g *generation, items []string) {
@@ -3239,7 +3064,7 @@ func (s *voiceService) settleDCSWriterFence(peer *voiceAttachment, epoch *delive
 
 func (s *voiceService) prepareDCSExplicitCorrection(c *outputCorrection) {
 	// A protected relay read carries its own publication even in General mode.
-	if (s.config.dcs == nil && c.delivery.coreRelaySpeech.relay == nil && c.delivery.observationSpeech.relay == nil) || c.epoch.dcsRetirement != nil {
+	if (c.delivery.coreRelaySpeech.relay == nil && c.delivery.observationSpeech.relay == nil) || c.epoch.dcsRetirement != nil {
 		return
 	}
 	history := c.delivery.dcsHistory
@@ -3917,14 +3742,7 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *calls.Call) {
 		g.applicationCall = g.dcs.applicationCall(call)
 		op.application.StartTool(g.applicationCall)
 	}
-	if g.activityBound {
-		s.dispatchPublishedTool(g, op, call, reserved)
-		return
-	}
-	s.launch(func() {
-		result := g.dcs.handle(s.ctx, *call)
-		s.post(s.ctx, dcsToolResult{operation: op, generation: g, call: call, result: result, reserved: reserved})
-	})
+	s.dispatchPublishedTool(g, op, call, reserved)
 }
 
 func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
@@ -3932,7 +3750,7 @@ func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	if g == nil || g.origin != p || g.epoch != p.epoch || !g.tools.WaitingForAudio() {
 		return
 	}
-	if !s.currentRequest(g) || !s.operation.activityAuthorized() || g.dcs != nil && g.dcs.actionAuthorityRevoked() {
+	if !s.currentRequest(g) || !s.operation.activityAuthorized() {
 		s.finishGeneration()
 		return
 	}
