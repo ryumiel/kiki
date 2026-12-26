@@ -47,8 +47,13 @@ defines mission/player fences and current publication.
 
 After bridge authority is established, unassociated legacy state/event callbacks
 cannot refill the qualified current view. Associated panel state refreshes player
-radios/recipients; bound commands resolve recipients from that qualified model
-rather than the manager's legacy UDP cache. Player changes retain mission-wide
+radios and recipients. Core requires a current producer/player context and fresh
+associated panel state for communications, Jester commands and device actions.
+The manager preserves caller bindings and binds unbound actions to the current
+player before any refresh. The client checks that binding at each datagram
+write, so a bridge observation can stop dispatch before the model processes
+the transition. Legacy UDP snapshots cannot authorize actions.
+Player changes retain mission-wide
 transcripts, with prior-seat audience remaining uncertain. Private mission
 transcripts survive observed source loss/reconnect; the bounded radio ledger and
 query surfaces are owned by `kiki-core::transcript::radio`. WorldModel retains one
@@ -93,8 +98,7 @@ VAICOM also emits plain-text beacons on the state channel:
 - `missiondata.update.beacon.unlock` (mission end)
 
 The listener queues complete legacy snapshots and mission beacons in arrival
-order. A beacon discards any partial snapshot. The manager consumes the same
-queue during normal reception and command refresh. An explicit boundary
+order. A beacon discards any partial snapshot. An explicit boundary
 retires the legacy roster observation. If a snapshot reveals a new mission
 without an explicit start, the manager publishes the start immediately before
 the snapshot. A qualified producer retains ownership across legacy beacons.
@@ -142,7 +146,8 @@ Deduping is required because chunk batching and update timing can duplicate entr
 
 ## Freshness and epochs
 
-- VAICOM state is "fresh" if a full update arrives within a threshold (e.g., 2s)
+- Core uses the World Model's five-second VAICOM state threshold. The manager
+  polls every two seconds and can request a refresh while actions are blocked.
 - events are "fresh" independently
 - epoch increments on reconnect/reset; when epoch changes, clients resync comms state
 

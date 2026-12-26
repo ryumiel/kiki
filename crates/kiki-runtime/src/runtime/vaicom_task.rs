@@ -5,63 +5,44 @@ use log::{debug, error, info, warn};
 
 use tokio::sync::{broadcast, mpsc, RwLock};
 
-use kiki_api::world_model::WorldModel;
+use kiki_api::world_model::{CommsState, WorldModel, SOURCE_VAICOM_STATE};
 use kiki_api::StreamBroadcaster;
 use kiki_core::intents::catalog::IntentCatalog;
 use kiki_core::routing::CommAudience;
 use kiki_dcs::dcs_lua::DcsCommand;
 use kiki_dcs::vaicom::state::{detect_new_mission, MissionIdentity};
 use kiki_dcs::vaicom::{
-    MissionLifecycleEvent, RecipientRegistry, VaicomClient, VaicomRadioState, VaicomState,
-    VaicomStateUpdate,
+    MissionLifecycleEvent, RecipientRegistry, VaicomClient, VaicomRadioState, VaicomStateUpdate,
 };
 
 use super::RadioMessage;
 
 type CommSnapshot = (VaicomRadioState, RecipientRegistry, Option<u64>);
 
-fn numbered_radio_check(audience: Option<CommAudience>) -> bool {
-    matches!(audience, Some(CommAudience::NumberedRadioCheck { .. }))
+pub(crate) fn qualified_panel(model: &WorldModel) -> Option<&CommsState> {
+    let source = model.sources.get(SOURCE_VAICOM_STATE)?;
+    if !model.producer_context_enabled
+        || !model.context.player_available()
+        || !source.connected
+        || source.stale
+        || source.realtime_stale()
+    {
+        return None;
+    }
+    model.comms.as_ref()
 }
 
-pub(crate) async fn worker_comm_snapshot(
-    bound: bool,
+pub(crate) fn worker_comm_snapshot(
+    comms: &CommsState,
     audience: Option<CommAudience>,
-    world: &RwLock<WorldModel>,
-    legacy: Option<&VaicomState>,
 ) -> CommSnapshot {
-    let numbered = numbered_radio_check(audience);
-    if bound || numbered {
-        let model = world.read().await;
-        if numbered
-            && model
-                .sources
-                .get(kiki_api::world_model::SOURCE_VAICOM_STATE)
-                .is_none_or(|source| source.realtime_stale())
-        {
-            return CommSnapshot::default();
-        }
-        return model
-            .comms
-            .as_ref()
-            .filter(|comms| !numbered || comms.roster_observed)
-            .map(|comms| {
-                (
-                    VaicomRadioState::from_domain(&comms.radios),
-                    RecipientRegistry::from_domain(&comms.recipients),
-                    comms.player.unit_id,
-                )
-            })
-            .unwrap_or_default();
+    if matches!(audience, Some(CommAudience::NumberedRadioCheck { .. })) && !comms.roster_observed {
+        return CommSnapshot::default();
     }
     (
-        legacy
-            .and_then(VaicomRadioState::from_state)
-            .unwrap_or_default(),
-        legacy
-            .map(RecipientRegistry::from_state)
-            .unwrap_or_default(),
-        legacy.and_then(|s| s.chunk2.as_ref()?.playerunitid),
+        VaicomRadioState::from_domain(&comms.radios),
+        RecipientRegistry::from_domain(&comms.recipients),
+        comms.player.unit_id,
     )
 }
 
@@ -91,10 +72,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
     } = ctx;
 
     info!("Manager started.");
-    let mut legacy = LegacyIngestion {
-        ready_room: true,
-        ..Default::default()
-    };
+    let mut legacy = LegacyIngestion::default();
     let mut poll_interval = tokio::time::interval(Duration::from_secs(2));
     poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -115,65 +93,43 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                     DcsCommand::Bound { expected_context, command } => (*command, Some(expected_context)),
                     command => (command, None),
                 };
-                let scoped_client;
-                let bound = expected.is_some();
-                let vaicom_client = if let Some(expected) = expected {
-                    let fence = world_model.read().await.context.dispatch_fence.clone();
-                    scoped_client = vaicom_client.with_context(fence, expected);
-                    &scoped_client
-                } else { vaicom_client.as_ref() };
-                if bound && world_model.read().await.sources.get(kiki_api::world_model::SOURCE_VAICOM_STATE).is_none_or(|source| source.realtime_stale()) {
-                    warn!("Bound command rejected: qualified state unavailable");
+                if !matches!(cmd, DcsCommand::CommSend { .. } | DcsCommand::JesterCommand { .. } | DcsCommand::DeviceAction { .. }) {
+                    warn!("Unsupported command type: {:?}", cmd);
                     continue;
                 }
-                let numbered = matches!(&cmd, DcsCommand::CommSend { payload, .. } if numbered_radio_check(payload.audience));
-                let needs_legacy_refresh = async || {
-                    !(bound || numbered && world_model.read().await.producer_context_enabled)
-                };
-
-                if legacy.current.as_deref().is_none_or(|s| s.is_stale()) && needs_legacy_refresh().await {
-                    // Request fresh state and wait briefly for it
+                let bound = expected.is_some();
+                let mut model = world_model.read().await;
+                if !model.producer_context_enabled || !model.context.player_available() {
+                    drop(model);
+                    let _ = vaicom_client.send_request_update().await;
+                    warn!("Command blocked: no current producer/player context");
+                    continue;
+                }
+                // Pin unbound commands before refresh so a new player cannot inherit one.
+                let expected = expected.unwrap_or_else(|| model.context.lifecycle.binding());
+                if qualified_panel(&model).is_none() {
+                    drop(model);
                     let _ = vaicom_client.send_request_update().await;
                     tokio::time::sleep(Duration::from_millis(300)).await;
-
-                    // Drain any state updates that arrived
-                    while let Ok(update) = state_rx.try_recv() {
-                        legacy.ingest(update, &world_model, &stream_broadcaster).await;
-                    }
-
-                    let still_stale = legacy.current.as_deref().is_none_or(|s| s.is_stale());
-                    if still_stale && needs_legacy_refresh().await {
-                        if !legacy.ready_room {
-                            info!("State stale - entering Ready Room mode");
-                            legacy.ready_room = true;
-                        }
-
-                        match &cmd {
-                            DcsCommand::CommSend { id, payload, .. } => {
-                                let intent_id = payload.intent_id.as_deref().unwrap_or(id);
-                                warn!("Comm intent {} blocked: STATE_STALE (Ready Room mode)", intent_id);
-                            }
-                            DcsCommand::JesterCommand { .. } => {
-                                warn!("Jester command blocked: STATE_STALE (Ready Room mode)");
-                            }
-                            _ => {
-                                warn!("Command blocked: STATE_STALE (Ready Room mode)");
-                            }
-                        }
-                        continue;
-                    }
+                    model = world_model.read().await;
                 }
+                let Some(comms) = qualified_panel(&model) else {
+                    warn!("Command blocked: qualified panel state unavailable");
+                    continue;
+                };
+                let vaicom_client = &vaicom_client.with_context(model.context.dispatch_fence.clone(), expected);
 
                 match cmd {
                     DcsCommand::DeviceAction { payload, .. } => {
                         // The WCS can change after queue admission.
                         if super::dcs_attachment::is_radar_knob(payload.device, payload.command)
                             && !super::dcs_attachment::radar_knobs_available(
-                                world_model.read().await.f14_display_status().wcs.mode)
+                                model.f14_display_status().wcs.mode)
                         {
                             warn!("Radar knob request dropped: cannot confirm RWS or TWS MAN");
                             continue;
                         }
+                        drop(model);
                         let Some(value) = payload.value.filter(|value| value.is_finite()) else {
                             warn!("Device action blocked: missing or non-finite value");
                             continue;
@@ -207,7 +163,8 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                         debug!("Routing comm intent {}", intent_id);
 
                         let (radio_state, registry, player_unit) =
-                            worker_comm_snapshot(bound, payload.audience, &world_model, legacy.current.as_deref()).await;
+                            worker_comm_snapshot(comms, payload.audience);
+                        drop(model);
                         match kiki_dcs::vaicom::intents::execute_queued_comm(
                             vaicom_client,
                             &catalog,
@@ -233,14 +190,13 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                         }
                     }
                     DcsCommand::JesterCommand { payload, .. } => {
+                        drop(model);
                         debug!("Routing Jester command");
                         if let Err(e) = kiki_dcs::vaicom::execute_jester_command(vaicom_client, payload.sequence).await {
                              error!("Failed to execute Jester command: {}", e);
                         }
                     }
-                    _ => {
-                        warn!("Unsupported command type: {:?}", cmd);
-                    }
+                    _ => unreachable!("filtered unsupported command"),
                 }
             }
             Some(update) = state_rx.recv() => {
@@ -259,10 +215,8 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
 
 #[derive(Default)]
 struct LegacyIngestion {
-    current: Option<Box<VaicomState>>,
     identity: Option<MissionIdentity>,
     explicit_start_pending: bool,
-    ready_room: bool,
 }
 
 impl LegacyIngestion {
@@ -279,8 +233,6 @@ impl LegacyIngestion {
                 publish_legacy_boundary(event, &mut model, stream);
                 self.explicit_start_pending = event == MissionLifecycleEvent::MissionStart;
                 self.identity = None;
-                self.current = None;
-                self.ready_room = true;
             }
             VaicomStateUpdate::Snapshot(state) => {
                 if !self.explicit_start_pending
@@ -294,16 +246,11 @@ impl LegacyIngestion {
                 }
                 self.explicit_start_pending = false;
                 self.identity = Some(MissionIdentity::from(state.as_ref()));
-                if self.ready_room && state.is_fresh() {
-                    info!("State recovered - leaving Ready Room mode");
-                    self.ready_room = false;
-                }
                 if !model.producer_context_enabled {
                     model.update_from_vaicom(&kiki_dcs::vaicom::vaicom_state_to_snapshot(&state));
                     stream.emit_status(&model);
                     stream.emit_state(&model);
                 }
-                self.current = Some(state);
             }
         }
     }
@@ -434,7 +381,8 @@ async fn handle_legacy_radio(
 #[cfg(test)]
 mod legacy_radio_tests {
     use super::*;
-    use kiki_api::world_model::{CommsState, SOURCE_VAICOM_EVENTS};
+    use kiki_api::world_model::SOURCE_VAICOM_EVENTS;
+    use kiki_dcs::vaicom::VaicomState;
     use kiki_dcs::{
         dcs_bios::DcsControlCatalog,
         producer::{OwnerHandshake, PeerWelcome, ProducerEvent},
@@ -594,17 +542,27 @@ mod legacy_radio_tests {
         .expect("passive ingestion did not finish");
     }
 
-    #[tokio::test]
-    async fn start_retires_fresh_command_state_without_an_end() {
-        verify_start_without_end(false).await;
+    #[test]
+    fn dispatch_requires_current_player_and_five_second_panel_freshness() {
+        let mut model = WorldModel::default();
+        connect_producer(&mut model);
+        assert!(qualified_panel(&model).is_none());
+        model.update_from_associated_vaicom(&Default::default());
+        let now = std::time::Instant::now();
+        for (age, available) in [(4, true), (6, false), (0, true)] {
+            model
+                .sources
+                .get_mut(SOURCE_VAICOM_STATE)
+                .unwrap()
+                .last_seen_at = Some(now - Duration::from_secs(age));
+            assert_eq!(qualified_panel(&model).is_some(), available);
+        }
+        model.context.player_changed(None);
+        assert!(qualified_panel(&model).is_none());
     }
 
     #[tokio::test]
-    async fn refresh_drain_retires_snapshot_followed_by_start() {
-        verify_start_without_end(true).await;
-    }
-
-    async fn verify_start_without_end(during_refresh: bool) {
+    async fn observed_transition_blocks_unbound_radio_check_until_fresh_b() {
         use kiki_dcs::{dcs_lua::DcsCommandBuilder, vaicom::protocol::VaicomCommand};
         use tokio::net::UdpSocket;
 
@@ -627,19 +585,20 @@ mod legacy_radio_tests {
                 .await
                 .unwrap();
             let (command, command_rx) = mpsc::channel(1);
-            let (updates, state_rx) = mpsc::channel(2);
+            let (updates, state_rx) = mpsc::channel(1);
             let (_events, event_rx) = mpsc::channel(1);
             let (radio_tx, _radio) = mpsc::channel(1);
             let (shutdown, shutdown_rx) = broadcast::channel(1);
             let stream = stream();
             let mut frames = stream.subscribe();
+            let world = Arc::new(RwLock::new(WorldModel::default()));
             let manager = run_vaicom_manager(VaicomManagerContext {
                 catalog: Arc::new(IntentCatalog::load_default().unwrap()),
                 vaicom_client: Arc::new(client),
                 command_rx,
                 state_rx,
                 event_rx,
-                world_model: Arc::new(RwLock::new(WorldModel::default())),
+                world_model: world.clone(),
                 stream_broadcaster: stream,
                 radio_tx,
                 shutdown: shutdown_rx,
@@ -648,28 +607,27 @@ mod legacy_radio_tests {
                 DcsCommandBuilder::comm_send_intent("COMMS.FLIGHT_RADIO_CHECK", Some("Enfield12"))
             };
             let verify = async {
-                if during_refresh {
-                    command.send(check()).await.unwrap();
-                    // With no state the worker must enter refresh before A is queued.
-                    drop(command.reserve().await.unwrap());
-                }
+                // Seed the old UDP path too: a fallback would still find A.
                 let a = snapshot("A", 12, 251.0);
                 updates
                     .send(VaicomStateUpdate::Snapshot(Box::new(a.clone())))
                     .await
                     .unwrap();
-                updates
-                    .send(VaicomStateUpdate::Lifecycle(
-                        MissionLifecycleEvent::MissionStart,
-                    ))
-                    .await
-                    .unwrap();
-                // A itself infers a start. Wait for the subsequent explicit one.
                 while frames.recv().await.unwrap().payload["kind"] != "comms" {}
-                while frames.recv().await.unwrap().payload["kind"] != "mission_start" {}
-                if !during_refresh {
-                    command.send(check()).await.unwrap();
-                }
+                let revision = {
+                    let mut model = world.write().await;
+                    connect_producer(&mut model);
+                    model.update_from_associated_vaicom(
+                        &kiki_dcs::vaicom::vaicom_state_to_snapshot(&a),
+                    );
+                    assert!(qualified_panel(&model).is_some());
+                    let fence = model.context.dispatch_fence.clone();
+                    drop(model);
+                    // Bridge has observed the transition; withhold reducer delivery.
+                    let revision = fence.lock().unwrap().withdraw_for_observation();
+                    revision
+                };
+                command.send(check()).await.unwrap();
                 // The single-slot FIFO marker is consumed after the check finishes.
                 command
                     .send(DcsCommand::Ping {
@@ -692,18 +650,19 @@ mod legacy_radio_tests {
                 {
                     panic!("command crossed mission start: {packet:?}");
                 }
-                updates
-                    .send(VaicomStateUpdate::Snapshot(Box::new(snapshot(
-                        "B", 22, 265.0,
-                    ))))
-                    .await
-                    .unwrap();
-                loop {
-                    let frame = frames.recv().await.unwrap().payload;
-                    assert_ne!(frame["kind"], "mission_start");
-                    if frame["kind"] == "comms" && frame["comms"]["mission"]["title"] == "B" {
-                        break;
-                    }
+                {
+                    let mut model = world.write().await;
+                    super::super::context_task::apply_producer_event(
+                        &mut model,
+                        ProducerEvent::Observed {
+                            revision,
+                            event: Box::new(ProducerEvent::Connected(welcome("E2"))),
+                        },
+                    );
+                    assert!(qualified_panel(&model).is_none());
+                    model.update_from_associated_vaicom(
+                        &kiki_dcs::vaicom::vaicom_state_to_snapshot(&snapshot("B", 22, 265.0)),
+                    );
                 }
                 command.send(check()).await.unwrap();
                 assert!(matches!(next_action().await, VaicomCommand::AiComms {
@@ -717,11 +676,18 @@ mod legacy_radio_tests {
         .expect("mission start routing did not finish");
     }
 
-    fn connect_producer(model: &mut WorldModel) {
+    fn welcome(epoch: &str) -> PeerWelcome {
         let mut handshake = OwnerHandshake::new();
-        let welcome: PeerWelcome = serde_json::from_value(json!({"protocol":1,"challenge":handshake.hello().challenge,"registration_id":"core-peer","phase":"active","epoch":"E1","player_epoch":"pilot","lifecycle_sequence":1,"owner_snapshot":{"owner_control_sequence":0,"epoch":"E1","player_epoch":"pilot","registrations":[{"registration_id":"radio-registration","producer_id":"vaicom","stream_id":"E1:radio","epoch":"E1","player_epoch":"pilot"}]}})).unwrap();
+        let welcome: PeerWelcome = serde_json::from_value(json!({"protocol":1,"challenge":handshake.hello().challenge,"registration_id":"core-peer","phase":"active","epoch":epoch,"player_epoch":"pilot","lifecycle_sequence":1,"owner_snapshot":{"owner_control_sequence":0,"epoch":epoch,"player_epoch":"pilot","registrations":[{"registration_id":"radio-registration","producer_id":"vaicom","stream_id":format!("{epoch}:radio"),"epoch":epoch,"player_epoch":"pilot"}]}})).unwrap();
         handshake.accept(&welcome).unwrap();
-        super::super::context_task::apply_producer_event(model, ProducerEvent::Connected(welcome));
+        welcome
+    }
+
+    fn connect_producer(model: &mut WorldModel) {
+        super::super::context_task::apply_producer_event(
+            model,
+            ProducerEvent::Connected(welcome("E1")),
+        );
     }
 
     #[tokio::test]

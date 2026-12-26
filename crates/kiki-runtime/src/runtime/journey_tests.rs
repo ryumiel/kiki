@@ -6,10 +6,10 @@ use kiki_api::world_model::ActiveTx;
 use kiki_core::context_v2::LuaSnapshot;
 use kiki_dcs::dcs_bios::DcsControlCatalog;
 use kiki_dcs::vaicom::protocol::VaicomCommand;
-use kiki_dcs::vaicom::{VaicomState, VaicomStateUpdate};
+use kiki_dcs::vaicom::{vaicom_state_to_snapshot, VaicomState};
 use std::panic::AssertUnwindSafe;
 use tokio::net::UdpSocket;
-use tokio::time::{sleep, timeout, timeout_at, Instant as TokioInstant};
+use tokio::time::{timeout, timeout_at, Instant as TokioInstant};
 
 const TAXI_INTENT: &str = "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY";
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -352,9 +352,15 @@ impl CommandHarness {
             let mut model = world.write().await;
             model.update_from_telemetry(&fixture.bios);
             model.update_from_lua(&fixture.lua);
+            assert!(fixture.vaicom.is_f14());
+            assert_eq!(fixture.vaicom.is_airborne(), Some(false));
+            assert!(fixture.vaicom.mission_title().is_some());
+            model.context.active("parked", Some("pilot"));
+            model.producer_context_enabled = true;
+            model.update_from_associated_vaicom(&vaicom_state_to_snapshot(&fixture.vaicom));
             model.set_active_tx(ActiveTx::Radio(0));
         }
-        let (state_tx, state_rx) = mpsc::channel(32);
+        let (_state_tx, state_rx) = mpsc::channel(32);
         let (_event_tx, event_rx) = mpsc::channel(32);
         let (radio_tx, _radio_rx) = mpsc::channel(32);
         let (shutdown, shutdown_rx) = broadcast::channel(1);
@@ -383,29 +389,6 @@ impl CommandHarness {
             shutdown,
             manager,
         };
-        let mut state = fixture.vaicom;
-        assert!(state.is_f14());
-        assert_eq!(state.is_airborne(), Some(false));
-        assert!(state.mission_title().is_some());
-        state.last_update = Some(Instant::now());
-        state_tx
-            .send(VaicomStateUpdate::Snapshot(Box::new(state)))
-            .await
-            .expect("manager state channel");
-        timeout(DEADLINE, async {
-            loop {
-                assert!(
-                    !harness.manager.is_finished(),
-                    "VAICOM manager stopped before readiness"
-                );
-                if harness.world.read().await.comms.is_some() {
-                    break;
-                }
-                sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("manager must publish fixture state before dispatch");
         let context = harness.world.read().await.validation_context();
         assert_eq!(context.current_phase, fixture.expected_phase);
         assert!(context.phase_confidence >= 0.5);
