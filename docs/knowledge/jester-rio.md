@@ -10,7 +10,9 @@ and wheel menu navigation; Device 1 (PROXY) handles LANTIRN tracking, auto-desig
 TACAN channel tuning. Commands sent to the wrong device are silently ignored by
 DCS with no error feedback.
 
-This note complements the canonical routing decision in [../adr/intent-routing-radio-gating.md](../adr/intent-routing-radio-gating.md) and the VAICOM adapter entry doc in [../../crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md). It keeps the device-level execution details, menu-sequence behavior, and matching heuristics that are too implementation-specific for the decision record itself.
+See the [routing decision](../adr/intent-routing-radio-gating.md) for radio
+gating and the [VAICOM adapter](../../crates/kiki-dcs/src/vaicom/README.md)
+for execution entry points.
 
 ## Key Learnings
 
@@ -23,8 +25,7 @@ command ranges live in
 (Device ID Assignments, PROXY Command Range). Direct commands carry their `device_id` in the
 [command catalog](../../contracts/aircraft/f-14/commands.json). Menu entries have a null
 `device_id`: the catalog supplies menu paths, while the
-[sequence implementation](../../crates/kiki-dcs/src/vaicom/jester/sequences.rs) supplies device 62.
-[SET execution](../../crates/kiki-dcs/src/vaicom/jester/mod.rs) supplies device 1.
+[wheel executor](../../crates/kiki-dcs/src/vaicom/jester/mod.rs) supplies device 62.
 
 Sending a command to the wrong device produces **no error** — DCS
 silently drops the command. This was the root cause of broken radio tuning before the PROXY device
@@ -32,23 +33,11 @@ path was introduced.
 
 ### 2. Wheel Menu Sequences: Paths Are Nested Option Numbers
 
-The Jester wheel menu is navigated as a sequence of `(menu_open, option_select)` pairs using
-device 62 and command 3550. Option numbers are 1-indexed offsets from the base command.
-
-Example sequences (from `crates/kiki-dcs/src/vaicom/jester/sequences.rs`):
-- `RADAR_TWS_AUTO`: `[1, 1]` — open wheel, select option 1 (Radar), then option 1 (TWS Auto)
-- `RADAR_RWS`: `[1, 2]`
-- `RADAR_PULSE_STT`: `[1, 3]`
-- `RADAR_PD_STT`: `[1, 4]`
-- `WEAPON_PHOENIX`: `[2, 1]`
-- `WEAPON_SPARROW`: `[2, 2]`
-- `WEAPON_SIDEWINDER`: `[2, 3]`
-- `CM_CHAFF`: `[5, 1]`
-- `CM_FLARE`: `[5, 2]`
-
-Menu sequences are defined in `jester.json` as JSON arrays (e.g., `"sequence": [2, 1]`) and loaded
-by `IntentCatalog` as `Vec<u8>`. The `JesterCommand::command_type()` method returns `CommandType::MenuSequence(&[u8])`
-for each command variant.
+Each number selects an option in the current menu. For example, the
+`JESTER.WEAPON_PHOENIX` path `[2, 1]` selects option 2 after opening the
+wheel and then option 1 in the submenu. See the
+[adapter routing notes](../../crates/kiki-dcs/src/vaicom/jester/architecture.md#command-routing)
+for the corresponding device commands.
 
 ### 3. Direct Commands Bypass the Wheel Menu
 
@@ -90,30 +79,10 @@ VAICOM state Chunk 10 (`TomcatState` / `Chunk10Payload`) exposes RIO state flags
 used to determine the current radar mode and selected weapon. `JesterState::from_chunk10()` maps
 these flags to `RadarMode` and `WeaponType` enum variants.
 
-Redundancy filtering: `JesterState::is_redundant()` checks whether a command would result in
-no state change (e.g., sending `RADAR_TWS_AUTO` when TWS Auto is already active) and suppresses
-the command. This prevents unnecessary menu activations.
+The [snapshot decoder](../../crates/kiki-dcs/src/vaicom/jester/state.rs)
+reports `Unknown` when the flags cannot identify the mode or weapon.
 
-Files: `crates/kiki-dcs/src/vaicom/jester/state.rs`
-
-Key enums:
-- `RadarMode`: `TwsAuto`, `Rws`, `PulseStt`, `PdStt`, `BreakLock`
-- `WeaponType`: `Phoenix` (am182 flag), `Sparrow`, `Sidewinder`
-
-### 6. JesterController: Serialized Async Execution
-
-`JesterController` wraps the execute path behind a `tokio::sync::Mutex` to serialize concurrent
-Jester command requests. It is `Send + Sync` for safe use across async task boundaries.
-Construction requires `Arc<VaicomClient>` and `&IntentCatalog` — the controller builds an
-`IntentMatcher` from the catalog at initialization for voice-to-command matching.
-
-The `InternalTestUnverified` command variant exists solely to maintain test coverage for error
-paths (the "unverified command" code path) now that all production commands are verified. Do
-not use it in production code.
-
-Files: `crates/kiki-dcs/src/vaicom/jester/mod.rs`
-
-### 7. Intent Routing Through the Tool Bridge
+### 6. Intent Routing Through the Tool Bridge
 
 The [Rio boundary](../arch/rio-boundary.md) describes who owns simulator
 access. The [DCS Core relay](../ipc/rio-voice-v4.md#dcs-core-relay) describes
@@ -127,12 +96,11 @@ phase gating (with the existing CLI bypass). Unknown intent IDs return
 with `NOT_IMPLEMENTED`. Caller menu
 overrides apply only to catalog menu commands; caller device fields and menu
 sequences cannot replace a direct command's catalog mapping. Queue admission is
-reported as `queued`, not confirmation of DCS execution. The separate
-`JesterController` API remains available to typed callers.
+reported as `queued`. DCS execution remains unconfirmed.
 
 Related decision: [../adr/intent-routing-radio-gating.md](../adr/intent-routing-radio-gating.md)
 
-### 8. ATC Intent wMsg IDs
+### 7. ATC Intent wMsg IDs
 
 ATC comm intents map to VAICOM `wmsg_id` values sourced from `DcsMessageTable.cs` in
 the VAICOM-Community repository. Key ranges:
@@ -144,31 +112,10 @@ The `RoutingCategory::Atc` maps to `"ATC"` reccat string for VAICOM recipient fi
 All ATC intent IDs are cross-referenced in `crates/kiki-core/src/intents/catalog.rs` and
 `crates/kiki-dcs/src/vaicom/intents.rs`.
 
-### 9. Intent Matching: Catalog-Driven IntentMatcher
-
-As of Phase 5, intent matching is handled by `IntentMatcher` (in `crates/kiki-dcs/src/vaicom/jester/intents.rs`),
-built from `IntentCatalog` at startup via `IntentMatcher::from_catalog(&catalog)`. The matcher owns
-`Vec<OwnedIntentPattern>` with `Vec<String>` phrases and keywords (no `&'static` references).
-
-The matching algorithm uses three confidence tiers:
-- **1.0 (exact phrase)**: Input exactly matches a phrase from `jester.json`
-- **0.9 (contained phrase)**: A catalog phrase is found within the input
-- **0.7 (keyword)**: A keyword from `jester.json` matches within the input
-
-Keywords are hand-curated in `jester.json` (not auto-generated from phrase splitting) to avoid
-false positives from common short words like "be", "up", "way", "data".
-
-Adding a new intent requires:
-1. A `jester.json` entry (id, phrases, keywords, command_type, execution data)
-2. A `JesterCommand` enum variant in `commands.rs`
-3. A `from_intent_id()` match arm in `commands.rs`
-
 ## Common Pitfalls
 
 - **Wrong device ID for SET commands**: SET commands (10000–10099) routed to device 62
-  (JESTER) are silently dropped. They must go to device 1 (PROXY). This affected `tune-radio`
-  and `tune-tacan` before `PROXY_DEVICE_ID` was introduced. A regression test
-  (`test_set_command_uses_proxy_device`) guards this in `crates/kiki-dcs/src/vaicom/jester/sequences.rs`.
+  (JESTER) are silently dropped. They must go to device 1 (PROXY).
 
 - **No frequency tuning via Jester SET commands**: `CMD_SET_TUNE_ARC182 = 10015` only accepts
   channel presets (1–30), not MHz frequencies. VAICOM's frequency knob counter commands
@@ -176,16 +123,10 @@ Adding a new intent requires:
 
 - **Menu sequence state left open**: If a menu sequence fails partway (e.g., DCS paused mid-
   sequence), the Jester wheel may remain open. Subsequent commands may select wrong options.
-  The `JesterState.menu_open` flag tracks this but relies on command history, not cockpit state.
+  Check the wheel in the cockpit before retrying.
 
 - **Silence/Unsilence use direct command 3564**: The current catalog uses device 62
   with value -1.0 to silence and 0.0 to unsilence, without wheel navigation.
-  The separate `JesterController` records these commands in `JesterState`; the
-  runtime queue path does not use that controller's local state.
-
-- **Jester integration tests: array literal type mismatch**: `&[u8; 3]` and `&[u8; 2]` are
-  different types and cannot be mixed in a single array literal. Coerce to `&[u8]` first.
-  Example: `let seq: &[u8] = &[1, 2, 3];` before building a tuple array.
 
 ## Related Docs
 

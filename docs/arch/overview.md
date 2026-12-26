@@ -460,7 +460,7 @@ Key design decisions:
 - **Runtime fan-out**. The diagram follows Core's `Overlay::emit()` path. PTT also publishes subtitles directly to the same `broadcast::channel<OverlayPayload>(64)` in `kiki-runtime`. See [overlay channel ownership](vr-system.md#8-overlay-channel-ownership) for the transition to Integration.
 - **kiki-vr crate** (`crates/kiki-vr/`): Standalone workspace crate containing `VrOverlayHandle`, `VrOverlay`, `VrBridge`, and `VrSettings`. Windows-only VR code is `cfg(windows)`-gated.
 - **VrOverlayHandle**: Send+Sync wrapper that spawns a dedicated thread for `VrOverlay` (which is `!Send` due to COM). Uses bounded `sync_channel(64)` with backpressure (drops on full). Implements `Drop` for graceful shutdown via channel disconnect + thread join.
-- **VrBridge**: Translates `OverlayPayload` into `VrWidget` entries, manages zone-based layout (9-anchor grid), enforces FIFO eviction and global widget caps, renders to a 2048x2048 RGBA atlas via DirectWrite, and publishes to shared memory.
+- **VrBridge**: Maps each `OverlayPayload` to a boxed `WidgetRenderer` trait object, manages zone-based layout (9-anchor grid), enforces FIFO eviction and global widget caps, renders to a 2048x2048 RGBA atlas via DirectWrite, and publishes to shared memory.
 - **Shared memory**: Four-slot frame buffer with per-role consumer reservations (protocol v4) at `Local\KikiVROverlay`. See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md).
 
 See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for zone configuration and [kiki-vr-compositor](../../crates/kiki-vr-compositor/README.md) for atlas rendering internals.

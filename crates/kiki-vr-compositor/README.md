@@ -64,7 +64,7 @@ cargo run -p kiki-vr-compositor --bin preview -- --config path/to/settings.json
 
 The desktop app does not use `kiki-vr-compositor` directly. Instead, the `kiki-vr` crate wraps `kiki-vr-compositor` and provides the runtime integration:
 
-- Bridge: `kiki-vr/src/vr_bridge.rs` (maps `OverlayPayload` → `VrWidget`, renders atlas, publishes to SHM)
+- Bridge: `kiki-vr/src/vr_bridge.rs` (maps `OverlayPayload` to `Box<dyn WidgetRenderer>`, renders the atlas, and publishes it to shared memory)
 - Overlay: `kiki-vr/src/vr_overlay.rs` (high-level VrOverlay wrapper over VrBridge)
 - Handle: `kiki-vr/src/handle.rs` (Send+Sync `VrOverlayHandle` — spawns dedicated thread)
 
