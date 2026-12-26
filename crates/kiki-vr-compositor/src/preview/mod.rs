@@ -10,7 +10,7 @@ use crate::layout::{compute_layout, CylinderConfig, LayoutWidget, WidgetPlacemen
 use crate::protocol::LayoutDescriptor;
 use crate::protocol::WidgetEntry;
 #[cfg(windows)]
-use crate::protocol::{ATLAS_HEIGHT, ATLAS_WIDTH};
+use crate::protocol::{ATLAS_HEIGHT, ATLAS_WIDTH, INVALID_FRAME_REF};
 #[cfg(windows)]
 use crate::shmem::ShmConsumer;
 
@@ -68,7 +68,7 @@ pub struct PreviewApp {
     #[cfg(windows)]
     shm_atlas_scratch: Vec<u8>,
     #[cfg(windows)]
-    last_applied_frame_ref: u64,
+    last_applied_frame: Option<(u64, u64)>,
 }
 
 struct DraftFrame {
@@ -127,7 +127,7 @@ impl PreviewApp {
             #[cfg(windows)]
             shm_atlas_scratch: Vec::new(),
             #[cfg(windows)]
-            last_applied_frame_ref: 0,
+            last_applied_frame: None,
         };
         app.recompute_layout();
         app
@@ -183,7 +183,7 @@ impl PreviewApp {
             draft: None,
             shm_consumer: Some(consumer),
             shm_atlas_scratch: Vec::new(),
-            last_applied_frame_ref: 0,
+            last_applied_frame: None,
         }
     }
 
@@ -277,52 +277,48 @@ impl PreviewApp {
 
         (widgets, placements)
     }
+
+    #[cfg(windows)]
+    fn refresh_shm(&mut self) {
+        let Some(consumer) = self.shm_consumer.as_mut() else {
+            return;
+        };
+        // Frame references can repeat after a producer restart. These header
+        // reads are only a hint; the validated snapshot identifies the frame.
+        let published = (
+            consumer.producer_session_id(),
+            consumer.latest_published_ref(),
+        );
+        if published.1 == INVALID_FRAME_REF || self.last_applied_frame == Some(published) {
+            return;
+        }
+        let Some(frame) = consumer.acquire_latest_frame() else {
+            debug!("preview could not acquire the newly published frame yet");
+            return;
+        };
+        let Some(snapshot) = frame.snapshot_into(&mut self.shm_atlas_scratch) else {
+            debug!("preview skipped a newly published frame because snapshot validation failed");
+            return;
+        };
+        let (widgets, placements) = Self::layout_from_shm(&snapshot.layout);
+        std::mem::swap(&mut self.data.atlas_rgba, &mut self.shm_atlas_scratch);
+        self.data.atlas_width = (snapshot.atlas_header.width as usize).clamp(1, ATLAS_WIDTH);
+        self.data.atlas_height = (snapshot.atlas_header.height as usize).clamp(1, ATLAS_HEIGHT);
+        self.data.widgets = widgets;
+        self.placements = placements;
+        self.last_applied_frame = Some((snapshot.frame_session_id, snapshot.frame_ref));
+        self.atlas_texture = None;
+    }
 }
 
 impl eframe::App for PreviewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(windows)]
-        if let Some(consumer) = self.shm_consumer.as_mut() {
-            let heartbeat = consumer.heartbeat();
-            if heartbeat != self.last_applied_frame_ref {
-                if let Some(frame) = consumer.acquire_latest_frame() {
-                    let mut atlas_rgba = std::mem::take(&mut self.shm_atlas_scratch);
-                    if let Some(snapshot) = frame.snapshot_into(&mut atlas_rgba) {
-                        let (widgets, placements) = Self::layout_from_shm(&snapshot.layout);
-                        let atlas_width =
-                            (snapshot.atlas_header.width as usize).clamp(1, ATLAS_WIDTH);
-                        let atlas_height =
-                            (snapshot.atlas_header.height as usize).clamp(1, ATLAS_HEIGHT);
-                        // Keep the last displayed atlas separate from the SHM
-                        // scratch buffer so failed validations never taint UI state.
-                        self.shm_atlas_scratch =
-                            std::mem::replace(&mut self.data.atlas_rgba, atlas_rgba);
-                        self.data.atlas_width = atlas_width;
-                        self.data.atlas_height = atlas_height;
-                        self.data.widgets = widgets;
-                        self.placements = placements;
-                        // snapshot_into only succeeds for a validated reserved
-                        // frame, so the stored frame ref is the exact frame
-                        // currently rendered into UI state.
-                        self.last_applied_frame_ref = snapshot.frame_ref;
-                        self.atlas_texture = None;
-                    } else {
-                        self.shm_atlas_scratch = atlas_rgba;
-                        debug!(
-                            "preview skipped a newly published frame because snapshot validation failed"
-                        );
-                    }
-                } else {
-                    debug!(
-                        "preview observed a new published frame ref but could not acquire it yet"
-                    );
-                }
-            }
-            ctx.request_repaint();
-        }
+        self.refresh_shm();
 
         #[cfg(windows)]
         if let Some(consumer) = self.shm_consumer.as_ref() {
+            ctx.request_repaint();
             if !consumer.is_alive() {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.centered_and_justified(|ui| {
@@ -372,6 +368,52 @@ impl eframe::App for PreviewApp {
 mod tests {
     use super::*;
     use crate::protocol::WidgetEntry;
+
+    #[cfg(windows)]
+    #[test]
+    fn live_preview_refreshes_when_restarted_producer_reuses_frame_ref() {
+        use crate::protocol::AtlasHeader;
+        use crate::shmem::ShmProducer;
+
+        let name = format!("Local\\KikiPreviewRestartTest_{}", std::process::id());
+        let producer = ShmProducer::new(&name).unwrap();
+        let mut app = PreviewApp::new_shm(ShmConsumer::open_preview(&name).unwrap());
+        let header = AtlasHeader {
+            width: 1,
+            height: 1,
+            stride: 4,
+            format: 1,
+        };
+        let mut layout = LayoutDescriptor {
+            widget_count: 1,
+            ..Default::default()
+        };
+        layout.widgets[0].source = 101;
+        producer.write_atlas(&[7, 0, 0, 255], &header);
+        producer.write_layout(&layout);
+        app.refresh_shm();
+        let first = app.last_applied_frame.unwrap();
+        assert_eq!(app.data.atlas_rgba[0], 7);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.ensure_texture(ctx));
+        app.refresh_shm();
+        assert!(app.atlas_texture.is_some());
+
+        let restarted = ShmProducer::new(&name).unwrap();
+        layout.widgets[0].source = 202;
+        restarted.write_atlas(&[9, 0, 0, 255], &header);
+        restarted.write_layout(&layout);
+        assert_ne!(restarted.producer_session_id(), first.0);
+        assert_eq!(restarted.latest_published_ref(), first.1);
+        app.refresh_shm();
+        assert_eq!(
+            app.last_applied_frame,
+            Some((restarted.producer_session_id(), first.1))
+        );
+        assert_eq!(app.data.atlas_rgba[0], 9);
+        assert_eq!(app.data.widgets[0].entry.source, 202);
+        assert!(app.atlas_texture.is_none());
+    }
 
     #[cfg(windows)]
     #[test]

@@ -57,6 +57,7 @@ Key elements:
 - Producer never blocks: acquires a free slot, writes atlas + layout atomically under a seqlock, then publishes `latest_published_ref`.
 - Two fixed consumer roles — **OpenXR** and **Preview** — each hold an independent reservation ref, preventing the producer from overwriting a slot that is actively being read.
 - `producer_session_id` allows consumers to detect producer restarts (epoch tracking) and discard stale reservations.
+- Live preview identifies the displayed frame by the validated snapshot's session ID and frame reference. A restarted producer can reuse the same reference. If validation fails, preview keeps the displayed pixels and both identifiers so it can retry on the next update.
 
 ### 3) Cylindrical layout representation (Protocol v4 / `SHM_VERSION = 4`)
 
