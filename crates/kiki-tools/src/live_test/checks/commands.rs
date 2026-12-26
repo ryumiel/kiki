@@ -12,6 +12,7 @@ use crate::vaicom::protocol::RadioEvent;
 use crate::vaicom::{VaicomState, VAICOM_EVENTS_PORT};
 use kiki_core::intents::{catalog::RoutingCategory, IntentCatalog};
 use kiki_dcs::vaicom::RecipientRegistry;
+use serde_json::Value;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 
@@ -178,11 +179,7 @@ impl CommandCheck {
                         .map_or(!needs_key, |key| key == dcsid)
                     && (selectunit == 0 || event.receiver.id == selectunit)
                     && self.player.is_none_or(|id| id == event.sender.id)
-                    && event
-                        .parameters
-                        .as_ref()
-                        .and_then(|p| p.as_array())
-                        .map_or(parameters.is_empty(), |values| values == &parameters)
+                    && parameters_match(dcsid, &parameters, event.parameters.as_ref())
                     && reason.is_none_or(|text| event.text.contains(text))
                 {
                     return Ok(format!(
@@ -211,6 +208,27 @@ impl CommandCheck {
     }
 }
 
+// The panel exports DCS message fields, not the positional SetParameters arguments.
+// DCS Scripts/Speech/common.lua (wingmen and ground) and NATO.lua (CAS check-in).
+fn parameters_match(key: &str, args: &[Value], event: Option<&Value>) -> bool {
+    let fields = event.unwrap_or(&Value::Null);
+    match (key, args) {
+        ("wMsgLeaderMakeRecon", [whom, range]) => {
+            fields.get("whom") == Some(whom) && fields.get("range") == Some(range)
+        }
+        ("wMsgLeaderCheckIn", [duration]) => {
+            fields.pointer("/time_on_station/duration") == Some(duration)
+        }
+        ("wMsgLeaderCheckIn", []) => fields.get("time_on_station").is_none(),
+        (_, [on]) if key.starts_with("wMsgLeaderGroundToggle") => fields.get("on") == Some(on),
+        // Salute and launch have no opposite variant to distinguish.
+        ("wMsgLeaderGroundGestureSalut" | "wMsgLeaderGroundRequestLaunch", [on]) => {
+            fields.get("on").is_none_or(|value| value == on)
+        }
+        _ => args.is_empty(),
+    }
+}
+
 impl Default for CommandCheck {
     fn default() -> Self {
         Self::new()
@@ -222,6 +240,37 @@ mod tests {
     use super::*;
     use kiki_test_util::env::EnvVarGuard;
     use serde_json::json;
+
+    #[test]
+    fn radio_fields_distinguish_commands_with_the_same_message_key() {
+        let recon = json!({"whom": 5, "range": 1852, "bearing": 1.4});
+        let check_in = json!({"time_on_station": {"start": 120, "duration": 300}});
+        let power = json!({"on": false});
+        for (key, args, fields, other) in [
+            (
+                "wMsgLeaderMakeRecon",
+                vec![5.into(), 1852.into()],
+                recon,
+                vec![5.into(), 3704.into()],
+            ),
+            (
+                "wMsgLeaderCheckIn",
+                vec![300.into()],
+                check_in,
+                vec![600.into()],
+            ),
+            (
+                "wMsgLeaderGroundToggleElecPower",
+                vec![false.into()],
+                power,
+                vec![true.into()],
+            ),
+        ] {
+            assert!(parameters_match(key, &args, Some(&fields)), "{key}");
+            assert!(!parameters_match(key, &other, Some(&fields)), "{key}");
+            assert!(!parameters_match(key, &args, None), "{key}");
+        }
+    }
 
     #[tokio::test]
     #[serial_test::serial]

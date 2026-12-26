@@ -257,7 +257,9 @@ category. If resolution or event listener setup fails, it skips the send.
 `Executed` checks for a [radio event](../ipc/vaicom-dcs-udp.md#radio-events-port-44111)
 with the command ID and the selected receiver. The tool checks the player
 sender ID and event key when available. Commands that share a numeric ID
-across different keys require a matching key. `Blocked` also requires the expected reason
+across different keys require a matching key. For variants of one command,
+the tool checks the reported ground toggle state, reconnaissance group and
+range, or check-in duration. `Blocked` also requires the expected reason
 in that same event's text. Silence or unrelated traffic yields insufficient
 evidence and exit code 1. A match confirms only observed traffic; simulator
 execution or rejection remains unconfirmed.
