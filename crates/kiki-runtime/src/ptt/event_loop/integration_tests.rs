@@ -218,8 +218,9 @@ async fn single_begin_emission_per_press_sequence() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn coalesced_slot_switch_releases_the_held_session_and_allows_reacquisition() {
-    let (ctx, _handles) = make_test_context();
+    let (ctx, handles) = make_test_context();
     test_support::setup_jester_radios(&ctx.world_model, 2).await;
+    let world = ctx.world_model.clone();
     let handler = ctx.ptt_handler.clone();
     let owner = ctx.session_owner.clone();
     let speech = ctx.speech_handle.clone();
@@ -248,10 +249,31 @@ async fn coalesced_slot_switch_releases_the_held_session_and_allows_reacquisitio
         }
         wait_for(SessionOwner::Idle).await;
     }
-    handler.simulate_press(PttTxSlot::TX1).unwrap();
-    wait_for(SessionOwner::Ptt(PttTxSlot::TX1)).await;
-    handler.simulate_release(PttTxSlot::TX1);
-    wait_for(SessionOwner::Idle).await;
+    // A burst ending in a press must finish TX1 even if TX2 cannot start.
+    for radios in [1, 2] {
+        test_support::setup_jester_radios(&world, radios).await;
+        handler.simulate_press(PttTxSlot::TX1).unwrap();
+        wait_for(SessionOwner::Ptt(PttTxSlot::TX1)).await;
+        handler.simulate_release(PttTxSlot::TX1);
+        handler.simulate_press(PttTxSlot::TX2).unwrap();
+        if radios == 1 {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !test_support::overlay_messages(&handles.event_sink)
+                    .iter()
+                    .any(|message| message.contains("No listener"))
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            wait_for(SessionOwner::Idle).await;
+        } else {
+            wait_for(SessionOwner::Ptt(PttTxSlot::TX2)).await;
+        }
+        handler.simulate_release(PttTxSlot::TX2);
+        wait_for(SessionOwner::Idle).await;
+    }
     ptt.abort();
     assert!(ptt.await.unwrap_err().is_cancelled());
     speech.shutdown().await;

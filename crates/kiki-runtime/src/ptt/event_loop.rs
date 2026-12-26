@@ -120,20 +120,11 @@ async fn run_loop(
             let recv_wait = recv_started_at.elapsed();
             let mut drained = 0u32;
             let claimed = state.claimed_channel();
-            let mut released = None;
-            while let Ok(next) = rx.try_recv() {
-                if let PttEvent::Released(slot) = event {
-                    if Some(slot) == claimed {
-                        released = Some(slot);
-                    }
-                }
+            // Finalize the held actor before admitting any later press.
+            while !matches!(event, PttEvent::Released(slot) if Some(slot) == claimed) {
+                let Ok(next) = rx.try_recv() else { break };
                 event = next;
                 drained = drained.saturating_add(1);
-            }
-            // A later press/release pair may have been coalesced away. End
-            // the held session only if its own release was in the batch.
-            if let (PttEvent::Released(_), Some(slot)) = (&event, released) {
-                event = PttEvent::Released(slot);
             }
             Some((event, drained, recv_wait))
         };

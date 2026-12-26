@@ -21,11 +21,13 @@ pub(crate) async fn handle_pressed(
     state: &mut PttMutableState,
     admission: Option<&HeadlessAdmission>,
 ) {
-    if !ctx.audio_capture.allows_capture() {
+    if !ctx.audio_capture.allows_capture()
+        || state.capture_only.is_some()
+        || (state.active_session.is_some() && ctx.speech_handle.is_session_active())
+    {
         return;
     }
     state.stop_local_capture().await;
-    state.capture_only = None;
     if let Some(stale) = state.active_session.take() {
         state.retire_session(stale);
     }
@@ -451,8 +453,18 @@ mod tests {
 
         handle_pressed(&ctx, slot, &mut state, None).await;
         assert!(!start_test(&ctx).await);
+        // A second press without an intervening release is not a handoff.
+        let original = state
+            .active_session
+            .as_ref()
+            .unwrap()
+            .session_state
+            .session_id
+            .clone();
+        handle_pressed(&ctx, PttTxSlot::TX2, &mut state, None).await;
         state.stop_local_capture().await;
         let session = state.active_session.take().unwrap();
+        assert_eq!(session.session_state.session_id, original);
         let (tx, rx) = tokio::sync::oneshot::channel();
         tx.send(true).unwrap();
         assert_eq!(

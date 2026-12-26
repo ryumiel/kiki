@@ -1443,7 +1443,7 @@ async fn begin_tagged_radio(
     route: Option<(u64, String)>,
     mut edge: DirectEdge,
 ) -> Option<RadioCapture> {
-    if epochs.faulted(edge.id) {
+    if epochs.faulted(edge.id) || state.claimed_channel().is_some() {
         return None;
     }
     let radio = edge.radio.take()?;
