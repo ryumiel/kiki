@@ -375,12 +375,7 @@ fn reduce_at(
                         )
                         .capture_sequence;
                     model.prune_radio_transcripts();
-                    model.update_from_transmission(&kiki_core::comms::TransmissionEvent {
-                        sender_id: radio.sender.id,
-                        receiver_id: radio.receiver.id,
-                        text: radio.text.clone(),
-                        event_id: radio.eventid,
-                    });
+                    model.update_from_transmission();
                     if let Some(comms) = &mut model.comms {
                         comms.transcripts.push_radio(
                             kiki_core::transcript::TranscriptEntry {

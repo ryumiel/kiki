@@ -494,7 +494,9 @@ mod tests {
         let model = world.read().await;
         let comms = model.comms.as_ref().unwrap();
         assert_eq!(comms.transcripts.len(), 1);
-        assert_eq!(comms.last_event.as_ref().unwrap().text, "Test radio");
+        let record = model.radio_history.latest().unwrap();
+        assert_eq!(record.text.as_deref(), Some("Test radio"));
+        assert_eq!(record.upstream_event_id.as_deref(), Some("7"));
     }
     #[tokio::test]
     async fn blocked_and_closed_subtitle_queue_do_not_hold_or_rollback_model() {

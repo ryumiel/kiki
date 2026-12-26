@@ -22,7 +22,7 @@ in `kiki-api`, `kiki-runtime`, `kiki-desktop`, and `kiki-dcs`.
 The `comms` module (`comms/types.rs`) provides the domain types and traits that
 decouple `kiki-api` from protocol-specific crates:
 
-- **Comms types**: `CommsRecipient`, `TransmissionEvent`, `VaicomSnapshot`,
+- **Comms types**: `CommsRecipient`, `VaicomSnapshot`,
   `MissionContext`, `PlayerInfo`, `CommsRadio`, and `ChannelPreset` model
   the VAICOM domain without protocol coupling.
 - **`BiosMemorySource` trait**: Abstracts DCS-BIOS memory access and packet processing. `DcsBiosParser` in `kiki-dcs` implements this trait.

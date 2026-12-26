@@ -44,18 +44,6 @@ pub struct CommsRecipient {
     pub playerid: Option<String>,
 }
 
-/// Domain-level radio transmission event.
-///
-/// Distilled from the VAICOM `RadioEvent` wire type, carrying only the
-/// fields needed by upper layers.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct TransmissionEvent {
-    pub sender_id: u64,
-    pub receiver_id: u64,
-    pub text: String,
-    pub event_id: u32,
-}
-
 /// Mission-level metadata from the DCS server.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MissionContext {
