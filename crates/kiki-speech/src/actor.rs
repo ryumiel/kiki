@@ -574,8 +574,7 @@ async fn run_actor(
                     continue;
                 }
                 orchestrator.on_audio_chunk_16k_async(samples).await;
-                let latest_partial = orchestrator.last_partial_text().map(ToString::to_string);
-                let _ = partial_tx.send(latest_partial);
+                publish_partial(&partial_tx, orchestrator.last_partial_text());
             }
             _ = sleep_until(timeout_instant), if timeout_deadline.is_some() => {
                 if *stopping.borrow() || !allows_activation() { break; }
@@ -614,6 +613,16 @@ async fn run_actor(
     let _ = partial_tx.send(None);
 }
 
+fn publish_partial(tx: &watch::Sender<Option<String>>, text: Option<&str>) {
+    tx.send_if_modified(|current| {
+        if current.as_deref() == text {
+            return false;
+        }
+        *current = text.map(str::to_owned);
+        true
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -629,6 +638,25 @@ mod tests {
     use crate::RecognitionResult;
     use crate::{RecipientClass, RecognitionOutcome, RecognizerBackend, SessionConfig};
     use kiki_core::world_model_types::RadioContext;
+
+    #[test]
+    fn partial_notifications_follow_text_changes_and_session_resets() {
+        let (tx, mut rx) = super::watch::channel(None);
+        for text in ["tower", "tower inbound", "tower"] {
+            super::publish_partial(&tx, Some(text));
+            assert!(rx.has_changed().unwrap());
+            assert_eq!(rx.borrow_and_update().as_deref(), Some(text));
+
+            super::publish_partial(&tx, Some(text));
+            assert!(!rx.has_changed().unwrap());
+        }
+
+        tx.send(None).unwrap();
+        assert!(rx.borrow_and_update().is_none());
+        super::publish_partial(&tx, Some("tower"));
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(rx.borrow().as_deref(), Some("tower"));
+    }
 
     fn handle_with_worker(worker: super::JoinHandle<()>) -> super::SpeechHandle {
         let (control_tx, _) = super::mpsc::channel(1);
