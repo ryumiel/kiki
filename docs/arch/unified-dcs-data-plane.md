@@ -56,7 +56,13 @@ The data plane converges in `kiki-api::WorldModel`, with `ContextSnapshotV2` as 
 - `event`: transient mission or radio events that should be streamed rather than polled
 - `sources`: per-source connectivity, freshness, and epoch metadata
 
-Freshness is explicit. Each source tracks whether it is connected, when it was last observed, whether it is stale, and a source epoch that changes on source restarts or world resets. The deprecated v1 `ContextSnapshot` remains only for limited internal heuristics; published state is defined by `ContextSnapshotV2` and the contracts under [../../contracts/](../../contracts/).
+Each source tracks connectivity, last observation time and staleness.
+[`touch_source`](../../crates/kiki-api/src/world_model/mod.rs) increments the
+source epoch on every update. A `source_epoch_changed` event reports ordinary
+progress. On its own it indicates neither a restart nor a world reset and
+requires no [client resynchronization](../ipc/core-rio.md#reconnection-and-history).
+
+The deprecated v1 `ContextSnapshot` remains only for limited internal heuristics; published state is defined by `ContextSnapshotV2` and the contracts under [../../contracts/](../../contracts/).
 
 ## External Surfaces
 

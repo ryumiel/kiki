@@ -5,15 +5,17 @@ This directory contains integration tests and scenario fixtures for validating t
 ## How to Run
 
 ### Local Rust Tests
-Run all unit and integration tests using cargo:
+Run the Rust workspace tests from the repository root:
+
 ```bash
-cargo test
+cargo test --locked --workspace
 ```
 
 ### Specialized Test Scripts
-For Windows environments, use the provided PowerShell wrappers:
+On Windows, run these PowerShell scripts from the repository root:
+
 ```powershell
-# Run all tests
+# Run Core tests only (kiki-core)
 scripts/run-tests.ps1
 
 # Run IPC smoke test
@@ -39,7 +41,8 @@ The `tests/scenarios/` directory contains YAML fixtures used to mock DCS-BIOS te
 
 ## Verification
 
-To ensure the Core remains in sync with Rio, run contract validation in the `rio` directory:
+Run [contract validation](../package.json) from the repository root:
+
 ```bash
 npm run validate:contracts
 ```
