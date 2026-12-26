@@ -13,7 +13,9 @@ mod tool_dispatch;
 mod udp_task;
 mod vaicom_task;
 #[cfg(test)]
-pub(crate) use vaicom_task::{run_vaicom_manager, worker_comm_snapshot, VaicomManagerContext};
+pub(crate) use vaicom_task::{
+    qualified_panel, run_vaicom_manager, worker_comm_snapshot, VaicomManagerContext,
+};
 mod ws_audio_task;
 mod ws_capability_stream;
 mod ws_connection;

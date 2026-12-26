@@ -567,7 +567,7 @@ async fn partials_stop_after_session_end() {
 async fn flight_radio_check_release_audience_and_wire_packet() {
     use kiki_core::comms::CommsRecipient;
     use kiki_dcs::dcs_lua::{protocol::CommAudience, DcsCommand};
-    use kiki_dcs::vaicom::{intents::execute_queued_comm, CommResult, VaicomClient, VaicomState};
+    use kiki_dcs::vaicom::{intents::execute_queued_comm, CommResult, VaicomClient};
 
     let catalog = kiki_core::intents::catalog::IntentCatalog::load_default().unwrap();
     tokio::time::timeout(
@@ -862,16 +862,11 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
                 now
             });
         }
-        // A separately delivered legacy frame still contains the release-time member.
-        let mut legacy: VaicomState = serde_json::from_value(serde_json::json!({
-            "chunk2": {"radios": [{"name": "UHF", "freq": 251.0}], "playerunitid": PLAYER_ID},
-            "chunk4": {"availablerecipients": {"Flight": [{"id_": 12, "callsign": "Enfield12", "freq": 251.0}]}}
-        })).unwrap();
-        legacy.last_update = Some(std::time::Instant::now());
-        let legacy = (replacement != Replacement::OtherMemberLeft).then_some(&legacy);
-        let (radio, registry, player_unit) =
-            crate::runtime::worker_comm_snapshot(group, payload.audience, &ctx.world_model, legacy)
-                .await;
+        let model = ctx.world_model.read().await;
+        let (radio, registry, player_unit) = crate::runtime::qualified_panel(&model)
+            .map(|comms| crate::runtime::worker_comm_snapshot(comms, payload.audience))
+            .unwrap_or_default();
+        drop(model);
         let result = execute_queued_comm(
             &client,
             &catalog,
@@ -889,6 +884,7 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
                 | Replacement::RenamedMember
                 | Replacement::OffFrequencyMember
                 | Replacement::QualifiedExpired
+                | Replacement::LegacyOnly
         ) {
             let mut buf = [0; 8192];
             if matches!(result, Ok(CommResult::Executed)) {
@@ -1043,13 +1039,7 @@ async fn check_legacy_mission_start_radio_packets() {
                 packets.push(packet);
             }
         }
-        if retire_after_release {
-            assert!(packets.is_empty(), "retired roster emitted {packets:?}");
-        } else {
-            assert_eq!(packets.len(), 1);
-            assert_eq!(packets[0]["selectunit"], 12);
-            assert_eq!(packets[0]["selectrecipient"], "Enfield12");
-        }
+        assert!(packets.is_empty(), "legacy roster emitted {packets:?}");
     }
     ctx.speech_handle.shutdown().await;
     shutdown.send(()).unwrap();
