@@ -311,9 +311,8 @@ impl VrOverlayHandle {
                     }
                 }
             }
-            // A published contribution remains owned until an ordinary-only
-            // commit succeeds. Closing admission does not waive this obligation.
-            while !vr_overlay.retire_headset_demo() {
+            // Consumers can keep the mapping open after the producer exits.
+            while !vr_overlay.retire_worker() {
                 std::thread::sleep(Duration::from_millis(50));
             }
             drop(vr_overlay);
@@ -408,6 +407,58 @@ impl Drop for VrOverlayHandle {
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
+
+    #[test]
+    fn worker_shutdown_clears_subtitle_for_consumer_holding_mapping() {
+        use kiki_vr_compositor::{
+            atlas::{Atlas, HeadlessAtlasRenderer},
+            shmem::{ShmConsumer, ShmProducer},
+        };
+
+        let name = format!("Local\\KikiVrShutdown_{}", std::process::id());
+        let producer = ShmProducer::new(&name).unwrap();
+        let mut consumer = ShmConsumer::open_openxr(&name).unwrap();
+        let handle = VrOverlayHandle::spawn_worker(
+            None,
+            None,
+            || true,
+            move || {
+                let bridge = crate::vr_bridge::VrBridge::with_components(
+                    Box::new(producer),
+                    Atlas::with_renderer(Box::new(HeadlessAtlasRenderer)).unwrap(),
+                    &VrSettings::default(),
+                )
+                .unwrap();
+                VrOverlay::with_test_bridge(bridge)
+            },
+            |_| {},
+        );
+        handle
+            .send(VrCommand::Payload(OverlayPayload::Subtitle {
+                version: "1".into(),
+                text: "Ready".into(),
+                severity: None,
+                trace_id: None,
+            }))
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(frame) = consumer.acquire_latest_frame() {
+                let layout = frame.snapshot().unwrap().layout;
+                if layout.widget_count == 1 && layout.widgets[0].visibility > 0 {
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "waiting for visible subtitle");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Keep the mapping open, but release the frame reservation before joining.
+        handle.join().unwrap();
+        let after = consumer.acquire_latest_frame().unwrap().snapshot().unwrap();
+        assert_eq!(after.layout.widget_count, 0);
+    }
 
     #[test]
     fn rejected_demo_submissions_report_typed_causes_and_retire_queued_receipts() {

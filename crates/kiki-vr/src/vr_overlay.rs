@@ -58,6 +58,10 @@ impl VrOverlay {
             .is_none_or(VrBridge::retire_headset_demo)
     }
 
+    pub(crate) fn retire_worker(&mut self) -> bool {
+        self.bridge.as_mut().is_none_or(VrBridge::retire_worker)
+    }
+
     pub fn new(enabled: bool) -> Self {
         let bridge = if enabled {
             match VrBridge::new() {
