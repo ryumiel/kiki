@@ -1959,6 +1959,17 @@ mod tests {
             }
             relay.negotiate_with_store(&json!({"optional_features":features}), || None);
             let frame = relay.refresh("conversation", || Some(1)).unwrap().unwrap();
+            if supported {
+                // Rio checks these same wire descriptors with its production policy.
+                let tools: Value = serde_json::from_str(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../test-data/core-relay-tools.json"
+                )))
+                .unwrap();
+                for key in ["capabilities", "module_capabilities"] {
+                    assert_eq!(frame[key], tools[key], "Integration {key} changed");
+                }
+            }
             for id in [records::START_TIMER, records::CANCEL_TIMER] {
                 assert!(!frame["capabilities"]
                     .as_array()

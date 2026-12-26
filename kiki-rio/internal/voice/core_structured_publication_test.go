@@ -3,8 +3,10 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
@@ -112,14 +114,14 @@ func TestSharedRelayForwardsStructuredSelectors(t *testing.T) {
 	}
 }
 
-func TestNativeCoreCatalogAcceptedBySharedRelay(t *testing.T) {
+func TestNativeCoreHTTPCatalog(t *testing.T) {
 	binary := os.Getenv("KIKI_RIO_TEST_CORE")
 	if binary == "" {
 		t.Skip("set KIKI_RIO_TEST_CORE to the built headless fixture")
 	}
 	route := nativeDCSFixture(t, binary, "ready")
 	var catalog struct {
-		Tools []any `json:"tools"`
+		Tools []object `json:"tools"`
 	}
 	if err := route.readJSON(context.Background(), "/v1/tools", nil, 65536, &catalog); err != nil {
 		t.Fatal(err)
@@ -127,12 +129,72 @@ func TestNativeCoreCatalogAcceptedBySharedRelay(t *testing.T) {
 	if len(catalog.Tools) != 16 {
 		t.Fatalf("expected all 16 Core tools, got %d", len(catalog.Tools))
 	}
-	if _, ok := publicationDescriptors(catalog.Tools, true); !ok {
-		for _, item := range catalog.Tools {
-			if _, accepted := publicationDescriptors([]any{item}, true); !accepted {
-				t.Errorf("Core descriptor rejected by shared relay: %v", item)
-			}
+	purposes := map[string]any{}
+	for _, item := range catalog.Tools {
+		if purpose, ok := item["purpose"]; ok {
+			purposes[item["id"].(string)] = purpose
 		}
-		t.Fatal("Core catalog rejected by shared relay")
+	}
+	if !maps.Equal(purposes, map[string]any{"query_mission_time": "mission_time", "query_flight_state": "flight_status"}) {
+		t.Fatalf("unexpected HTTP tool purposes: %v", purposes)
+	}
+}
+
+func TestIntegrationToolPublication(t *testing.T) {
+	// Rust compares both arrays to VerifiedCoreRelay's active F-14 publication.
+	raw, err := os.ReadFile("../../../test-data/core-relay-tools.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var publication struct {
+		Capabilities []any `json:"capabilities"`
+		Module       []any `json:"module_capabilities"`
+	}
+	if err := json.Unmarshal(raw, &publication); err != nil {
+		t.Fatal(err)
+	}
+	policy := RelayPayloadPolicy{}
+	items, ok := policy.descriptors(publication.Capabilities, true)
+	if !ok {
+		t.Fatal("Rio rejected Integration's Core descriptors")
+	}
+	if !validRelayModuleCapabilities(publication.Module) {
+		t.Fatal("Rio rejected Integration's module descriptors")
+	}
+	base := make(map[string]object)
+	for _, item := range items {
+		base[item["id"].(string)] = item
+	}
+	for _, id := range []string{
+		"query_cockpit", "query_navigation", "query_radio_history", "query_mission",
+		"execute_comm", "execute_checklist", "execute_jester",
+	} {
+		if base[id] == nil {
+			t.Errorf("missing structured Core tool %s", id)
+		}
+	}
+	for id, purpose := range map[string]string{"query_mission_time": "mission_time", "query_flight_state": "flight_status"} {
+		item := maps.Clone(base[id])
+		if item == nil {
+			t.Fatalf("missing Core tool %s", id)
+		}
+		item["purpose"] = purpose
+		if _, ok := policy.descriptors([]any{item}, true); ok {
+			t.Errorf("relay accepted HTTP purpose on %s", id)
+		}
+	}
+	var module []string
+	for _, raw := range publication.Module {
+		id := raw.(object)["capability"].(object)["id"].(string)
+		if base[id] != nil {
+			t.Errorf("module tool %s also published in base capabilities", id)
+		}
+		module = append(module, id)
+	}
+	slices.Sort(module)
+	want := []string{"cancel_mission_timer", "list_flight_notes", "read_remembered_flight", "record_landing_note",
+		"remember_flight_observation", "save_flight_note", "start_mission_timer"}
+	if !slices.Equal(module, want) {
+		t.Errorf("module tools = %v, want %v", module, want)
 	}
 }
