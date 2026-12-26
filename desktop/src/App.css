@@ -413,7 +413,6 @@ body {
   padding: var(--spacing-lg);
 }
 
-.loading-screen,
 .error-screen {
   height: 100vh;
   display: flex;

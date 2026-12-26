@@ -170,15 +170,25 @@ function changedLabels(
   return [pending];
 }
 
-export function ResourceEditor({
-  adapter,
-  title,
-  resource,
-}: {
+type EditorProps = {
   adapter: HostOperations;
   title: string;
   resource: ConfigurationResource;
-}) {
+};
+
+export function ResourceEditor(props: EditorProps) {
+  const devices = useAudioDevices(
+    props.resource.resource === "runtime_settings" ? props.adapter : undefined,
+  );
+  return <Editor {...props} devices={devices} />;
+}
+
+function Editor({
+  adapter,
+  title,
+  resource,
+  devices,
+}: EditorProps & { devices: ReturnType<typeof useAudioDevices> }) {
   const navigation = useSettingsNavigation();
   const section = navigation?.section;
   const ProviderControls = navigation?.ProviderControls;
@@ -204,13 +214,6 @@ export function ResourceEditor({
   const [rawButtons, setRawButtons] = useState<RawButtons>({});
   const rawDraft = useRef({ rawVolumes, rawButtons, rawOverrides });
   rawDraft.current = { rawVolumes, rawButtons, rawOverrides };
-  const [deviceChoices, setDeviceChoices] = useState<{
-    input: SettingsChoice[];
-    output: SettingsChoice[];
-  }>({ input: [], output: [] });
-  const [deviceEpoch, setDeviceEpoch] = useState(0);
-  const deviceEpochRef = useRef(0);
-  const [deviceStatus, setDeviceStatus] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [applicationUnavailable, setApplicationUnavailable] = useState(false);
   const [result, setResult] = useState<ConfigurationCommit | null>(null);
@@ -222,38 +225,6 @@ export function ResourceEditor({
   const mounted = useRef(true);
   const latestAdapter = useRef(adapter);
   latestAdapter.current = adapter;
-  useEffect(() => {
-    let active = true;
-    setDeviceChoices({ input: [], output: [] });
-    setDeviceStatus(undefined);
-    if (resource.resource === "runtime_settings" && adapter.audioChoices) {
-      setDeviceStatus("Reading saved devices…");
-      void Promise.allSettled([
-        adapter.audioChoices("audio_input"),
-        adapter.audioChoices("audio_output"),
-      ]).then(([input, output]) => {
-        if (!active || deviceEpochRef.current !== deviceEpoch) return;
-        const validInput =
-          input.status === "fulfilled" &&
-          input.value.category === "audio_input";
-        const validOutput =
-          output.status === "fulfilled" &&
-          output.value.category === "audio_output";
-        setDeviceChoices({
-          input: validInput ? input.value.entries : [],
-          output: validOutput ? output.value.entries : [],
-        });
-        setDeviceStatus(
-          validInput && validOutput
-            ? undefined
-            : "Device list unavailable. Refresh to try again.",
-        );
-      });
-    }
-    return () => {
-      active = false;
-    };
-  }, [adapter, resource, deviceEpoch]);
   const readApplication = useCallback(
     (revision: string, request: number) => {
       void (
@@ -760,22 +731,15 @@ export function ResourceEditor({
             </>
           )
         }
-        inputChoices={deviceChoices.input}
-        outputChoices={deviceChoices.output}
-        deviceStatus={deviceStatus}
-        deviceChoicesCurrent={() =>
-          deviceEpochRef.current === deviceEpoch &&
-          latestAdapter.current === adapter
+        inputChoices={
+          devices.input.status === "ready" ? devices.input.entries : []
         }
-        onRefreshDevices={
-          adapter.audioChoices
-            ? () => {
-                deviceEpochRef.current += 1;
-                setDeviceChoices({ input: [], output: [] });
-                setDeviceEpoch(deviceEpochRef.current);
-              }
-            : undefined
+        outputChoices={
+          devices.output.status === "ready" ? devices.output.entries : []
         }
+        deviceStatus={devices.status}
+        deviceChoicesCurrent={devices.isCurrent}
+        onRefreshDevices={devices.refresh}
         onVolumeChange={(field, raw) => {
           setRawVolumes((current) =>
             current ? { ...current, [field]: raw } : current,
@@ -1121,34 +1085,72 @@ const choiceStatus: Record<SettingsChoice["availability"], string> = {
   cleanup_unconfirmed: "Cleanup unconfirmed",
 };
 
+function useAudioDevices(adapter?: HostOperations) {
+  const [input, setInput] = useState<AudioChoiceState>({ status: "loading" });
+  const [output, setOutput] = useState<AudioChoiceState>({ status: "loading" });
+  const epoch = useRef(0);
+  const [revision, setRevision] = useState(0);
+
+  const refresh = useCallback(() => {
+    const request = ++epoch.current;
+    setRevision(request);
+    const read = adapter?.audioChoices;
+    if (!read) {
+      setInput({ status: "ready", entries: [] });
+      setOutput({ status: "ready", entries: [] });
+      return;
+    }
+    const load = async (
+      category: AudioChoiceCategory,
+      publish: (state: AudioChoiceState) => void,
+    ) => {
+      publish({ status: "loading" });
+      try {
+        const reply = await read(category);
+        if (epoch.current !== request) return;
+        publish(
+          reply.category === category
+            ? { status: "ready", entries: reply.entries }
+            : { status: "failed", error: "unavailable" },
+        );
+      } catch (error) {
+        if (epoch.current === request)
+          publish({ status: "failed", error: message(error) });
+      }
+    };
+    void load("audio_input", setInput);
+    void load("audio_output", setOutput);
+  }, [adapter]);
+
+  useLayoutEffect(() => {
+    refresh();
+    return () => {
+      epoch.current++;
+    };
+  }, [refresh]);
+
+  const status =
+    input.status === "failed" || output.status === "failed"
+      ? "Device list unavailable. Refresh to try again."
+      : input.status === "loading" || output.status === "loading"
+        ? "Reading saved devices…"
+        : undefined;
+  return {
+    input,
+    output,
+    status: adapter?.audioChoices ? status : undefined,
+    refresh: adapter?.audioChoices ? refresh : undefined,
+    isCurrent: () => epoch.current === revision,
+  };
+}
+
 function AudioDevices({
   title,
-  category,
-  read,
+  choices,
 }: {
   title: string;
-  category: AudioChoiceCategory;
-  read: NonNullable<SettingsOperations["audioChoices"]>;
+  choices: AudioChoiceState;
 }) {
-  const [choices, setChoices] = useState<AudioChoiceState>({
-    status: "loading",
-  });
-  useEffect(() => {
-    let current = true;
-    setChoices({ status: "loading" });
-    void read(category).then(
-      (reply) => {
-        if (current) setChoices({ status: "ready", entries: reply.entries });
-      },
-      (error: unknown) => {
-        if (current) setChoices({ status: "failed", error: message(error) });
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [category, read]);
-
   const entries = choices.status === "ready" ? choices.entries : [];
   const labelCounts = new Map<string, number>();
   for (const entry of entries) {
@@ -1193,27 +1195,16 @@ function AudioDevices({
 }
 
 function IntegrationAudioChoices({
-  read,
+  devices,
 }: {
-  read: NonNullable<SettingsOperations["audioChoices"]>;
+  devices: ReturnType<typeof useAudioDevices>;
 }) {
-  const [revision, setRevision] = useState(0);
   return (
     <section className="panel">
       <h3>Integration audio devices</h3>
-      <AudioDevices
-        key={`inputs-${revision}`}
-        title="Inputs"
-        category="audio_input"
-        read={read}
-      />
-      <AudioDevices
-        key={`outputs-${revision}`}
-        title="Outputs"
-        category="audio_output"
-        read={read}
-      />
-      <button type="button" onClick={() => setRevision((value) => value + 1)}>
+      <AudioDevices title="Inputs" choices={devices.input} />
+      <AudioDevices title="Outputs" choices={devices.output} />
+      <button type="button" onClick={devices.refresh}>
         Refresh audio devices
       </button>
     </section>
@@ -1222,6 +1213,7 @@ function IntegrationAudioChoices({
 
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
 export function SettingsModule({ adapter }: { adapter: HostOperations }) {
+  const devices = useAudioDevices(adapter);
   const navigation = useSettingsNavigation();
   const section = navigation?.section;
   const root = useRef<HTMLDivElement>(null);
@@ -1259,7 +1251,12 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
       </p>
       {sections.map((item) => {
         const editor = (
-          <ResourceEditor key={item.title} adapter={adapter} {...item} />
+          <Editor
+            key={item.title}
+            adapter={adapter}
+            devices={devices}
+            {...item}
+          />
         );
         if (!section) return editor;
         if (item.resource.resource === "runtime_environment")
@@ -1291,7 +1288,7 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
         <LegacyCredential adapter={adapter} />
       )}
       {(!section || section === "Audio & speech") && adapter.audioChoices && (
-        <IntegrationAudioChoices read={adapter.audioChoices} />
+        <IntegrationAudioChoices devices={devices} />
       )}
       {!hasTemporaryActions(adapter) && (
         <section className="panel">
