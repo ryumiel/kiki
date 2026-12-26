@@ -71,7 +71,7 @@ pub(super) fn spawn_partials_task(
         let mut publication = publication;
         let mut partial_rx = speech_handle.subscribe_partials();
         while let Ok(()) = partial_rx.changed().await {
-            let text_opt = partial_rx.borrow().clone();
+            let text_opt = partial_rx.borrow_and_update().clone();
             if let Some(text) = text_opt {
                 #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
                 let handled = if let Some(barrier) = publication.before_partial.take() {
