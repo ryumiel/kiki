@@ -4,7 +4,9 @@
 
 `kiki-vr-compositor` is a standalone Rust library for producing VR overlay visuals (subtitles, comm cards, checklists) as a bitmap atlas and publishing the latest atlas + layout via Windows named shared memory for consumption by a VR renderer (the current consumer is `openxr-layer/`).
 
-This crate is intentionally **standalone** and does not depend on `kiki-core`. The desktop app hosts the bridge that maps `OverlayPayload` into `kiki-vr-compositor` widget types.
+This crate is intentionally **standalone** and does not depend on `kiki-core`.
+The Windows worker in [kiki-vr](../kiki-vr/README.md) maps Integration's
+`OverlayPayload` messages into compositor widgets for desktop and headless hosts.
 
 The Windows Direct2D renderer produces encoded, premultiplied BGRA pixels;
 atlas packing exchanges red/blue into RGBA without changing alpha. Its optional
@@ -44,7 +46,7 @@ interpret the native representation at their own rendering boundaries; see the
 cargo test -p kiki-vr-compositor
 
 # Launch preview in SHM consumer mode by default on Windows.
-# Requires VrBridge (via desktop) to be publishing.
+# Requires a running kiki-vr producer for live frames.
 # If the SHM mapping opens but no frame is published yet, the UI shows
 # "Waiting for VR overlay producer...".
 # If Windows cannot open the SHM mapping, or when running on non-Windows,
@@ -60,15 +62,13 @@ cargo run -p kiki-vr-compositor --bin preview -- --standalone --config path/to/s
 cargo run -p kiki-vr-compositor --bin preview -- --config path/to/settings.json
 ```
 
-## Integration (Launcher via kiki-vr)
+## Integration via kiki-vr
 
-The desktop app does not use `kiki-vr-compositor` directly. Instead, the `kiki-vr` crate wraps `kiki-vr-compositor` and provides the runtime integration:
-
-- Bridge: `kiki-vr/src/vr_bridge.rs` (maps `OverlayPayload` to `Box<dyn WidgetRenderer>`, renders the atlas, and publishes it to shared memory)
-- Overlay: `kiki-vr/src/vr_overlay.rs` (high-level VrOverlay wrapper over VrBridge)
-- Handle: `kiki-vr/src/handle.rs` (Send+Sync `VrOverlayHandle` — spawns dedicated thread)
-
-Data flow: Core broadcasts `OverlayPayload` → Launcher subscribes and forwards to `VrOverlayHandle` (bounded `sync_channel(64)`) → dedicated thread calls `VrOverlay::update()` → `VrBridge` renders via `WidgetRenderer` trait objects to atlas and publishes via `ShmProducer` → OpenXR layer reads SHM. Earcon audio cues are dispatched at `overlay_rx.recv()` in `wiring.rs`.
+Integration forwards visuals to `VrOverlayHandle`. On the worker thread,
+[`VrBridge`](../kiki-vr/src/vr_bridge.rs) renders widgets into the atlas and
+publishes the atlas and layout through `ShmProducer` for the OpenXR layer.
+Integration handles earcons separately from
+[visual delivery](../../docs/arch/vr-system.md#8-overlay-channel-ownership).
 
 ## Architecture
 

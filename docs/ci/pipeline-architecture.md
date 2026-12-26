@@ -1168,9 +1168,20 @@ revision and downloaded tool are separate inputs.
 
 [The root package manifest](../../package.json) owns exact Node (`volta.node`)
 and npm (`packageManager`) versions. Package engine ranges state compatibility.
-Every Node job uses [the Node setup composite](../../.github/actions/setup-node/action.yml),
+Most Node jobs use [the Node setup composite](../../.github/actions/setup-node/action.yml),
 which reads that manifest and runs [the shared version check](../../scripts/validate-toolchain.mjs)
 used by local aggregate validation, then prints runner platform diagnostics.
+
+Before candidate approval, the `authorize` jobs in
+[Apple](../../.github/workflows/apple-qualification.yml),
+[Windows](../../.github/workflows/windows-qualification.yml) and
+[Release](../../.github/workflows/release-qualification.yml) qualification
+call `actions/setup-node` directly with the dispatch revision's `package.json`.
+[Linux portable collection](../../.github/workflows/linux-portable-collection.yml)
+also calls the action directly. It extracts the dispatch revision's manifest
+to `.collection-source/package.json` so candidate code cannot authorize itself.
+All four jobs disable package manager caching and skip the composite's version check.
+
 For a baseline change, run a cold `npm ci` at the repository root and in
 `desktop/`, then run each project's focused checks. Verify that neither
 lockfile contains incidental resolution changes.

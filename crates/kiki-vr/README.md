@@ -2,7 +2,9 @@
 
 ## Purpose
 
-`kiki-vr` is the VR runtime wrapper for Kiki. It provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread, bridging the async Tauri desktop app with the !Send COM/DirectWrite dependencies in `kiki-vr-compositor`.
+`kiki-vr` runs the Windows VR overlay worker for desktop and headless hosts.
+Its Send+Sync `VrOverlayHandle` keeps the compositor's !Send COM/DirectWrite
+dependencies on a dedicated thread.
 
 This crate was extracted from `crates/kiki-desktop/src/` to isolate VR-specific code into a standalone workspace member.
 
@@ -10,7 +12,7 @@ This crate was extracted from `crates/kiki-desktop/src/` to isolate VR-specific 
 
 ### Exported types
 
-- `VrOverlayHandle` (Windows) — Send+Sync handle for the VR overlay thread. Receives `OverlayPayload` via bounded channel and manages lifecycle.
+- `VrOverlayHandle` (Windows) — Send+Sync handle for the VR overlay thread. Queues `VrCommand` messages and manages the worker lifecycle.
 - `VrOverlay` (Windows) — High-level overlay wrapper delegating to `VrBridge`.
 - `VrSettings` — Configuration for VR zone layout, themes, and widget behavior. Cross-platform (used by settings UI).
 - `ZoneConfig` — Per-zone configuration (anchor, enabled, max widgets).
@@ -21,9 +23,9 @@ This crate was extracted from `crates/kiki-desktop/src/` to isolate VR-specific 
 `VrOverlayHandle` spawns a dedicated OS thread:
 
 ```
-Caller thread (async Tauri)
+Integration VR forwarder
      │
-     ▼ VrOverlayHandle::send(payload) — try_send on bounded sync_channel(64)
+     ▼ VrOverlayHandle::send(VrCommand::Payload(payload)) — bounded sync_channel(64)
 VR Thread
      │
      ├─ recv_timeout(50ms) — blocks without busy-waiting
@@ -32,7 +34,7 @@ VR Thread
      └─ VrOverlay::tick() every 250ms (auto-dismiss, re-render)
 ```
 
-**Backpressure**: If the channel is full (64 messages), `send()` returns `TrySendError::Full` and the payload is dropped. At 250ms tick rate, this represents ~16 seconds of stall before any data loss.
+**Backpressure**: If the channel is full (64 messages), `send()` returns `TrySendError::Full` and the forwarder drops the payload.
 
 **Shutdown**: `request_stop()` closes the command channel. `join()` waits for
 the worker to exit and reports a worker panic. Both gated and legacy workers
@@ -61,15 +63,11 @@ cargo test -p kiki-vr
 
 ## Integration
 
-The desktop launcher depends on `kiki-vr` and wires it into the overlay event flow:
-
-1. Core creates `broadcast::channel<OverlayPayload>(64)` in `CoreRuntime`
-2. Launcher subscribes to the broadcast and creates `VrOverlayHandle::new(&vr_settings)`
-3. On each received payload, launcher calls `vr_handle.send(payload)`
-4. VR thread processes payloads → VrBridge renders → ShmProducer publishes
-5. OpenXR API layer (`openxr-layer/`) reads SHM and submits quad layers
-
-See [Architecture Overview](../../docs/arch/overview.md) for the system-level VR overlay pipeline diagram.
+Integration's [VR forwarder](../kiki-runtime/src/wiring.rs) delivers visual
+`OverlayPayload` messages to the worker. `VrBridge` manages widget placement
+and expiry and uses the compositor to publish frames for the OpenXR layer.
+Integration handles earcons independently, even when VR is disabled.
+See [overlay channel ownership](../../docs/arch/vr-system.md#8-overlay-channel-ownership).
 
 ## Related
 
