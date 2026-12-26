@@ -1,5 +1,4 @@
 import { create } from "zustand";
-import type { PttSessionState } from "../hooks/usePttSession";
 import { pushToRing } from "../lib/ringBuffer";
 import type { LogMessage, TranscriptPayload } from "../lib/transcript-dedup";
 import {
@@ -23,6 +22,13 @@ import { useToastStore } from "./toastStore";
 
 const MAX_EVENTS = 1000;
 const MAX_MESSAGES = 1000;
+
+export interface PttSessionState {
+  active: boolean;
+  sessionId: string | null;
+  channel: string | null;
+  startMs: number | null;
+}
 
 export interface SessionState {
   messages: LogMessage[];

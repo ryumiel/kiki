@@ -839,7 +839,7 @@ Run the DCS browser checks from `desktop/` with
 This suite starts its own preview server on port 1437 and lives outside native
 `e2e/specs`. It checks populated radio and capability rendering, filters, local
 copy intents, scenario/host resets and long text at narrow widths. The
-`DcsObservationScreen`, `DcsObservationView`, `CallabilityView`, `RadioPanelView`
+`DcsObservationScreen`, `DcsObservationView`, `RadioPanelView`
 and `settingsPreviewIsolation` Vitest suites cover passive semantics, actual
 connected recovery/effects, legacy consumers, complete preview import graphs,
 and ordinary-URL exclusion. Run `npm run build` from `desktop/` to verify

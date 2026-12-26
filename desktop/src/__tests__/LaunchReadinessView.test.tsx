@@ -85,9 +85,6 @@ vi.mock("../core/pttApi", () => ({
   getAircraftTxSlots: vi.fn().mockResolvedValue([]),
   getAircraftPttBindings: vi.fn().mockResolvedValue({}),
   setPttBinding: vi.fn().mockResolvedValue(undefined),
-  startPttListening: vi.fn().mockResolvedValue(undefined),
-  stopPttListening: vi.fn().mockResolvedValue(undefined),
-  pollCapturedBinding: vi.fn().mockResolvedValue(null),
   simulatePtt: vi.fn().mockResolvedValue(undefined),
 }));
 

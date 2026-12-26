@@ -101,18 +101,6 @@ export async function setPttBinding(
   );
 }
 
-export async function startPttListening(channel: PttTxSlot): Promise<void> {
-  await invoke("start_ptt_listening", { channel });
-}
-
-export async function pollCapturedBinding(): Promise<CapturedBinding | null> {
-  return invoke<CapturedBinding | null>("poll_captured_binding");
-}
-
-export async function stopPttListening(): Promise<void> {
-  await invoke("stop_ptt_listening");
-}
-
 export async function simulatePtt(
   channel: PttTxSlot,
   pressed: boolean,
