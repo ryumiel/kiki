@@ -9,6 +9,55 @@ use super::test_support::{
 use kiki_speech::RecognitionOutcome;
 use std::time::Duration;
 
+#[tokio::test]
+async fn mismatched_simulated_release_preserves_physical_release() {
+    use crate::ptt::{JoystickButton, PttBinding};
+
+    let (ctx, _handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+    let handler = &ctx.ptt_handler;
+    let events = handler.get_event_rx();
+    let mut events = events.lock().await;
+    let button = JoystickButton {
+        device_uuid: None,
+        device_name: "Stick".into(),
+        button_code: 1,
+    };
+    handler.set_binding(
+        PttTxSlot::TX1,
+        Some(PttBinding {
+            button: button.clone(),
+            display_name: "Stick 1".into(),
+        }),
+    );
+    handler.on_joystick_button_down(&button).unwrap();
+    dispatch_event(
+        &ctx,
+        &dispatcher,
+        events.try_recv().unwrap(),
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(*ctx.session_owner.lock(), SessionOwner::Ptt(PttTxSlot::TX1));
+
+    handler.simulate_release(PttTxSlot::TX2);
+    assert!(events.try_recv().is_err());
+    handler.on_joystick_button_up(&button);
+    dispatch_event(
+        &ctx,
+        &dispatcher,
+        events.try_recv().unwrap(),
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(*ctx.session_owner.lock(), SessionOwner::Idle);
+    assert!(!ctx.speech_handle.is_session_active());
+}
+
 #[cfg(feature = "audio-hardware")]
 #[tokio::test]
 async fn desktop_quit_joins_ptt_without_publishing_held_preroll() {
@@ -21,6 +70,7 @@ async fn desktop_quit_joins_ptt_without_publishing_held_preroll() {
     let world = ctx.world_model.clone();
     let world_guard = world.write().await;
     let speech = ctx.speech_handle.clone();
+    let owner = ctx.session_owner.clone();
     let events = ctx.ptt_handler.get_event_tx();
     let (quit, retiring) = watch::channel(false);
     let ptt = tokio::spawn(run_desktop_ptt_event_loop(ctx, retiring));
@@ -36,6 +86,7 @@ async fn desktop_quit_joins_ptt_without_publishing_held_preroll() {
         .unwrap()
         .unwrap());
     drop(world_guard);
+    assert_eq!(*owner.lock(), SessionOwner::Idle);
     assert!(speech.shutdown_confirmed().await);
 }
 
@@ -163,6 +214,69 @@ async fn single_begin_emission_per_press_sequence() {
 
     assert_eq!(begin_count, 1);
     assert_eq!(end_count, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn coalesced_slot_switch_releases_the_held_session_and_allows_reacquisition() {
+    let (ctx, handles) = make_test_context();
+    test_support::setup_jester_radios(&ctx.world_model, 2).await;
+    let world = ctx.world_model.clone();
+    let handler = ctx.ptt_handler.clone();
+    let owner = ctx.session_owner.clone();
+    let speech = ctx.speech_handle.clone();
+    let ptt = tokio::spawn(run_ptt_event_loop(ctx));
+    let wait_for = async |expected: SessionOwner| {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while *owner.lock() != expected
+                || speech.is_session_active() != (expected != SessionOwner::Idle)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+
+    // No yield within a burst: exercise both three edges and 33 edges
+    // against the bounded 32-event queue.
+    for pairs in [1, 16] {
+        handler.simulate_press(PttTxSlot::TX1).unwrap();
+        wait_for(SessionOwner::Ptt(PttTxSlot::TX1)).await;
+        handler.simulate_release(PttTxSlot::TX1);
+        for _ in 0..pairs {
+            handler.simulate_press(PttTxSlot::TX2).unwrap();
+            handler.simulate_release(PttTxSlot::TX2);
+        }
+        wait_for(SessionOwner::Idle).await;
+    }
+    // A burst ending in a press must finish TX1 even if TX2 cannot start.
+    for radios in [1, 2] {
+        test_support::setup_jester_radios(&world, radios).await;
+        handler.simulate_press(PttTxSlot::TX1).unwrap();
+        wait_for(SessionOwner::Ptt(PttTxSlot::TX1)).await;
+        handler.simulate_release(PttTxSlot::TX1);
+        handler.simulate_press(PttTxSlot::TX2).unwrap();
+        if radios == 1 {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !test_support::overlay_messages(&handles.event_sink)
+                    .iter()
+                    .any(|message| message.contains("No listener"))
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            wait_for(SessionOwner::Idle).await;
+        } else {
+            wait_for(SessionOwner::Ptt(PttTxSlot::TX2)).await;
+        }
+        handler.simulate_release(PttTxSlot::TX2);
+        wait_for(SessionOwner::Idle).await;
+    }
+    ptt.abort();
+    assert!(ptt.await.unwrap_err().is_cancelled());
+    speech.shutdown().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -525,13 +525,10 @@ impl PttHandler {
         #[cfg(test)]
         let accepted_id = state.active_edge.unwrap_or(0);
         let direct = Self::has_direct_admission(&state);
+        let sent = self.queue_event(direct, PttEvent::Pressed(channel));
         #[cfg(not(test))]
         drop(state);
-        if let Err(e) = if direct {
-            Ok(())
-        } else {
-            self.event_tx.try_send(PttEvent::Pressed(channel))
-        } {
+        if let Err(e) = sent {
             #[cfg(test)]
             {
                 self.test_edges_lost
@@ -579,13 +576,10 @@ impl PttHandler {
             state.active_channel = None;
             state.active_button = None;
             let direct = Self::has_direct_admission(&state);
+            let sent = self.queue_event(direct, PttEvent::Released(channel));
             #[cfg(not(test))]
             drop(state);
-            if let Err(e) = if direct {
-                Ok(())
-            } else {
-                self.event_tx.try_send(PttEvent::Released(channel))
-            } {
+            if let Err(e) = sent {
                 #[cfg(test)]
                 {
                     self.test_edges_lost
@@ -607,6 +601,22 @@ impl PttHandler {
         }
     }
 
+    // Producers enqueue under the state lock, in button order. Leave the
+    // last slot for release so a full queue cannot strand a held claim.
+    fn queue_event(
+        &self,
+        direct: bool,
+        event: PttEvent,
+    ) -> Result<(), mpsc::error::TrySendError<PttEvent>> {
+        if direct {
+            return Ok(());
+        }
+        if matches!(event, PttEvent::Pressed(_)) && self.event_tx.capacity() < 2 {
+            return Err(mpsc::error::TrySendError::Full(event));
+        }
+        self.event_tx.try_send(event)
+    }
+
     pub fn simulate_press(&self, channel: PttTxSlot) -> Result<(), PttTxSlot> {
         let mut state = self.state.lock();
         let direct = channel == PttTxSlot::TX4 && Self::has_direct_admission(&state);
@@ -622,12 +632,9 @@ impl PttHandler {
         if direct {
             Self::direct_edge(&mut state, None, channel, false, false);
         }
+        let sent = self.queue_event(direct, PttEvent::Pressed(channel));
         drop(state);
-        if let Err(e) = if direct {
-            Ok(())
-        } else {
-            self.event_tx.try_send(PttEvent::Pressed(channel))
-        } {
+        if let Err(e) = sent {
             match e {
                 tokio::sync::mpsc::error::TrySendError::Full(_) => {
                     warn!("PTT event channel full; simulated press event dropped");
@@ -653,6 +660,10 @@ impl PttHandler {
             return;
         }
         let direct = simulated_direct || (direct_admission && state.active_button.is_some());
+        // Preserve the button that must deliver the active slot's release.
+        if !direct && state.active_channel.is_some_and(|active| active != channel) {
+            return;
+        }
         #[cfg(all(feature = "audio-hardware", any(windows, target_os = "macos", test)))]
         if let Some(slot) = state.active_channel.filter(|_| direct) {
             let button = state.active_button.clone();
@@ -680,12 +691,9 @@ impl PttHandler {
         }
         state.active_channel = None;
         state.active_button = None;
+        let sent = self.queue_event(direct, PttEvent::Released(channel));
         drop(state);
-        if let Err(e) = if direct {
-            Ok(())
-        } else {
-            self.event_tx.try_send(PttEvent::Released(channel))
-        } {
+        if let Err(e) = sent {
             match e {
                 tokio::sync::mpsc::error::TrySendError::Full(_) => {
                     warn!("PTT event channel full; simulated release event dropped");
@@ -722,12 +730,9 @@ impl PttHandler {
                 });
             }
             state.active_button = None;
+            let sent = self.queue_event(direct, PttEvent::Released(channel));
             drop(state);
-            if let Err(e) = if direct {
-                Ok(())
-            } else {
-                self.event_tx.try_send(PttEvent::Released(channel))
-            } {
+            if let Err(e) = sent {
                 #[cfg(test)]
                 self.test_edges_lost
                     .store(true, std::sync::atomic::Ordering::Release);

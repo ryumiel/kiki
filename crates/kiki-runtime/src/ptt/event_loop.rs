@@ -119,7 +119,10 @@ async fn run_loop(
             let mut event = rx.recv().await?;
             let recv_wait = recv_started_at.elapsed();
             let mut drained = 0u32;
-            while let Ok(next) = rx.try_recv() {
+            let claimed = state.claimed_channel();
+            // Finalize the held actor before admitting any later press.
+            while !matches!(event, PttEvent::Released(slot) if Some(slot) == claimed) {
+                let Ok(next) = rx.try_recv() else { break };
                 event = next;
                 drained = drained.saturating_add(1);
             }
@@ -198,7 +201,7 @@ async fn dispatch_event(
             press::handle_pressed(ctx, channel, state, admission).await;
         }
         PttEvent::Released(channel) => {
-            if admission.is_some() && !std::mem::take(&mut state.headless_press_admitted) {
+            if admission.is_some() && !state.headless_press_admitted {
                 return;
             }
             release::handle_released(ctx, dispatcher, channel, state).await;
