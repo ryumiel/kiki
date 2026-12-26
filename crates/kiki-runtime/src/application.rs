@@ -130,7 +130,7 @@ impl HeadlessAdmission {
         Self(admission, state)
     }
 
-    #[cfg(all(test, feature = "audio-hardware"))]
+    #[cfg(test)]
     pub(crate) fn startup_for_test() -> (Self, impl FnOnce()) {
         let (state, admission) = watch::channel(State::default());
         let sender = state.clone();

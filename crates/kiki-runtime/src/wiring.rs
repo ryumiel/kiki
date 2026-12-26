@@ -731,8 +731,17 @@ impl HeadlessResources {
         #[cfg(all(test, windows, feature = "audio-hardware"))]
         admission.record_fixture_startup_stage("runtime wiring built");
         self.wiring = Some(Arc::new(wiring));
+        self.finish_startup(admission, desktop)
+    }
+
+    fn finish_startup(
+        &mut self,
+        admission: crate::application::HeadlessAdmission,
+        desktop: Option<crate::application::DesktopAdapters>,
+    ) -> Result<(), WiringError> {
         let wiring = self.wiring.as_ref().expect("wiring just acquired");
-        if integration {
+        let require_settings = self.headless || self.integration;
+        if require_settings {
             wiring.restore_settings_result().map_err(|error| {
                 crate::RuntimeError::Settings(crate::SettingsError::from(error))
             })?;
@@ -741,7 +750,7 @@ impl HeadlessResources {
         }
         #[cfg(windows)]
         if !self.isolated_desktop && admission.allows_startup_acquisition() {
-            let vr = if integration {
+            let vr = if require_settings {
                 let settings = read_startup_settings(&wiring.configuration_owner)?;
                 wiring.wire_vr_with_settings(
                     &settings.vr.into(),
@@ -766,7 +775,7 @@ impl HeadlessResources {
             ),
         };
         #[cfg(any(target_os = "macos", windows))]
-        let (sink, bus) = if integration {
+        let (sink, bus) = if self.integration {
             wiring.observation.adapters(sink, bus)
         } else {
             (sink, bus)
@@ -2446,6 +2455,49 @@ mod tests {
     };
     use std::sync::mpsc as std_mpsc;
     use std::sync::Mutex as StdMutex;
+
+    #[test]
+    fn headless_startup_propagates_settings_errors_after_validation() {
+        let rt = test_runtime();
+        let root = crate::configuration::test_fixture::storage_test_directory();
+        let mut wiring = event_bus_test_wiring(&rt);
+        let owner = Arc::new(crate::configuration::ConfigurationOwner::open(root.path()).unwrap());
+        wiring.configuration_owner = owner.clone();
+        let mut resources = HeadlessResources {
+            headless: true,
+            wiring: Some(Arc::new(wiring)),
+            ..Default::default()
+        };
+        let path = root.path().join("config/settings.json");
+        let settings = serde_json::to_vec(&read_startup_settings(&owner).unwrap()).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &settings).unwrap();
+        read_startup_settings(&owner).unwrap();
+        std::fs::write(&path, b"{").unwrap();
+        let mut check_failure = || {
+            let (admission, quit) = crate::application::HeadlessAdmission::startup_for_test();
+            let error = resources.finish_startup(admission, None).unwrap_err();
+            quit();
+            assert!(error.to_string().contains("invalid_request"), "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"{");
+            assert!(resources.services.is_empty());
+            #[cfg(windows)]
+            assert!(resources.vr.is_none());
+        };
+        check_failure();
+
+        #[cfg(windows)]
+        {
+            // Invalidate the file during successful restoration, before VR reads it.
+            std::fs::write(&path, &settings).unwrap();
+            let path = path.clone();
+            owner.set_application_handler(Arc::new(move |_, _, _| {
+                std::fs::write(&path, b"{").unwrap();
+                Vec::new()
+            }));
+            check_failure();
+        }
+    }
 
     #[test]
     fn startup_restore_and_settings_save_share_revision_admission() {
