@@ -1,20 +1,12 @@
 import type React from "react";
 import { useMemo } from "react";
 import { readinessAudioChecks } from "../../core/readinessAudioChecks";
-import { vrHealthDiagnostics } from "../../core/vrHealthDiagnostics";
 import { useVrHealth } from "../../hooks/useVrHealth";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useFlightStore } from "../../stores/flightStore";
-
 import { useUiStore } from "../../stores/uiStore";
-
-interface CheckItem {
-  label: string;
-  ok: boolean;
-  detail: string;
-  advisory?: boolean;
-}
+import { type HealthCheck, processChecks, vrChecks } from "./healthChecks";
 
 export const SystemHealthView: React.FC = () => {
   const coreConnected = useConnectionStore((s) => s.coreConnected);
@@ -26,8 +18,8 @@ export const SystemHealthView: React.FC = () => {
   const setActiveTab = useUiStore((s) => s.setActiveTab);
   const vrHealth = useVrHealth();
 
-  const checks = useMemo<CheckItem[]>(() => {
-    const items: CheckItem[] = [];
+  const checks = useMemo<HealthCheck[]>(() => {
+    const items: HealthCheck[] = [];
 
     // Core API reachable
     items.push({
@@ -85,42 +77,10 @@ export const SystemHealthView: React.FC = () => {
         : "No PTT bindings configured",
     });
 
-    // Process health — check each registered process
-    if (!processStatus.some((proc) => proc.name === "Core")) {
-      items.push({
-        label: "Core service",
-        ok: false,
-        advisory: true,
-        detail: "Embedded (no process state reported)",
-      });
-    }
-    for (const proc of processStatus) {
-      const isRunning = proc.state === "Running";
-      const hasFailed =
-        typeof proc.state === "object" && "Failed" in proc.state;
-      items.push({
-        label: `${proc.name} service`,
-        ok: isRunning && !hasFailed,
-        detail: hasFailed
-          ? `Failed: ${(proc.state as { Failed: string }).Failed}`
-          : typeof proc.state === "string"
-            ? proc.state
-            : "Unknown",
-      });
-    }
-
-    const localAge =
-      vrHealth.observedAtMs === null
-        ? 0
-        : vrHealth.nowMs - vrHealth.observedAtMs;
-    for (const diagnostic of vrHealthDiagnostics(vrHealth.status, localAge)) {
-      items.push({
-        label: diagnostic.label,
-        detail: diagnostic.detail,
-        ok: diagnostic.state === "pass",
-        advisory: diagnostic.state === "advisory",
-      });
-    }
+    items.push(
+      ...processChecks(processStatus, (name) => `${name} service`),
+      ...vrChecks(vrHealth),
+    );
 
     return items;
   }, [
@@ -137,7 +97,7 @@ export const SystemHealthView: React.FC = () => {
   const advisories = checks.filter((check) => check.advisory);
   const passing = checks.filter((check) => check.ok && !check.advisory);
 
-  function rows(items: CheckItem[]) {
+  function rows(items: HealthCheck[]) {
     return (
       <dl className="system-health-list">
         {items.map((check) => (

@@ -2,18 +2,14 @@ import type React from "react";
 import { useCallback, useMemo, useState } from "react";
 import { hideWindow } from "../../core/processApi";
 import { readinessAudioChecks } from "../../core/readinessAudioChecks";
-import { vrHealthDiagnostics } from "../../core/vrHealthDiagnostics";
 import { useVrHealth } from "../../hooks/useVrHealth";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useFlightStore } from "../../stores/flightStore";
 import { useUiStore } from "../../stores/uiStore";
+import { type HealthCheck, processChecks, vrChecks } from "./healthChecks";
 
-interface CheckItem {
-  label: string;
-  ok: boolean;
-  detail: string;
-  advisory?: boolean;
+interface CheckItem extends HealthCheck {
   action?: { label: string; onClick: () => void };
   /** Rendered after the detail text (e.g. audio level bar) */
   extra?: React.ReactNode;
@@ -154,42 +150,10 @@ export const LaunchReadinessView: React.FC = () => {
     });
     items.push(dropCheck);
 
-    // Process health
-    if (!processStatus.some((proc) => proc.name === "Core")) {
-      items.push({
-        label: "Core service",
-        ok: false,
-        advisory: true,
-        detail: "Embedded (no process state reported)",
-      });
-    }
-    for (const proc of processStatus) {
-      const isRunning = proc.state === "Running";
-      const hasFailed =
-        typeof proc.state === "object" && "Failed" in proc.state;
-      items.push({
-        label: `Process: ${proc.name}`,
-        ok: isRunning && !hasFailed,
-        detail: hasFailed
-          ? `Failed: ${(proc.state as { Failed: string }).Failed}`
-          : typeof proc.state === "string"
-            ? proc.state
-            : "Unknown",
-      });
-    }
-
-    const localAge =
-      vrHealth.observedAtMs === null
-        ? 0
-        : vrHealth.nowMs - vrHealth.observedAtMs;
-    for (const diagnostic of vrHealthDiagnostics(vrHealth.status, localAge)) {
-      items.push({
-        label: diagnostic.label,
-        detail: diagnostic.detail,
-        ok: diagnostic.state === "pass",
-        advisory: diagnostic.state === "advisory",
-      });
-    }
+    items.push(
+      ...processChecks(processStatus, (name) => `Process: ${name}`),
+      ...vrChecks(vrHealth),
+    );
 
     return items;
   }, [
