@@ -25,6 +25,7 @@ pub(crate) async fn handle_pressed(
         return;
     }
     state.stop_local_capture().await;
+    state.capture_only = None;
     if let Some(stale) = state.active_session.take() {
         state.retire_session(stale);
     }
@@ -281,6 +282,9 @@ pub(crate) async fn handle_pressed(
                 });
             }
             PttPressOutcome::UnmappedCategory { category } => {
+                if channel == PttTxSlot::TX4 {
+                    state.capture_only = Some(claim);
+                }
                 log::debug!(
                     "[{}] Vosk skipped: unmapped category {category:?}",
                     utc_timestamp_ms()
@@ -302,7 +306,7 @@ pub(crate) async fn handle_pressed(
     if tagged_radio {
         return;
     }
-    if state.active_session.is_none() {
+    if state.active_session.is_none() && state.capture_only.is_none() {
         ctx.audio_capture.on_ptt_release();
         return;
     }

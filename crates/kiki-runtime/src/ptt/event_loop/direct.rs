@@ -457,9 +457,7 @@ async fn run_selected(
                 }
             }
         }
-        if let Some(epoch) = take_faulted_local(&mut local, &input.epochs, state) {
-            local_capture_allowed = retire_local_radio(ctx, state, &input, epoch).await;
-        }
+        retire_faulted_local(ctx, &mut local, &input.epochs, state).await;
         if let Some(attachment) = &mut retired_output {
             attachment.settle_retiring_output(input.sink.as_ref());
             if !attachment.has_output() {
@@ -852,7 +850,7 @@ async fn run_selected(
                         state.partial_epoch = Some((input.epochs.clone(), edge.id));
                         dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
                         state.partial_epoch = None;
-                        local = Some(edge.id);
+                        local = state.capture_only.as_ref().map(|_| edge.id);
                     }
                 }
                 #[cfg(test)]
@@ -1391,19 +1389,19 @@ fn radio_access(edge: &DirectEdge) -> RadioAccess {
         .map_or(RadioAccess::Withdrawn, CommittedRadioContext::access)
 }
 
-fn take_faulted_local(
+async fn retire_faulted_local(
+    ctx: &PttEventLoopContext,
     local: &mut Option<u64>,
     epochs: &Epochs,
-    state: &PttMutableState,
-) -> Option<u64> {
-    // The edge pairs release feedback even for an unmapped TX4 press.
-    // Only an admitted TX4 session owns the capture that a fault can retire.
-    local.take_if(|epoch| epochs.faulted(*epoch)).filter(|_| {
-        state
-            .active_session
-            .as_ref()
-            .is_some_and(|session| session.claim.channel == PttTxSlot::TX4)
-    })
+    state: &mut PttMutableState,
+) {
+    if local.take_if(|epoch| epochs.faulted(*epoch)).is_some() {
+        if let Some(_claim) = state.capture_only.take() {
+            state.stop_local_capture().await;
+            let _ = ctx.audio_capture.on_ptt_release();
+            ctx.active_tx_tx.send_replace(ActiveTx::None);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1411,10 +1409,11 @@ fn take_faulted_local(
 async fn rejected_tx4_fault_cannot_retire_test_capture() {
     use super::test_support::make_test_context;
 
-    let (ctx, _handles) = make_test_context();
+    let (ctx, handles) = make_test_context();
     let mut state = PttMutableState::default();
     let epochs = Epochs::default();
     *ctx.session_owner.lock() = SessionOwner::Test(RecipientClass::ATC);
+    ctx.audio_capture.on_ptt_press();
     ctx.speech_handle
         .start_test(RecipientClass::ATC)
         .await
@@ -1423,8 +1422,12 @@ async fn rejected_tx4_fault_cannot_retire_test_capture() {
     super::press::handle_pressed(&ctx, PttTxSlot::TX4, &mut state, None).await;
     let mut local = Some(1);
     epochs.fault(1);
-    assert_eq!(take_faulted_local(&mut local, &epochs, &state), None);
+    retire_faulted_local(&ctx, &mut local, &epochs, &mut state).await;
     assert_eq!(local, None);
+    assert!(handles
+        .audio_source
+        .ptt_active
+        .load(std::sync::atomic::Ordering::Acquire));
     assert_eq!(
         ctx.speech_handle.stop_test().await,
         RecognitionResult::Fallback
@@ -2318,7 +2321,9 @@ impl Peer {
             || !self.accepts_epoch(edge.id)
             || epochs.faulted(edge.id)
             || !ctx.audio_capture.allows_capture()
-            || !matches!(*ctx.session_owner.lock(), SessionOwner::Idle)
+            // Tagged Rio media can overlap local radio finalization. It does
+            // not use the recognizer, but Desktop tests own microphone input.
+            || matches!(*ctx.session_owner.lock(), SessionOwner::Test(_))
         {
             return;
         }

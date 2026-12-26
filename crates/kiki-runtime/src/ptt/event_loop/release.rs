@@ -101,6 +101,14 @@ pub(crate) async fn handle_released(
 ) {
     let release_start = Instant::now();
 
+    if state
+        .capture_only
+        .as_ref()
+        .is_some_and(|claim| claim.channel != channel)
+    {
+        return;
+    }
+    let capture_only = state.capture_only.take();
     if let Some(ref session) = state.active_session {
         if session.claim.channel != channel {
             return;
@@ -118,7 +126,7 @@ pub(crate) async fn handle_released(
     crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, false);
 
     state.stop_local_capture().await;
-    if state.active_session.is_some() {
+    if state.active_session.is_some() || capture_only.is_some() {
         let remaining_samples = ctx.audio_capture.on_ptt_release();
         if !remaining_samples.is_empty() {
             let _ = ctx.speech_handle.push_audio_chunk_24k(&remaining_samples);

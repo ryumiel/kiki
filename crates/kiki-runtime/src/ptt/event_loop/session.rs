@@ -12,6 +12,8 @@ use super::PttTxSlot;
 #[derive(Default)]
 pub(crate) struct PttMutableState {
     pub(crate) active_session: Option<PttSession>,
+    // Local TX4 captures audio even though System has no speech grammar.
+    pub(super) capture_only: Option<PttClaim>,
     pub(crate) last_error_feedback_at: Option<Instant>,
     pub(crate) last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>>,
     pub(super) retiring_tasks: Option<Vec<JoinHandle<()>>>,

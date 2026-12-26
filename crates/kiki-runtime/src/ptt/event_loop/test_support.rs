@@ -65,6 +65,7 @@ pub(crate) fn sync_barrier(parties: usize) -> Arc<Barrier> {
 pub(crate) struct MockAudioSource {
     running: AtomicBool,
     active: AtomicBool,
+    pub(super) ptt_active: AtomicBool,
     start_should_fail: AtomicBool,
     before_start: ParkingMutex<Option<Box<dyn FnOnce() + Send>>>,
     before_press: ParkingMutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -86,6 +87,7 @@ impl MockAudioSource {
         let mock = Arc::new(Self {
             running: AtomicBool::new(false),
             active: AtomicBool::new(false),
+            ptt_active: AtomicBool::new(false),
             start_should_fail: AtomicBool::new(false),
             before_start: ParkingMutex::new(None),
             before_press: ParkingMutex::new(None),
@@ -149,6 +151,7 @@ impl AudioSource for MockAudioSource {
     }
 
     fn on_ptt_press(&self) -> Vec<i16> {
+        self.ptt_active.store(true, Ordering::Release);
         if let Some(checkpoint) = self.before_press.lock().take() {
             checkpoint();
         }
@@ -156,6 +159,7 @@ impl AudioSource for MockAudioSource {
     }
 
     fn on_ptt_release(&self) -> Vec<i16> {
+        self.ptt_active.store(false, Ordering::Release);
         vec![]
     }
 
