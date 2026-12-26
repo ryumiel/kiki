@@ -228,16 +228,32 @@ pub struct TelemetryPayload {
 #[serde(untagged)]
 pub enum IncomingMessage {
     Event(Box<DcsEvent>),
-    Response(DcsResponse),
+    Response(#[serde(deserialize_with = "deserialize_response_fallback")] DcsResponse),
+}
+
+fn deserialize_response_fallback<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<DcsResponse, D::Error> {
+    #[derive(Deserialize)]
+    struct Fallback {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        #[serde(flatten)]
+        response: DcsResponse,
+    }
+
+    // Retired events must never acknowledge a pending command, even if they
+    // also contain the fields required by an untagged response.
+    let fallback = Fallback::deserialize(deserializer)?;
+    if matches!(fallback.kind.as_deref(), Some("hello" | "telemetry")) {
+        return Err(serde::de::Error::custom("retired Export event"));
+    }
+    Ok(fallback.response)
 }
 
 impl IncomingMessage {
     pub fn parse(json: &str) -> Result<Self, serde_json::Error> {
-        if let Ok(event) = serde_json::from_str::<DcsEvent>(json) {
-            return Ok(IncomingMessage::Event(Box::new(event)));
-        }
-        let response = serde_json::from_str::<DcsResponse>(json)?;
-        Ok(IncomingMessage::Response(response))
+        serde_json::from_str(json)
     }
 }
 
@@ -312,9 +328,23 @@ mod tests {
         for json in [
             r#"{"type":"hello","version":"1.0.0","source":"dcs"}"#,
             r#"{"type":"telemetry","payload":{"mach_number":0.82}}"#,
+            r#"{"type":"hello","version":"1.0.0","id":"cmd_001","success":true}"#,
+            r#"{"type":"telemetry","payload":{"mach_number":0.82},"id":"cmd_001","success":true}"#,
         ] {
             assert!(IncomingMessage::parse(json).is_err());
         }
+    }
+
+    #[test]
+    fn tagged_and_untagged_command_responses_still_deliver() {
+        assert!(matches!(
+            IncomingMessage::parse(r#"{"id":"cmd_001","success":true}"#),
+            Ok(IncomingMessage::Response(response)) if response.id == "cmd_001" && response.success
+        ));
+        assert!(matches!(
+            IncomingMessage::parse(r#"{"type":"response","id":"cmd_002","success":true}"#),
+            Ok(IncomingMessage::Event(event)) if matches!(*event, DcsEvent::Response(_))
+        ));
     }
 
     #[test]
