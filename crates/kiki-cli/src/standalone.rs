@@ -97,8 +97,13 @@ pub fn run_config(action: ConfigAction) -> Result<(), CliError> {
 fn read_persisted_cli_settings(
     paths: &AppPaths,
 ) -> Result<(kiki_runtime::settings::Settings, bool), CliError> {
-    read_persisted_settings(&paths.root).map_err(|_| CliError::InvalidArgument {
-        message: "persisted settings unavailable".into(),
+    read_persisted_settings(&paths.root).map_err(|error| match error.code.as_str() {
+        "unsupported_settings" | "recovery_required" => {
+            kiki_runtime::SettingsError::from(error).into()
+        }
+        _ => CliError::InvalidArgument {
+            message: "persisted settings unavailable".into(),
+        },
     })
 }
 
@@ -198,6 +203,8 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
     let settings = read_persisted_cli_settings(paths);
     if matches!(&settings, Ok((_, true))) {
         eprintln!("settings.json: defaults (not persisted)");
+    } else if let Err(error) = &settings {
+        eprintln!("{error}");
     }
 
     for config_key in all_keys() {
@@ -491,7 +498,7 @@ mod tests {
 
     #[test]
     fn get_returns_none_for_missing_file() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = storage_test_directory();
         let config_dir = tmp.path().join("config");
         fs::create_dir_all(&config_dir).unwrap();
         // No settings.json exists — get_settings_from returns defaults
@@ -554,7 +561,7 @@ mod tests {
 
     #[test]
     fn get_settings_from_corrupt_file_returns_error() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = storage_test_directory();
         let config_dir = tmp.path().join("config");
         fs::create_dir_all(&config_dir).unwrap();
         fs::write(config_dir.join("settings.json"), "[1, 2, 3]").unwrap();

@@ -499,7 +499,7 @@ pub(super) fn validate_resources(
             // A malformed aircraft profile stays visible and leaves its PTT unbound.
             continue;
         }
-        let snapshot = result.map_err(|error| HeadlessStartupError::Configuration(error.code))?;
+        let snapshot = result.map_err(HeadlessStartupError::configuration)?;
         if let ConfigurationDocument::RuntimeEnvironment(values) = snapshot.document {
             network = Some((
                 NetworkConfig::from_admitted_environment(&values),
@@ -3214,8 +3214,14 @@ pub(crate) mod windows_tests {
             };
             fixture::dir(&root);
             fixture::dir(&paths.config);
-            let original = br#"{ "version":2,"audio":{"input_volume":0.6,"output_volume":0.8,"agent_volume":0.7},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"auto_detect":false},"services":{"auto_start":false,"start_on_boot":true} }"#;
-            fixture::write(&paths.config.join("settings.json"), original);
+            fixture::dir(&root.join("aircraft"));
+            fixture::dir(&root.join("aircraft/F-14"));
+            let path = root.join("aircraft/F-14/ptt-bindings.json");
+            let original = b"{}";
+            fixture::write(&path, original);
+            let resource = ConfigurationResource::AircraftBindings {
+                resource_key: "F-14".into(),
+            };
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             fixture::write(
@@ -3245,10 +3251,15 @@ pub(crate) mod windows_tests {
             let mut reported_generation = None;
             if inspect_report {
                 let report = host.configuration.prepare_migration();
-                assert_eq!(report.resources[0].status, "migrated");
-                assert_eq!(report.resources[0].durability_confirmed, Some(false));
-                assert_eq!(report.resources[0].code.as_deref(), Some("readback_failed"));
-                reported_generation = report.resources[0].generation.clone();
+                let item = report
+                    .resources
+                    .iter()
+                    .find(|r| r.resource == resource)
+                    .unwrap();
+                assert_eq!(item.status, "migrated");
+                assert_eq!(item.durability_confirmed, Some(false));
+                assert_eq!(item.code.as_deref(), Some("readback_failed"));
+                reported_generation = item.generation.clone();
                 assert!(reported_generation.is_some());
             } else {
                 let application = host
@@ -3268,7 +3279,7 @@ pub(crate) mod windows_tests {
                 );
                 drop(application);
             }
-            let installed = std::fs::read(paths.config.join("settings.json")).unwrap();
+            let installed = std::fs::read(&path).unwrap();
             assert_ne!(installed, original);
             let generation = serde_json::from_slice::<serde_json::Value>(&installed).unwrap()
                 ["_kiki_configuration"]["generation"]
@@ -3276,25 +3287,25 @@ pub(crate) mod windows_tests {
             if let Some(reported) = reported_generation {
                 assert_eq!(generation.as_str(), Some(reported.as_str()));
             }
-            assert!(host
-                .configuration
-                .read(ConfigurationResource::RuntimeSettings)
-                .is_ok());
+            assert!(host.configuration.read(resource.clone()).is_ok());
             assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(
-                    &std::fs::read(paths.config.join("settings.json")).unwrap()
-                )
-                .unwrap()["_kiki_configuration"]["generation"],
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap())
+                    .unwrap()["_kiki_configuration"]["generation"],
                 generation
             );
             assert!(host.retire().await);
             drop(host);
             let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
             let report = owner.prepare_migration();
-            assert_eq!(report.resources[0].status, "unchanged");
+            let item = report
+                .resources
+                .iter()
+                .find(|r| r.resource == resource)
+                .unwrap();
+            assert_eq!(item.status, "unchanged");
             assert!(validate_resources(&owner).is_ok());
-            assert!(owner.read(ConfigurationResource::RuntimeSettings).is_ok());
-            let after = std::fs::read(paths.config.join("settings.json")).unwrap();
+            assert!(owner.read(resource.clone()).is_ok());
+            let after = std::fs::read(&path).unwrap();
             assert_eq!(after, installed);
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&after).unwrap()["_kiki_configuration"]
@@ -3332,10 +3343,7 @@ pub(crate) mod windows_tests {
             );
             drop(retry_application);
             assert!(retry_host.retire().await);
-            assert_eq!(
-                std::fs::read(paths.config.join("settings.json")).unwrap(),
-                installed
-            );
+            assert_eq!(std::fs::read(&path).unwrap(), installed);
         }
     }
 
@@ -3909,10 +3917,14 @@ mod tests {
     async fn integration_bootstrap_withholds_flight_after_committed_migration_readback_failure() {
         let (_directory, paths) = fixture();
         let host = admit(&paths).await;
-        let path = paths.settings_file();
-        let displaced = paths.config.join("settings-committed.json");
-        let legacy = br#"{"version":2,"audio":{"input_volume":0.6,"output_volume":0.8,"agent_volume":0.7},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"auto_detect":false},"services":{"auto_start":false,"start_on_boot":true}}"#;
-        fs::write(&path, legacy).unwrap();
+        let path = paths.root.join("aircraft/F-14/ptt-bindings.json");
+        let displaced = path.with_extension("committed.json");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path.parent().unwrap())
+            .unwrap();
+        fs::write(&path, b"{}").unwrap();
         let hook_path = path.clone();
         let hook_displaced = displaced.clone();
         host.configuration
@@ -3949,16 +3961,20 @@ mod tests {
         );
         assert!(!application.ready());
         let bytes = fs::read(&displaced).unwrap();
-        assert_ne!(bytes, legacy);
         assert_eq!(
-            fs::read(paths.config.join("settings.legacy-recovery.json")).unwrap(),
-            legacy
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["format_version"],
+            1
+        );
+        assert_eq!(
+            fs::read(path.with_extension("legacy-recovery.json")).unwrap(),
+            b"{}"
         );
 
         let client = attach(&paths, None).await.unwrap();
         assert_eq!(client.attachment()["runtime_ready"], false);
+        let resource = json!({"resource":"aircraft_bindings","resource_key":"F-14"});
         assert!(client
-            .request("settings_read", json!({"resource":"runtime_settings"}))
+            .request("settings_read", resource.clone())
             .await
             .is_err());
         let repair = client
@@ -3989,11 +4005,8 @@ mod tests {
         assert!(!application.ready());
         fs::remove_dir(&path).unwrap();
         fs::rename(displaced, path).unwrap();
-        let restored = client
-            .request("settings_read", json!({"resource":"runtime_settings"}))
-            .await
-            .unwrap();
-        assert_eq!(restored["document"]["dcs"]["auto_detect"], false);
+        let restored = client.request("settings_read", resource).await.unwrap();
+        assert_eq!(restored["document"], json!({}));
         let mut state = application.0.current.lock().state.subscribe();
         tokio::time::timeout(
             Duration::from_secs(5),

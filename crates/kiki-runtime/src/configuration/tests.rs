@@ -45,6 +45,26 @@ fn vr_preview_requires_the_complete_known_draft_tree() {
     assert!(validate_vr_preview_draft(&value).is_err());
 }
 
+fn aircraft_resource() -> ConfigurationResource {
+    ConfigurationResource::AircraftBindings {
+        resource_key: "F-14".into(),
+    }
+}
+fn aircraft_report(report: &MigrationReport) -> &MigrationResourceReport {
+    report
+        .resources
+        .iter()
+        .find(|r| r.resource == aircraft_resource())
+        .unwrap()
+}
+fn current_fixture() -> Value {
+    document_value(
+        &decode(&ConfigurationResource::RuntimeSettings, None)
+            .unwrap()
+            .0,
+    )
+}
+
 #[cfg(windows)]
 fn windows_paths(root: std::path::PathBuf) -> kiki_core::paths::AppPaths {
     use kiki_core::paths::{AppMode, AppPaths};
@@ -92,9 +112,11 @@ fn killed_guarded_migration_retries_retained_original() {
     let paths = windows_paths(temp.path().join("Kiki"));
     crate::application::integration::windows_tests::fixture::dir(&paths.root);
     crate::application::integration::windows_tests::fixture::dir(&paths.config);
-    let original = serde_json::to_vec(&legacy_fixture()).unwrap();
+    crate::application::integration::windows_tests::fixture::dir(&paths.root.join("aircraft"));
+    crate::application::integration::windows_tests::fixture::dir(&paths.root.join("aircraft/F-14"));
+    let original = b"{}".to_vec();
     crate::application::integration::windows_tests::fixture::write(
-        &paths.config.join("settings.json"),
+        &paths.root.join("aircraft/F-14/ptt-bindings.json"),
         &original,
     );
     crate::application::identity::run_stopped_identity_action(
@@ -124,23 +146,33 @@ fn killed_guarded_migration_retries_retained_original() {
     child.0.kill().unwrap();
     child.0.wait().unwrap();
     assert_eq!(
-        std::fs::read(paths.config.join("settings.json")).unwrap(),
+        std::fs::read(paths.root.join("aircraft/F-14/ptt-bindings.json")).unwrap(),
         original
     );
     assert_eq!(
-        std::fs::read(paths.config.join("settings.legacy-recovery.json")).unwrap(),
+        std::fs::read(
+            paths
+                .root
+                .join("aircraft/F-14/ptt-bindings.legacy-recovery.json")
+        )
+        .unwrap(),
         original
     );
     let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
     let report = owner.prepare_migration();
-    assert_eq!(report.resources[0].status, "migrated");
-    assert_eq!(report.resources[0].durability_confirmed, Some(true));
+    assert_eq!(aircraft_report(&report).status, "migrated");
+    assert_eq!(aircraft_report(&report).durability_confirmed, Some(true));
     assert_ne!(
-        std::fs::read(paths.config.join("settings.json")).unwrap(),
+        std::fs::read(paths.root.join("aircraft/F-14/ptt-bindings.json")).unwrap(),
         original
     );
     assert_eq!(
-        std::fs::read(paths.config.join("settings.legacy-recovery.json")).unwrap(),
+        std::fs::read(
+            paths
+                .root
+                .join("aircraft/F-14/ptt-bindings.legacy-recovery.json")
+        )
+        .unwrap(),
         original
     );
 }
@@ -213,6 +245,10 @@ fn guarded_windows_migration_retains_and_reconfirms_without_replay() {
     let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
     crate::application::integration::windows_tests::fixture::write(
         &root.join("config/settings.json"),
+        &serde_json::to_vec(&current_fixture()).unwrap(),
+    );
+    crate::application::integration::windows_tests::fixture::write(
+        &root.join("config/settings.legacy-recovery.json"),
         old,
     );
     crate::application::integration::windows_tests::fixture::write(
@@ -230,9 +266,7 @@ fn guarded_windows_migration_retains_and_reconfirms_without_replay() {
         })
         .unwrap();
     let report = owner.prepare_migration();
-    assert_eq!(report.resources[0].status, "migrated");
-    assert_eq!(report.resources[0].durability_confirmed, Some(true));
-    assert!(report.resources[0].ptt_rebind_required);
+    assert_eq!(report.resources[0].status, "unchanged");
     let aircraft_report = report.resources.iter().find(|r| matches!(&r.resource, ConfigurationResource::AircraftBindings { resource_key } if resource_key == "F-14")).unwrap();
     assert_eq!(
         aircraft_report.status, "migrated",
@@ -269,7 +303,6 @@ fn guarded_windows_migration_retains_and_reconfirms_without_replay() {
     let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
     let retry = owner.prepare_migration();
     assert_eq!(retry.resources[0].status, "unchanged");
-    assert!(retry.resources[0].ptt_rebind_required);
     let aircraft_retry = retry.resources.iter().find(|r| matches!(&r.resource, ConfigurationResource::AircraftBindings { resource_key } if resource_key == "F-14")).unwrap();
     assert_eq!(aircraft_retry.status, "unchanged");
     assert_eq!(
@@ -437,7 +470,7 @@ fn invalid_authority_reports_existing_recovery_without_replay() {
 }
 
 #[test]
-fn absent_authority_with_orphan_recovery_blocks_only_preparation() {
+fn absent_authority_with_orphan_recovery_blocks_settings_reads_and_preparation() {
     let temp = storage_test_directory();
     let root = temp.path().canonicalize().unwrap();
     let owner = ConfigurationOwner::open(&root).unwrap();
@@ -471,8 +504,15 @@ fn absent_authority_with_orphan_recovery_blocks_only_preparation() {
             assert_eq!(item.code.as_deref(), Some("recovery_required"));
             assert_eq!(item.recovery_location.as_deref(), Some(recovery_path));
             assert!(item.revision.is_none());
-            assert!(owner.read(resource.clone()).unwrap().defaults);
-            assert!(read_persisted_settings(&root).unwrap().1);
+            if resource == ConfigurationResource::RuntimeSettings {
+                assert_eq!(
+                    owner.read(resource.clone()).unwrap_err().code,
+                    "recovery_required"
+                );
+                assert!(read_persisted_settings(&root).is_err());
+            } else {
+                assert!(owner.read(resource.clone()).unwrap().defaults);
+            }
             assert!(!root.join(authority_path).exists());
             assert_eq!(std::fs::read(&recovery).unwrap(), bytes);
         }
@@ -520,26 +560,28 @@ fn current_authority_reports_malformed_recovery() {
 #[test]
 fn mismatching_migration_readback_has_no_revision() {
     let root = storage_test_directory();
-    std::fs::create_dir(root.path().join("config")).unwrap();
-    let path = root.path().join("config/settings.json");
-    std::fs::write(&path, serde_json::to_vec(&legacy_fixture()).unwrap()).unwrap();
+    std::fs::create_dir_all(root.path().join("aircraft/F-14")).unwrap();
+    let path = root.path().join("aircraft/F-14/ptt-bindings.json");
+    std::fs::write(&path, b"{}").unwrap();
     let owner = ConfigurationOwner::open(root.path()).unwrap();
     let changed_path = path.clone();
     *owner.after_migration_replace.lock() = Some(Box::new(move || {
         let mut value: Value =
             serde_json::from_slice(&std::fs::read(&changed_path).unwrap()).unwrap();
-        value["audio"]["input_volume"] = serde_json::json!(0.4);
+        value["_kiki_configuration"]["generation"] = Uuid::new_v4().to_string().into();
         std::fs::write(changed_path, serde_json::to_vec(&value).unwrap()).unwrap();
     }));
     let report = owner.prepare_migration();
-    let item = &report.resources[0];
+    let item = aircraft_report(&report);
     assert_eq!(item.status, "migrated");
     assert_eq!(item.code.as_deref(), Some("readback_failed"));
     assert!(item.generation.is_some());
     assert!(item.revision.is_none());
-    let snapshot = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
-    let update = edit(&owner, &snapshot, |settings| {
-        settings.audio.rio_volume = 0.5
+    let snapshot = owner.read(aircraft_resource()).unwrap();
+    let update = owner.update(ConfigurationUpdate {
+        resource: snapshot.resource,
+        expected_revision: snapshot.revision,
+        document: snapshot.document,
     });
     assert_eq!(update.status, "committed");
 }
@@ -550,12 +592,8 @@ fn reader_waits_for_migration_observation_publication() {
     use std::sync::mpsc;
     use std::time::Duration;
     let root = storage_test_directory();
-    std::fs::create_dir(root.path().join("config")).unwrap();
-    std::fs::write(
-        root.path().join("config/settings.json"),
-        serde_json::to_vec(&legacy_fixture()).unwrap(),
-    )
-    .unwrap();
+    std::fs::create_dir_all(root.path().join("aircraft/F-14")).unwrap();
+    std::fs::write(root.path().join("aircraft/F-14/ptt-bindings.json"), b"{}").unwrap();
     let owner = Arc::new(ConfigurationOwner::open(root.path()).unwrap());
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -573,9 +611,7 @@ fn reader_waits_for_migration_observation_publication() {
     let reading = owner.clone();
     let (read_tx, read_rx) = mpsc::channel();
     let reader = std::thread::spawn(move || {
-        read_tx
-            .send(reading.read(ConfigurationResource::RuntimeSettings))
-            .unwrap();
+        read_tx.send(reading.read(aircraft_resource())).unwrap();
     });
     release_tx.send(()).unwrap();
     let report = migration.join().unwrap();
@@ -585,7 +621,7 @@ fn reader_waits_for_migration_observation_publication() {
         .unwrap();
     reader.join().unwrap();
     assert_eq!(
-        report.resources[0].revision.as_deref(),
+        aircraft_report(&report).revision.as_deref(),
         Some(snapshot.revision.as_str())
     );
 }
@@ -594,26 +630,27 @@ fn reader_waits_for_migration_observation_publication() {
 #[test]
 fn committed_migration_readback_failure_has_no_fabricated_revision() {
     let root = storage_test_directory();
-    std::fs::create_dir(root.path().join("config")).unwrap();
-    let bytes = serde_json::to_vec(&legacy_fixture()).unwrap();
-    let path = root.path().join("config/settings.json");
+    std::fs::create_dir_all(root.path().join("aircraft/F-14")).unwrap();
+    let bytes = b"{}".to_vec();
+    let path = root.path().join("aircraft/F-14/ptt-bindings.json");
     std::fs::write(&path, bytes).unwrap();
     let owner = ConfigurationOwner::open(root.path()).unwrap();
     owner
         .fail_migration_readback
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let report = owner.prepare_migration();
-    let item = &report.resources[0];
+    let item = aircraft_report(&report);
     assert_eq!(item.status, "migrated");
     assert_eq!(item.code.as_deref(), Some("readback_failed"));
     let installed = strict_json(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(item.generation, Some(generation(&installed).unwrap()));
     assert!(item.revision.is_none());
     assert_eq!(item.durability_confirmed, Some(true));
-    assert!(item.ptt_rebind_required);
-    let snapshot = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
-    let update = edit(&owner, &snapshot, |settings| {
-        settings.audio.rio_volume = 0.5
+    let snapshot = owner.read(aircraft_resource()).unwrap();
+    let update = owner.update(ConfigurationUpdate {
+        resource: snapshot.resource,
+        expected_revision: snapshot.revision,
+        document: snapshot.document,
     });
     assert_eq!(update.status, "committed");
 }
@@ -689,7 +726,7 @@ fn fifo_migration_is_bounded_and_independent() {
 
 #[cfg(unix)]
 #[test]
-fn later_recovery_mismatch_preserves_earlier_commit() {
+fn aircraft_recovery_mismatch_preserves_current_settings() {
     use std::os::unix::fs::PermissionsExt;
     let root = storage_test_directory();
     let settings_path = root.path().join("config/settings.json");
@@ -698,7 +735,7 @@ fn later_recovery_mismatch_preserves_earlier_commit() {
     std::fs::create_dir_all(aircraft_path.parent().unwrap()).unwrap();
     std::fs::write(
         &settings_path,
-        serde_json::to_vec(&legacy_fixture()).unwrap(),
+        serde_json::to_vec(&current_fixture()).unwrap(),
     )
     .unwrap();
     let original = br#"{"TX1":{"device_name":"stick","button_code":1,"display_name":"trigger"}}"#;
@@ -708,7 +745,7 @@ fn later_recovery_mismatch_preserves_earlier_commit() {
     std::fs::set_permissions(&recovery, std::fs::Permissions::from_mode(0o600)).unwrap();
     let owner = ConfigurationOwner::open(root.path()).unwrap();
     let report = owner.prepare_migration();
-    assert_eq!(report.resources[0].status, "migrated");
+    assert_eq!(report.resources[0].status, "unchanged");
     let aircraft = report
         .resources
         .iter()
@@ -725,12 +762,9 @@ fn later_recovery_mismatch_preserves_earlier_commit() {
     assert!(owner.read(ConfigurationResource::RuntimeSettings).is_ok());
 }
 
-#[cfg(unix)]
 #[test]
-fn direct_channel_spellings_retain_original_and_require_rebind() {
+fn historical_direct_channel_spellings_remain_valid_recovery() {
     for channel in ["JarvisDirect", "KikiDirect"] {
-        let root = storage_test_directory();
-        std::fs::create_dir(root.path().join("config")).unwrap();
         let mut input = legacy_fixture();
         let binding = input["ptt"]["bindings"]
             .as_object_mut()
@@ -739,40 +773,19 @@ fn direct_channel_spellings_retain_original_and_require_rebind() {
             .unwrap();
         input["ptt"]["bindings"][channel] = binding;
         let bytes = serde_json::to_vec(&input).unwrap();
-        std::fs::write(root.path().join("config/settings.json"), &bytes).unwrap();
-        let owner = ConfigurationOwner::open(root.path()).unwrap();
-        let report = owner.prepare_migration();
-        assert_eq!(report.resources[0].status, "migrated");
-        assert!(report.resources[0].ptt_rebind_required);
-        assert_eq!(
-            std::fs::read(root.path().join("config/settings.legacy-recovery.json")).unwrap(),
-            bytes
-        );
-        assert!(
-            settings(&owner.read(ConfigurationResource::RuntimeSettings).unwrap())
-                .ptt
-                .bindings
-                .is_empty()
-        );
-        drop(owner);
-        let reopened = ConfigurationOwner::open(root.path()).unwrap();
-        assert_eq!(
-            reopened.prepare_migration().resources[0].status,
-            "unchanged"
-        );
+        validate_settings_recovery(&bytes).unwrap();
     }
 }
-
 #[cfg(unix)]
 #[test]
-fn legacy_vr_f32_maximum_migrates_and_overflow_is_preserved() {
+fn v3_vr_f32_maximum_is_accepted_and_overflow_is_preserved() {
     let historical_max = serde_json::to_string(&f32::MAX).unwrap();
     assert_eq!(historical_max, "3.4028235e+38");
-    for (number, should_migrate) in [(historical_max.as_str(), true), ("3.402824e38", false)] {
+    for (number, valid) in [(historical_max.as_str(), true), ("3.402824e38", false)] {
         let root = storage_test_directory();
         let path = root.path().join("config/settings.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut value = legacy_fixture();
+        let mut value = current_fixture();
         value["vr"] = serde_json::json!({"subtitle":{"width_m":"NUMBER"},"style_overrides":{"padding_px":"NUMBER"}});
         let bytes = serde_json::to_string(&value)
             .unwrap()
@@ -781,15 +794,12 @@ fn legacy_vr_f32_maximum_migrates_and_overflow_is_preserved() {
         std::fs::write(&path, &bytes).unwrap();
         let owner = ConfigurationOwner::open(root.path()).unwrap();
         let report = owner.prepare_migration();
-        if should_migrate {
-            assert_eq!(report.resources[0].status, "migrated");
+        if valid {
+            assert_eq!(report.resources[0].status, "unchanged");
             let settings = settings(&owner.read(ConfigurationResource::RuntimeSettings).unwrap());
             assert_eq!(settings.vr.subtitle.width_m, f32::MAX);
             assert_eq!(settings.vr.style_overrides.padding_px, Some(f32::MAX));
-            assert_eq!(
-                std::fs::read(root.path().join("config/settings.legacy-recovery.json")).unwrap(),
-                bytes
-            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
         } else {
             assert_eq!(report.resources[0].status, "blocked");
             assert_eq!(std::fs::read(path).unwrap(), bytes);
@@ -803,16 +813,16 @@ fn legacy_vr_f32_maximum_migrates_and_overflow_is_preserved() {
 
 #[cfg(unix)]
 #[test]
-fn legacy_and_current_boundary_offsets_round_trip() {
+fn current_boundary_offsets_round_trip() {
     for offset in [-1.2, 1.2] {
         let root = storage_test_directory();
         let path = root.path().join("config/settings.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut value = legacy_fixture();
+        let mut value = current_fixture();
         value["vr"] = serde_json::json!({"cylinder_vertical_offset_m": offset});
         std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         let owner = ConfigurationOwner::open(root.path()).unwrap();
-        assert_eq!(owner.prepare_migration().resources[0].status, "migrated");
+        assert_eq!(owner.prepare_migration().resources[0].status, "unchanged");
         let snapshot = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
         assert_eq!(
             settings(&snapshot).vr.cylinder_vertical_offset_m,
@@ -834,19 +844,18 @@ fn legacy_and_current_boundary_offsets_round_trip() {
 #[test]
 fn unconfirmed_migration_durability_reports_committed_generation_and_revision() {
     let root = storage_test_directory();
-    let path = root.path().join("config/settings.json");
+    let path = root.path().join("aircraft/F-14/ptt-bindings.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, serde_json::to_vec(&legacy_fixture()).unwrap()).unwrap();
+    std::fs::write(&path, b"{}").unwrap();
     let owner = ConfigurationOwner::open(root.path()).unwrap();
     owner
         .unconfirm_migration_durability
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let report = owner.prepare_migration();
-    let item = &report.resources[0];
+    let item = aircraft_report(&report);
     assert_eq!(item.status, "migrated");
     assert_eq!(item.durability_confirmed, Some(false));
     assert_eq!(item.code.as_deref(), Some("durability_unconfirmed"));
-    assert!(item.ptt_rebind_required);
     let stored = strict_json(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(
         item.generation.as_ref(),
@@ -854,13 +863,7 @@ fn unconfirmed_migration_durability_reports_committed_generation_and_revision() 
     );
     assert_eq!(
         item.revision.as_deref(),
-        Some(
-            owner
-                .read(ConfigurationResource::RuntimeSettings)
-                .unwrap()
-                .revision
-                .as_str()
-        )
+        Some(owner.read(aircraft_resource()).unwrap().revision.as_str())
     );
 }
 
@@ -871,11 +874,11 @@ fn windows_audio_endpoint_settings_reopen_and_preserve_backup() {
     let mut legacy = document_value(&decode(&resource, None).unwrap().0);
     legacy["audio"]["input_device"] = serde_json::json!("Unique microphone");
     let backup = serde_json::to_vec(&legacy).unwrap();
-    let (legacy_doc, _, _) = classify_settings(&backup).unwrap();
+    let (legacy_doc, _) = decode(&resource, Some(&backup)).unwrap();
     let mut first = legacy.clone();
     first["audio"]["input_device"] = serde_json::json!({ "wasapi_endpoint_id": "{capture-id-a}" });
     let bytes = serde_json::to_vec(&first).unwrap();
-    let (reopened, _, _) = classify_settings(&bytes).unwrap();
+    let (reopened, _) = decode(&resource, Some(&bytes)).unwrap();
     assert_eq!(
         document_value(&reopened)["audio"]["input_device"],
         first["audio"]["input_device"]
@@ -887,7 +890,7 @@ fn windows_audio_endpoint_settings_reopen_and_preserve_backup() {
 
     let mut second = first;
     second["audio"]["input_device"] = serde_json::json!({ "wasapi_endpoint_id": "{capture-id-b}" });
-    let (switched, _, _) = classify_settings(&serde_json::to_vec(&second).unwrap()).unwrap();
+    let (switched, _) = decode(&resource, Some(&serde_json::to_vec(&second).unwrap())).unwrap();
     assert_eq!(changed_fields(&reopened, &switched), ["audio.input_device"]);
 
     let (restored, _) = decode(&resource, Some(&backup)).unwrap();
@@ -897,15 +900,16 @@ fn windows_audio_endpoint_settings_reopen_and_preserve_backup() {
     );
     assert!(document_value(&restored)["audio"]["output_device"].is_null());
     second["audio"]["input_device"]["wasapi_endpoint_id"] = serde_json::json!("");
-    assert!(classify_settings(&serde_json::to_vec(&second).unwrap()).is_err());
+    assert!(decode(&resource, Some(&serde_json::to_vec(&second).unwrap())).is_err());
 }
 
 #[test]
-fn raw_legacy_numeric_bounds_and_string_values() {
-    let mut value = legacy_fixture();
+fn raw_v3_numeric_bounds_and_string_values() {
+    let resource = ConfigurationResource::RuntimeSettings;
+    let mut value = current_fixture();
     value["audio"]["input_volume"] = serde_json::json!(1.0);
     value["audio"]["input_device"] = serde_json::json!("inf");
-    let (doc, _, _) = classify_settings(&serde_json::to_vec(&value).unwrap()).unwrap();
+    let (doc, _) = decode(&resource, Some(&serde_json::to_vec(&value).unwrap())).unwrap();
     let ConfigurationDocument::RuntimeSettings(settings) = doc else {
         panic!("settings")
     };
@@ -1085,62 +1089,6 @@ fn edit(
         document: ConfigurationDocument::RuntimeSettings(Box::new(settings)),
     })
 }
-#[cfg(unix)]
-#[test]
-fn preparation_retains_v2_and_never_replays_it() {
-    let root = storage_test_directory();
-    let owner = ConfigurationOwner::open(root.path()).unwrap();
-    let path = root.path().join("config/settings.json");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let old = br#"{ "version":2,"audio":{"input_volume":0.6,"output_volume":0.8,"agent_volume":0.7},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"auto_detect":false},"services":{"auto_start":false,"start_on_boot":true} }"#;
-    std::fs::write(&path, old).unwrap();
-    let report = owner.prepare_migration();
-    let item = report
-        .resources
-        .iter()
-        .find(|r| r.resource == ConfigurationResource::RuntimeSettings)
-        .unwrap();
-    assert_eq!(item.status, "migrated");
-    assert_eq!(item.code.as_deref(), Some("ptt_rebind_required"));
-    assert_eq!(
-        std::fs::read(root.path().join("config/settings.legacy-recovery.json")).unwrap(),
-        old
-    );
-    let snapshot = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
-    let settings = settings(&snapshot);
-    assert_eq!(settings.audio.rio_volume, 0.7);
-    assert!(settings.ptt.bindings.is_empty());
-    let bytes = std::fs::read(&path).unwrap();
-    drop(owner);
-    let owner = ConfigurationOwner::open(root.path()).unwrap();
-    let retry = owner.prepare_migration();
-    let item = &retry.resources[0];
-    assert_eq!(item.status, "unchanged");
-    assert!(item.ptt_rebind_required);
-    assert_eq!(item.code.as_deref(), Some("ptt_rebind_required"));
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    let snapshot = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
-    let update = edit(&owner, &snapshot, |settings| {
-        settings.ptt.bindings.insert(
-            PttTxSlot::TX1,
-            PttBindingConfig {
-                device_uuid: None,
-                device_name: "stick".into(),
-                button_code: 4,
-                display_name: "trigger".into(),
-            },
-        );
-    });
-    assert_eq!(update.status, "committed");
-    let rebound = owner.prepare_migration();
-    assert_eq!(rebound.resources[0].status, "unchanged");
-    assert!(!rebound.resources[0].ptt_rebind_required);
-    assert!(rebound.resources[0].code.is_none());
-    assert_eq!(
-        std::fs::read(root.path().join("config/settings.legacy-recovery.json")).unwrap(),
-        old
-    );
-}
 #[test]
 fn preparation_blocks_nested_duplicates_before_copy() {
     let root = storage_test_directory();
@@ -1155,32 +1103,6 @@ fn preparation_blocks_nested_duplicates_before_copy() {
         .path()
         .join("config/settings.legacy-recovery.json")
         .exists());
-}
-#[cfg(unix)]
-#[test]
-fn recognized_empty_legacy_binding_forms_convert_without_rebind() {
-    for (version, binding) in [(1, None), (1, Some(Value::Null)), (2, None)] {
-        let root = storage_test_directory();
-        let owner = ConfigurationOwner::open(root.path()).unwrap();
-        let mut v = legacy_fixture();
-        v["version"] = version.into();
-        v["ptt"].as_object_mut().unwrap().remove("bindings");
-        if let Some(binding) = binding {
-            v["ptt"]["binding"] = binding;
-        }
-        let path = root.path().join("config/settings.json");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
-        let report = owner.prepare_migration();
-        assert_eq!(report.resources[0].status, "migrated");
-        assert!(!report.resources[0].ptt_rebind_required);
-        assert!(
-            settings(&owner.read(ConfigurationResource::RuntimeSettings).unwrap())
-                .ptt
-                .bindings
-                .is_empty()
-        );
-    }
 }
 #[test]
 fn v3_binding_map_and_generation_are_not_rewritten() {
@@ -1212,69 +1134,43 @@ fn v3_binding_map_and_generation_are_not_rewritten() {
 }
 #[cfg(unix)]
 #[test]
-fn absent_version_v1_preserves_fields_and_reports_rebind() {
-    let root = storage_test_directory();
-    let owner = ConfigurationOwner::open(root.path()).unwrap();
-    let mut v = legacy_fixture();
-    v.as_object_mut().unwrap().remove("version");
-    v["ptt"] =
-        serde_json::json!({"enabled":false,"binding":{"binding_type":"keyboard","key":"F1"}});
-    v["vr"] = serde_json::json!({"subtitle":{"width_m":1.25},"earcons":{"volume":0.4},"accessibility":{"shape_coding":true}});
-    v["speech_session_timeout_secs"] = 45.into();
-    let bytes = serde_json::to_vec(&v).unwrap();
-    let path = root.path().join("config/settings.json");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, &bytes).unwrap();
-    let report = owner.prepare_migration();
-    assert_eq!(report.resources[0].status, "migrated");
-    assert!(report.resources[0].ptt_rebind_required);
-    let s = settings(&owner.read(ConfigurationResource::RuntimeSettings).unwrap());
-    assert!(!s.ptt.enabled);
-    assert_eq!(
-        s.audio
-            .input_device
-            .as_ref()
-            .map(|device| device.configured_value()),
-        Some("mic")
-    );
-    assert_eq!(s.vr.subtitle.width_m, 1.25);
-    assert!(s.vr.accessibility.shape_coding);
-    assert_eq!(s.speech_session_timeout_secs, 45);
-    assert_eq!(
-        std::fs::read(root.path().join("config/settings.legacy-recovery.json")).unwrap(),
-        bytes
-    );
-}
-#[cfg(unix)]
-#[test]
 fn interruption_after_retention_retries_without_replacing_early() {
     let root = storage_test_directory();
     let owner = ConfigurationOwner::open(root.path()).unwrap();
-    let path = root.path().join("config/settings.json");
+    let path = root.path().join("aircraft/F-14/ptt-bindings.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let bytes = serde_json::to_vec(&legacy_fixture()).unwrap();
+    let bytes = b"{}".to_vec();
     std::fs::write(&path, &bytes).unwrap();
     owner
         .fail_next_commit
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(owner.prepare_migration().resources[0].status, "blocked");
+    assert_eq!(
+        aircraft_report(&owner.prepare_migration()).status,
+        "blocked"
+    );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert_eq!(
-        std::fs::read(root.path().join("config/settings.legacy-recovery.json")).unwrap(),
+        std::fs::read(
+            root.path()
+                .join("aircraft/F-14/ptt-bindings.legacy-recovery.json")
+        )
+        .unwrap(),
         bytes
     );
     use std::os::unix::fs::PermissionsExt;
-    let recovery = root.path().join("config/settings.legacy-recovery.json");
+    let recovery = root
+        .path()
+        .join("aircraft/F-14/ptt-bindings.legacy-recovery.json");
     std::fs::set_permissions(&recovery, std::fs::Permissions::from_mode(0o400)).unwrap();
     let retry = owner.prepare_migration();
-    assert_eq!(retry.resources[0].status, "migrated");
+    assert_eq!(aircraft_report(&retry).status, "migrated");
     assert_eq!(std::fs::read(&recovery).unwrap(), bytes);
     assert_eq!(
         std::fs::metadata(recovery).unwrap().permissions().mode() & 0o777,
         0o400
     );
-    assert!(retry.resources[0].generation.is_some());
-    assert!(retry.resources[0].revision.is_some());
+    assert!(aircraft_report(&retry).generation.is_some());
+    assert!(aircraft_report(&retry).revision.is_some());
 }
 #[test]
 fn mismatched_recovery_blocks_and_keeps_both_inputs() {
@@ -1449,6 +1345,7 @@ fn preparation_rejects_each_unclassified_or_invalid_family() {
         let path = root.path().join("config/settings.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let original = serde_json::to_vec(&v).unwrap();
+        assert!(validate_settings_recovery(&original).is_err());
         std::fs::write(&path, &original).unwrap();
         assert_eq!(
             owner.prepare_migration().resources[0].status,
@@ -1512,6 +1409,7 @@ fn preparation_blocks_struct_sequences_before_retention() {
         let path = root.path().join("config/settings.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let original = serde_json::to_vec(&value).unwrap();
+        assert!(validate_settings_recovery(&original).is_err());
         std::fs::write(&path, &original).unwrap();
         let status = owner.prepare_migration().resources[0].status.clone();
         outcomes.push((
@@ -1590,16 +1488,17 @@ fn preparation_preserves_historical_capability_stream_spellings() {
 fn blocked_resource_does_not_undo_independent_commit() {
     let root = storage_test_directory();
     let owner = ConfigurationOwner::open(root.path()).unwrap();
-    let path = root.path().join("config/settings.json");
+    let path = root.path().join("aircraft/F-14/ptt-bindings.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, serde_json::to_vec(&legacy_fixture()).unwrap()).unwrap();
+    std::fs::write(&path, b"{}").unwrap();
+    std::fs::create_dir_all(root.path().join("config")).unwrap();
     let env = b"CORE_HTTP_PORT=not-a-port\n";
     std::fs::write(root.path().join("config/.env"), env).unwrap();
     let report = owner.prepare_migration();
-    assert_eq!(report.resources[0].status, "migrated");
+    assert_eq!(aircraft_report(&report).status, "migrated");
     assert_eq!(report.resources[1].status, "blocked");
     assert_eq!(std::fs::read(root.path().join("config/.env")).unwrap(), env);
-    assert!(owner.read(ConfigurationResource::RuntimeSettings).is_ok());
+    assert!(owner.read(aircraft_resource()).is_ok());
 }
 #[test]
 fn two_editors_and_non_ui_writer_reject_stale_without_changes() {

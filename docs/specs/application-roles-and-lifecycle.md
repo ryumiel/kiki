@@ -110,13 +110,19 @@ provide one process-lifetime root lock and serialized resource admission for bot
 settings hosts, desktop shortcuts, automatic aircraft persistence, headless and
 explicit offline CLI. UI adapters use an already active owner. Observing a
 disconnected shell never creates a runtime owner. CLI settings inspection reads
-the guarded persisted file without acquiring writer custody. It can display
-recognized legacy settings in memory and labels defaults for an absent file.
-Invalid or unsafe persisted settings are unavailable.
+the guarded persisted files without acquiring writer custody.
+
+Only version 3 is supported for `config/settings.json`. CLI inspection and
+startup, Headless and Integration use defaults only when both settings and
+their recovery file are absent. For v1, v2 or an omitted version, they report
+that support has ended and v3 initialization is required. Invalid or unsafe
+settings also block startup and edits. A failed read never enables DCS
+auto-detection. Stop all writers and preserve the original files separately
+before initializing fresh settings or restoring a verified v3 copy.
 
 Reads never convert or copy files. The explicit owner preparation operation
 classifies the fixed settings, environment and catalog-recognized aircraft
-resources before making independent conversions. It reports each resource
+resources before converting eligible aircraft bindings. It reports each resource
 outcome. Product startup and local transport binding have separate admission
 requirements.
 
@@ -130,22 +136,21 @@ first commit. Corrupt/newer/malformed input remains intact and blocks that
 resource's writes. Failed precommit leaves bytes/revision unchanged; diagnostics
 or application failure after replacement retain committed status.
 
-Preparation keeps classified nonsecret settings and aircraft originals in
-`config/settings.legacy-recovery.json` and
-`aircraft/<id>/ptt-bindings.legacy-recovery.json` before replacing either
-authority file. Matching recovery permits retry once its durability is confirmed.
+Preparation keeps classified aircraft originals in
+`aircraft/<id>/ptt-bindings.legacy-recovery.json` before replacing aircraft
+bindings. Matching recovery permits retry once its durability is confirmed.
 Unsafe or invalid recovery requires explicit repair. When authority is absent or
 invalid and a recovery entry exists, preparation blocks and reports its fixed
 location for manual repair. It preserves the entry and leaves authority as found.
-Read-only inspection still reports defaults for absent authority. Valid older
-recovery beside converted authority is retained without replay. The environment
-file stays in its existing custody without a backup copy.
+An existing valid `config/settings.legacy-recovery.json` beside valid v3 settings
+is retained without replay. With missing settings, that recovery entry requires
+manual repair and blocks inspection, startup and edits. No settings conversion
+or recovery copy is created. The environment file stays in its existing custody
+without a backup copy.
 
 A committed migration reports its installed generation even if durability or
 readback could not be confirmed. A missing migration revision means a later
-successful read is needed to obtain an editor token. Incompatible old PTT
-bindings are retained in recovery and require rebinding. A retry still reports
-that need while the current TX map is empty. **Downgrade is unsafe.** Older
+successful read is needed to obtain an editor token. **Downgrade is unsafe.** Older
 binaries do not honor the root lock or decode the aircraft
 envelope and may overwrite it as though it were absent.
 
@@ -177,8 +182,8 @@ Integration labels role-safe defaults when the local owner confirms that no
 settings have been saved for the resource. Settings shows the confirmed
 outcome of explicit saves. When application
 details cannot be read, Settings shows that failure alongside any confirmed
-save result and offers a reload to check the current state. Supported older
-settings have one migration owner and recoverable retained input. Corrupt/newer unsupported
+save result and offers a reload to check the current state. Supported aircraft
+migrations have one owner and recoverable retained input. Corrupt or unsupported
 settings remain intact and block affected writes rather than being overwritten
 with defaults. Recovery identifies the authoritative copy and handles superseded
 sensitive copies without intentional credential duplication or silent reader

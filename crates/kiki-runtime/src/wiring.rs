@@ -1107,10 +1107,7 @@ impl RuntimeWiring {
             .unwrap_or_else(|| std::path::PathBuf::from(".env"));
         let session_dir = app_paths.as_ref().map(|p| p.sessions.clone());
         let data_dir = app_paths.as_ref().map(|p| p.root.clone());
-        let settings = resources
-            .integration
-            .then(|| read_startup_settings(&configuration_owner))
-            .transpose()?;
+        let settings = read_startup_settings(&configuration_owner)?;
         let bootstrap = Self::build_stage_bootstrap(
             &rt,
             session_dir.clone(),
@@ -1118,7 +1115,7 @@ impl RuntimeWiring {
             network,
             listeners,
             &mut resources.core,
-            settings.as_ref(),
+            &settings,
         );
 
         // ── Stage CONTEXT — Workspace and Model Context ─────────────
@@ -1147,7 +1144,7 @@ impl RuntimeWiring {
             &rt,
             resources,
             #[cfg(all(windows, feature = "audio-hardware"))]
-            settings.as_ref().map(|settings| &settings.audio),
+            resources.integration.then_some(&settings.audio),
             #[cfg(feature = "audio-hardware")]
             acquire_mixer,
         )?;
@@ -1177,7 +1174,7 @@ impl RuntimeWiring {
         let speech_pipeline = Self::build_stage_speech_pipeline(
             &context.intent_dir,
             &services.audio_capture,
-            (&model, settings.as_ref()),
+            (&model, &settings),
             resources,
         )?;
 
@@ -1276,7 +1273,7 @@ impl RuntimeWiring {
         network: NetworkConfig,
         listeners: Option<CriticalListeners>,
         resources: &mut Option<CoreResources>,
-        settings: Option<&crate::settings::Settings>,
+        settings: &crate::settings::Settings,
     ) -> BootstrapStageOutputs {
         // The Windows child supplies the guarded fake through its listeners.
         // On other platforms this network-only child needs no VAICOM transport.
@@ -1291,26 +1288,11 @@ impl RuntimeWiring {
         let (dcs_bios_dir, dcs_install_dir) = if isolated_desktop {
             (None, None)
         } else {
-            let compatibility_settings;
-            let settings = match settings {
-                Some(settings) => Some(settings),
-                None => {
-                    compatibility_settings = crate::settings::get_settings()
-                        .inspect_err(|error| {
-                            log::warn!("Failed to load settings for DCS-BIOS resolution: {error}")
-                        })
-                        .ok();
-                    compatibility_settings.as_ref()
-                }
-            };
-            let (saved_games_path, auto_detect) = settings
-                .as_ref()
-                .map(|s| (s.dcs.saved_games_path.clone(), s.dcs.auto_detect))
-                .unwrap_or((None, true));
-            let bios = kiki_dcs::resolve_dcs_bios_dir(saved_games_path.as_deref(), auto_detect);
-            let install = settings
-                .and_then(|s| s.dcs.install_path.as_ref())
-                .map(Into::into);
+            let bios = kiki_dcs::resolve_dcs_bios_dir(
+                settings.dcs.saved_games_path.as_deref(),
+                settings.dcs.auto_detect,
+            );
+            let install = settings.dcs.install_path.as_ref().map(Into::into);
             (bios, install)
         };
         let (runtime_handles, critical) = rt.block_on(async {
@@ -1506,10 +1488,10 @@ impl RuntimeWiring {
     fn build_stage_speech_pipeline(
         intent_dir: &Path,
         audio_capture: &Arc<AudioCapture>,
-        configuration: (&str, Option<&crate::settings::Settings>),
+        configuration: (&str, &crate::settings::Settings),
         resources: &mut HeadlessResources,
     ) -> Result<SpeechPipelineStageOutputs, WiringError> {
-        let (model_path, settings) = configuration;
+        let (model_path, saved_settings) = configuration;
         let catalog = Arc::new(IntentCatalog::load(intent_dir)?);
         let intent_catalog = Arc::clone(&catalog);
         let tokens = GrammarTokens::load(intent_dir)?;
@@ -1545,18 +1527,6 @@ impl RuntimeWiring {
             false
         };
 
-        let compatibility_settings;
-        let saved_settings = match settings {
-            Some(settings) => settings,
-            None => {
-                compatibility_settings = crate::settings::get_settings()
-                    .inspect_err(|error| {
-                        log::warn!("[settings] failed to load settings; using defaults: {error}")
-                    })
-                    .unwrap_or_default();
-                &compatibility_settings
-            }
-        };
         let confidence_threshold =
             crate::settings::resolve_speech_confidence_threshold(saved_settings);
 
@@ -4506,7 +4476,7 @@ mod tests {
             &capture,
             (
                 &kiki_speech::resolve_model_path(&workspace, &env_file),
-                None,
+                &crate::settings::Settings::default(),
             ),
             &mut resources,
         )
@@ -4537,7 +4507,7 @@ mod tests {
             &capture,
             (
                 &kiki_speech::resolve_model_path(&workspace, &env_file),
-                None,
+                &crate::settings::Settings::default(),
             ),
             &mut HeadlessResources::default(),
         )
@@ -5129,7 +5099,7 @@ mod tests {
             threaded.clone(),
             Some(listeners),
             &mut None,
-            Some(&settings),
+            &settings,
         );
 
         assert_eq!(

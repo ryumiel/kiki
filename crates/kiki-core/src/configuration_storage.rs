@@ -232,8 +232,14 @@ fn private_options() -> OpenOptions {
     options
 }
 
-// Fixed persisted inspection does not acquire custody or create the root.
-pub fn read_persisted_settings(root: &Path) -> Result<Option<Vec<u8>>, StorageError> {
+#[derive(Debug, Default)]
+pub struct PersistedSettings {
+    pub authority: Option<Vec<u8>>,
+    pub recovery: Option<Vec<u8>>,
+}
+
+/// Inspect both fixed names without acquiring custody or creating the root.
+pub fn read_persisted_settings(root: &Path) -> Result<PersistedSettings, StorageError> {
     let root = if root.is_absolute() {
         root.to_path_buf()
     } else {
@@ -243,14 +249,20 @@ pub fn read_persisted_settings(root: &Path) -> Result<Option<Vec<u8>>, StorageEr
     };
     protection::validate_inspection_ancestry(&root)?;
     match fs::symlink_metadata(&root) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(PersistedSettings::default()),
         Err(e) => return Err(StorageError::Io(e)),
         Ok(m) if !m.is_dir() || m.file_type().is_symlink() => return Err(StorageError::UnsafePath),
         Ok(_) => (),
     }
     let root = root.canonicalize().map_err(StorageError::Io)?;
     protection::validate_namespace(&root)?;
-    read_regular(&root, Path::new("config/settings.json"))
+    let recovery = guarded_path(&root, &RecoveryResource::Settings.relative_path()?)?;
+    Ok(PersistedSettings {
+        authority: read_regular(&root, Path::new("config/settings.json"))?,
+        recovery: open_private_recovery(&recovery)?
+            .map(read_bytes)
+            .transpose()?,
+    })
 }
 
 fn guarded_path(root: &Path, relative: &Path) -> Result<PathBuf, StorageError> {
@@ -722,9 +734,13 @@ mod tests {
             read_persisted_settings(&link.join("missing")),
             Err(StorageError::UnsafePath)
         ));
-        assert!(read_persisted_settings(&actual).unwrap().is_none());
+        assert!(read_persisted_settings(&actual)
+            .unwrap()
+            .authority
+            .is_none());
         assert!(read_persisted_settings(&base.join("missing/tail"))
             .unwrap()
+            .authority
             .is_none());
     }
 

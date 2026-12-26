@@ -1,5 +1,6 @@
 //! Integration configuration authority. All resource mutations share root custody,
 //! revision admission and commit; neither a UI nor a CLI owns writable files.
+#[cfg(test)]
 use crate::ptt::PttTxSlot;
 use crate::settings::{PttBindingConfig, Settings, VrSettingsCompat};
 use kiki_core::configuration_storage::{
@@ -29,11 +30,22 @@ pub(crate) fn is_pending_startup_ptt(field: &FieldApplication) -> bool {
         )
 }
 
+const UNSUPPORTED_SETTINGS: &str = "unsupported_settings";
+
+pub(crate) fn settings_diagnostic(code: &str) -> Option<&'static str> {
+    match code {
+        UNSUPPORTED_SETTINGS => Some("Support for v1, v2 and unversioned settings has ended; initialization of v3 settings is required"),
+        "recovery_required" => Some("recovery_required: preserve the existing files and repair the configuration before retrying"),
+        _ => None,
+    }
+}
+
 impl From<ConfigurationError> for crate::SettingsError {
     fn from(error: ConfigurationError) -> Self {
         Self::ValueParse {
             key: "configuration".into(),
-            message: error.to_string(),
+            message: settings_diagnostic(&error.code)
+                .map_or_else(|| error.to_string(), String::from),
         }
     }
 }
@@ -95,7 +107,6 @@ pub struct MigrationResourceReport {
     pub generation: Option<String>,
     pub durability_confirmed: Option<bool>,
     pub recovery_location: Option<String>,
-    pub ptt_rebind_required: bool,
 }
 
 // Parse objects before constructing Value so no duplicate key can disappear.
@@ -164,13 +175,6 @@ fn strict_json(bytes: &[u8]) -> Result<Value, ConfigurationError> {
     serde_json::from_slice::<StrictValue>(bytes)
         .map(|v| v.0)
         .map_err(|_| ConfigurationError::new("invalid_request"))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyBinding {
-    binding_type: String,
-    key: String,
 }
 
 pub(crate) fn valid_ptt_binding_fields(
@@ -280,9 +284,9 @@ fn validate_raw_vr_numbers(value: &Value, current: bool) -> Result<(), Configura
     Ok(())
 }
 
-fn classify_settings(
-    bytes: &[u8],
-) -> Result<(ConfigurationDocument, bool, bool), ConfigurationError> {
+// A retained original is evidence only. Validate its historical shape without
+// ever returning settings, copying bindings, or making it a write candidate.
+fn validate_settings_recovery(bytes: &[u8]) -> Result<(), ConfigurationError> {
     let invalid = || ConfigurationError::new("invalid_request");
     let mut value = strict_json(bytes)?;
     generation(&value)?;
@@ -292,7 +296,7 @@ fn classify_settings(
         None => 1,
         Some(v) => v
             .as_u64()
-            .filter(|n| (1..=3).contains(n))
+            .filter(|n| (1..=2).contains(n))
             .ok_or_else(invalid)?,
     };
     let audio = object
@@ -305,32 +309,25 @@ fn classify_settings(
     if let Some(v) = audio.remove("agent_volume") {
         audio.insert("rio_volume".into(), v);
     }
-    if version == 3 {
-        let (doc, _) = decode(&ConfigurationResource::RuntimeSettings, Some(bytes))?;
-        return Ok((doc, false, false));
-    }
     let ptt = object
         .get_mut("ptt")
         .and_then(Value::as_object_mut)
         .ok_or_else(invalid)?;
-    let mut rebind = false;
     if version == 1 {
         if ptt.contains_key("bindings") {
             return Err(invalid());
         }
-        if let Some(v) = ptt.remove("binding") {
-            if !v.is_null() {
-                if !v.is_object() {
-                    return Err(invalid());
-                }
-                let binding: LegacyBinding = serde_json::from_value(v).map_err(|_| invalid())?;
-                if !["keyboard", "mouse", "gamepad"].contains(&binding.binding_type.as_str())
-                    || binding.key.is_empty()
-                    || binding.key.len() > 256
-                {
-                    return Err(invalid());
-                }
-                rebind = true;
+        if let Some(v) = ptt.remove("binding").filter(|v| !v.is_null()) {
+            if v.as_object().is_none_or(|obj| obj.len() != 2)
+                || !matches!(
+                    v["binding_type"].as_str(),
+                    Some("keyboard" | "mouse" | "gamepad")
+                )
+                || v["key"]
+                    .as_str()
+                    .is_none_or(|key| key.is_empty() || key.len() > 256)
+            {
+                return Err(invalid());
             }
         }
     } else {
@@ -364,41 +361,52 @@ fn classify_settings(
                     binding,
                     &serde_json::to_value(&parsed).map_err(|_| invalid())?,
                 )?;
-                let one = ConfigurationDocument::AircraftBindings(
-                    [(PttTxSlot::TX1, parsed)].into_iter().collect(),
-                );
-                validate(
-                    &ConfigurationResource::AircraftBindings {
-                        resource_key: "F-14".into(),
-                    },
-                    &one,
-                    None,
-                )?;
-                rebind = true;
+                if !valid_ptt_binding_fields(
+                    &parsed.device_name,
+                    &parsed.display_name,
+                    parsed.device_uuid.as_deref(),
+                ) {
+                    return Err(invalid());
+                }
             }
         }
     }
-    ptt.insert("bindings".into(), serde_json::json!({}));
-    object.insert("version".into(), 3.into());
+    object.entry("version").or_insert(version.into());
     validate_raw_settings_numbers(&value, false)?;
     let settings: Settings = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
-    let doc = ConfigurationDocument::RuntimeSettings(Box::new(settings));
-    reject_unknown(&value, &document_value(&doc))?;
-    validate(&ConfigurationResource::RuntimeSettings, &doc, None)?;
-    Ok((doc, true, rebind))
+    reject_unknown(
+        &value,
+        &serde_json::to_value(&settings).map_err(|_| invalid())?,
+    )?;
+    validate_settings_fields(&settings)
+}
+
+fn check_settings_recovery(
+    authority: Option<&[u8]>,
+    recovery: Option<&[u8]>,
+) -> Result<(), ConfigurationError> {
+    if let Some(bytes) = recovery {
+        if authority.is_none() || validate_settings_recovery(bytes).is_err() {
+            return Err(ConfigurationError::new("recovery_required"));
+        }
+    }
+    Ok(())
 }
 
 /// Inspect fixed persisted settings without acquiring writer custody.
 pub fn read_persisted_settings(root: &Path) -> Result<(Settings, bool), ConfigurationError> {
-    let bytes = kiki_core::configuration_storage::read_persisted_settings(root)
+    let files = kiki_core::configuration_storage::read_persisted_settings(root)
         .map_err(|_| ConfigurationError::new("unavailable"))?;
-    let defaults = bytes.is_none();
-    let document = match bytes.as_deref() {
-        Some(bytes) => classify_settings(bytes)?.0,
-        None => decode(&ConfigurationResource::RuntimeSettings, None)?.0,
-    };
+    let bytes = files.authority.as_deref();
+    let settings = decode_settings(bytes)?;
+    check_settings_recovery(bytes, files.recovery.as_deref())?;
+    Ok((settings, bytes.is_none()))
+}
+
+pub(crate) fn decode_settings(bytes: Option<&[u8]>) -> Result<Settings, ConfigurationError> {
+    let (document, _) = decode(&ConfigurationResource::RuntimeSettings, bytes)?;
     match document {
-        ConfigurationDocument::RuntimeSettings(settings) => Ok((*settings, defaults)),
+        ConfigurationDocument::RuntimeSettings(settings) => Ok(*settings),
         _ => unreachable!(),
     }
 }
@@ -658,15 +666,8 @@ impl ConfigurationOwner {
             hook();
         }
         match current {
-            ConfigurationDocument::RuntimeSettings(settings) => {
-                let (_, legacy, rebind) = classify_settings(&bytes).map_err(|_| required())?;
-                if !legacy {
-                    return Err(required());
-                }
-                if rebind && settings.ptt.bindings.is_empty() {
-                    report.ptt_rebind_required = true;
-                    report.code = Some("ptt_rebind_required".into());
-                }
+            ConfigurationDocument::RuntimeSettings(_) => {
+                validate_settings_recovery(&bytes).map_err(|_| required())?;
             }
             ConfigurationDocument::AircraftBindings(_) => {
                 if !strict_json(&bytes).is_ok_and(|value| value.get("format_version").is_none())
@@ -729,7 +730,6 @@ impl ConfigurationOwner {
                 generation: None,
                 durability_confirmed: None,
                 recovery_location: None,
-                ptt_rebind_required: false,
             };
             let parsed = self
                 .storage
@@ -747,12 +747,14 @@ impl ConfigurationOwner {
                         report.code = Some("defaults".into());
                         return Ok(None);
                     };
-                    let (document, migrate, rebind) = match &resource {
-                        ConfigurationResource::RuntimeSettings => classify_settings(&bytes)?,
+                    let (document, migrate) = match &resource {
+                        ConfigurationResource::RuntimeSettings => {
+                            (decode(&resource, Some(&bytes))?.0, false)
+                        }
                         ConfigurationResource::AircraftBindings { .. } => {
                             let value = strict_json(&bytes)?;
                             let (doc, _) = decode(&resource, Some(&bytes))?;
-                            (doc, value.get("format_version").is_none(), false)
+                            (doc, value.get("format_version").is_none())
                         }
                         ConfigurationResource::RuntimeEnvironment => {
                             decode(&resource, Some(&bytes))?;
@@ -763,11 +765,11 @@ impl ConfigurationOwner {
                     if !migrate {
                         self.inspect_consumed_recovery(&document, &bytes, &mut report)?;
                     }
-                    Ok(migrate.then_some((bytes, document, rebind)))
+                    Ok(migrate.then_some((bytes, document)))
                 });
             match parsed {
                 Ok(candidate) => candidates.push((report, candidate)),
-                Err(_) => {
+                Err(error) => {
                     report.status = "blocked".into();
                     if report.recovery_location.is_none() {
                         report.recovery_location = self
@@ -776,7 +778,9 @@ impl ConfigurationOwner {
                             .flatten();
                     }
                     report.code = Some(
-                        if report.recovery_location.is_some() {
+                        if error.code == UNSUPPORTED_SETTINGS {
+                            UNSUPPORTED_SETTINGS
+                        } else if report.recovery_location.is_some() {
                             "recovery_required"
                         } else {
                             "invalid_resource"
@@ -788,7 +792,7 @@ impl ConfigurationOwner {
             }
         }
         for (report, candidate) in &mut candidates {
-            let Some((original, document, rebind)) = candidate else {
+            let Some((original, document)) = candidate else {
                 continue;
             };
             let relative = Self::relative(&report.resource).expect("validated resource");
@@ -869,13 +873,10 @@ impl ConfigurationOwner {
                     }
                     report.status = "migrated".into();
                     report.durability_confirmed = Some(durable);
-                    report.ptt_rebind_required = *rebind;
                     report.code = if report.revision.is_none() {
                         Some("readback_failed".into())
                     } else if !durable {
                         Some("durability_unconfirmed".into())
-                    } else if *rebind {
-                        Some("ptt_rebind_required".into())
                     } else {
                         None
                     };
@@ -941,6 +942,13 @@ impl ConfigurationOwner {
             .map_err(|_| ConfigurationError::new("unavailable"))?;
         let identity = self.identity(&self.storage.path(&relative).map_err(storage_error)?);
         let (document, generation) = decode(resource, bytes.as_deref())?;
+        if matches!(resource, ConfigurationResource::RuntimeSettings) {
+            let recovery = self
+                .storage
+                .read_legacy_recovery(RecoveryResource::Settings)
+                .map_err(|_| ConfigurationError::new("recovery_required"))?;
+            check_settings_recovery(bytes.as_deref(), recovery.as_deref())?;
+        }
         let observation = state
             .observations
             .entry(resource.clone())
@@ -1527,6 +1535,14 @@ fn decode(
                 })
                 .map_err(|_| invalid())?,
             };
+            let object = value.as_object().ok_or_else(invalid)?;
+            match object.get("version").map(Value::as_u64) {
+                None | Some(Some(1 | 2)) => {
+                    return Err(ConfigurationError::new(UNSUPPORTED_SETTINGS))
+                }
+                Some(Some(3)) => (),
+                _ => return Err(invalid()),
+            }
             let generation = generation(&value)?;
             if let Some(audio) = value.get_mut("audio").and_then(Value::as_object_mut) {
                 if audio.contains_key("agent_volume") && audio.contains_key("rio_volume") {
@@ -1544,9 +1560,6 @@ fn decode(
             validate_raw_settings_numbers(&value, true)?;
             let settings: Settings =
                 serde_json::from_value(value.clone()).map_err(|_| invalid())?;
-            if settings.version != 3 {
-                return Err(invalid());
-            }
             let doc = ConfigurationDocument::RuntimeSettings(Box::new(settings));
             validate(resource, &doc, None)?;
             // Unknown stored fields must not disappear during a subsequent edit.
@@ -1785,6 +1798,26 @@ fn validate_vr_fields(vr: &VrSettingsCompat) -> Result<(), ConfigurationError> {
     Ok(())
 }
 
+fn validate_settings_fields(s: &Settings) -> Result<(), ConfigurationError> {
+    validate_settings_registry(s, |_| true)?;
+    for selection in [&s.audio.input_device, &s.audio.output_device]
+        .into_iter()
+        .flatten()
+    {
+        if let kiki_desktop_contracts::settings::AudioDeviceSelection::WindowsEndpoint {
+            wasapi_endpoint_id,
+        } = selection
+        {
+            if !cfg!(windows)
+                || !kiki_desktop_contracts::settings::valid_windows_endpoint_id(wasapi_endpoint_id)
+            {
+                return Err(ConfigurationError::new("invalid_request"));
+            }
+        }
+    }
+    validate_vr_fields(&s.vr)
+}
+
 fn validate(
     resource: &ConfigurationResource,
     document: &ConfigurationDocument,
@@ -1796,26 +1829,7 @@ fn validate(
             if s.version != 3 {
                 return Err(invalid());
             }
-            validate_settings_registry(s, |_| true)?;
-            for selection in [&s.audio.input_device, &s.audio.output_device]
-                .into_iter()
-                .flatten()
-            {
-                if let kiki_desktop_contracts::settings::AudioDeviceSelection::WindowsEndpoint {
-                    wasapi_endpoint_id,
-                } = selection
-                {
-                    if !cfg!(windows)
-                        || !kiki_desktop_contracts::settings::valid_windows_endpoint_id(
-                            wasapi_endpoint_id,
-                        )
-                    {
-                        return Err(ConfigurationError::new("invalid_request"));
-                    }
-                }
-            }
-            validate_vr_fields(&s.vr)?;
-            Ok(())
+            validate_settings_fields(s)
         }
         (
             ConfigurationResource::AircraftBindings { .. },

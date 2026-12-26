@@ -56,7 +56,8 @@ Activating missing global defaults does not write them and reports persistence a
 Physical press admission and binding replacement share the PTT lock; release uses
 the admitted button identity.
 
-`prepare_migration()` is the explicit owner operation for supported legacy files.
+`prepare_migration()` validates v3 settings and recovery evidence and migrates
+eligible aircraft bindings.
 See [settings implementation and recovery](../../docs/specs/application-roles-and-lifecycle.md#settings-implementation-and-recovery)
 for its persisted outcomes and repair semantics.
 
