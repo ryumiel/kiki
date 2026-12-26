@@ -1,7 +1,7 @@
 use crate::application::HeadlessAdmission;
 use crate::ux_events::AudioCaptureFailedPayload;
 use crate::ux_events::PttSessionState;
-use crate::{AudioError, SessionOwner};
+use crate::AudioError;
 
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 use kiki_api::world_model::ActiveTx;
@@ -9,7 +9,7 @@ use kiki_speech::PttPressOutcome;
 
 use super::context::{active_tx_for_slot, resolve_press_context};
 use super::feedback::emit_press_error_feedback_with_cooldown;
-use super::session::{PttMutableState, PttSession, PttSessionTerminalState};
+use super::session::{PttClaim, PttMutableState, PttSession, PttSessionTerminalState};
 use super::tasks::{
     spawn_backpressure_task, spawn_partials_task, spawn_timeout_feedback_task, PartialPublication,
 };
@@ -29,17 +29,17 @@ pub(crate) async fn handle_pressed(
         state.retire_session(stale);
     }
 
-    {
-        let owner = ctx.session_owner.lock();
-        if !matches!(*owner, SessionOwner::Idle) {
+    let claim = match PttClaim::acquire(&ctx.session_owner, channel) {
+        Ok(claim) => claim,
+        Err(owner) => {
             log::warn!(
                 "[{}] PTT Pressed: ignored — session owned by {:?}",
                 utc_timestamp_ms(),
-                *owner
+                owner
             );
             return;
         }
-    }
+    };
 
     log::info!(
         "[{}] PTT Pressed: begin channel={:?}",
@@ -113,6 +113,9 @@ pub(crate) async fn handle_pressed(
         ctx.audio_capture.on_ptt_press()
     };
     if !ctx.audio_capture.allows_capture() {
+        if !tagged_radio {
+            ctx.audio_capture.on_ptt_release();
+        }
         return;
     }
     let ptt_start_ms = utc_timestamp_epoch_ms();
@@ -180,6 +183,9 @@ pub(crate) async fn handle_pressed(
     );
 
     if !has_listener {
+        if !tagged_radio {
+            ctx.audio_capture.on_ptt_release();
+        }
         ctx.event_sink
             .emit_overlay("No listener on this frequency", Some(3000));
         log::warn!(
@@ -265,7 +271,7 @@ pub(crate) async fn handle_pressed(
                 state.active_session = Some(PttSession {
                     press_binding: press_context.binding,
                     session_state,
-                    channel,
+                    claim,
                     ptt_start_ms,
                     partials_task,
                     partials_open,
@@ -294,6 +300,10 @@ pub(crate) async fn handle_pressed(
     }
 
     if tagged_radio {
+        return;
+    }
+    if state.active_session.is_none() {
+        ctx.audio_capture.on_ptt_release();
         return;
     }
     if !ctx.audio_capture.allows_capture() || admission.is_some_and(|gate| !gate.allows_work()) {
@@ -327,14 +337,15 @@ pub(crate) async fn handle_pressed(
 
 #[cfg(test)]
 mod tests {
-    use super::super::session::{PttMutableState, PttSession, PttSessionTerminalState};
+    use super::super::release::handle_released;
     use super::super::test_support::{
-        make_test_context, make_test_context_with_config, setup_comms_for_jester,
+        make_dispatcher, make_test_context, make_test_context_with_config, setup_comms_for_jester,
         FailableStubBackend, TestContextConfig,
     };
     use super::*;
     use crate::ux_events::PttSessionState;
     use crate::SessionOwner;
+    use kiki_speech::{actor::SessionCancellation, RecipientClass, RecognitionResult};
     use parking_lot::Mutex as ParkingMutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -355,6 +366,10 @@ mod tests {
         let (ctx, handles) = make_test_context();
         let mut state = PttMutableState::default();
         handles.audio_source.set_start_should_fail(true);
+        let owner = ctx.session_owner.clone();
+        handles.audio_source.set_before_start(move || {
+            assert_eq!(*owner.lock(), SessionOwner::Ptt(PttTxSlot::TX1));
+        });
 
         handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
 
@@ -366,6 +381,7 @@ mod tests {
             Some("audio_capture_failed")
         );
         assert!(state.active_session.is_none());
+        assert_eq!(*ctx.session_owner.lock(), SessionOwner::Idle);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -390,19 +406,59 @@ mod tests {
         assert!(state.active_session.is_none());
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn session_owner_guard_rejects_press() {
-        let (ctx, handles) = make_test_context();
-        let mut state = PttMutableState::default();
+    // Mirror Desktop's fresh test admission against the shared owner.
+    async fn start_test(ctx: &PttEventLoopContext) -> bool {
         {
             let mut owner = ctx.session_owner.lock();
-            *owner = SessionOwner::Test(kiki_speech::RecipientClass::Carrier);
+            if *owner != SessionOwner::Idle {
+                return false;
+            }
+            *owner = SessionOwner::Test(RecipientClass::ATC);
         }
+        ctx.speech_handle
+            .start_test(RecipientClass::ATC)
+            .await
+            .unwrap();
+        true
+    }
 
-        handle_pressed(&ctx, PttTxSlot::TX4, &mut state, None).await;
+    #[tokio::test]
+    async fn test_and_ptt_keep_the_first_session_until_it_ends() {
+        let (ctx, handles) = make_test_context();
+        setup_comms_for_jester(&ctx).await;
+        let mut state = PttMutableState::default();
+        let dispatcher = make_dispatcher(&ctx);
+        let slot = PttTxSlot::TX1;
 
+        assert!(start_test(&ctx).await);
+        handle_pressed(&ctx, slot, &mut state, None).await;
         assert!(handles.event_sink.events().is_empty());
         assert!(state.active_session.is_none());
+        handle_released(&ctx, &dispatcher, slot, &mut state).await;
+        assert_eq!(
+            *ctx.session_owner.lock(),
+            SessionOwner::Test(RecipientClass::ATC)
+        );
+        assert_eq!(
+            ctx.speech_handle.stop_test().await,
+            RecognitionResult::Fallback
+        );
+        *ctx.session_owner.lock() = SessionOwner::Idle;
+
+        handle_pressed(&ctx, slot, &mut state, None).await;
+        assert!(!start_test(&ctx).await);
+        state.stop_local_capture().await;
+        let session = state.active_session.take().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(true).unwrap();
+        assert_eq!(
+            ctx.speech_handle
+                .cancel_session(&session.session_state.session_id, rx)
+                .await,
+            SessionCancellation::Cancelled
+        );
+        state.retire_session(session);
+        assert!(start_test(&ctx).await);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -453,7 +509,7 @@ mod tests {
                     "stale-session".to_string(),
                     "stale-channel".to_string(),
                 ),
-                channel: PttTxSlot::TX1,
+                claim: PttClaim::acquire(&ctx.session_owner, PttTxSlot::TX1).unwrap(),
                 ptt_start_ms: 0,
                 partials_task: stale_partials,
                 partials_open: None,
@@ -498,5 +554,6 @@ mod tests {
         handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
 
         assert!(state.active_session.is_none());
+        assert_eq!(*ctx.session_owner.lock(), SessionOwner::Idle);
     }
 }

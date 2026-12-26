@@ -1,5 +1,6 @@
 use crate::audio::AudioSource;
 use crate::ux_events::{PttSessionEndPayload, PttSessionState};
+use crate::SessionOwner;
 
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -72,12 +73,45 @@ impl PttMutableState {
     }
 }
 
+/// Held across asynchronous startup, then by the session until retirement.
+/// Dropping a pending press or cancelling the loop also relinquishes the slot.
+#[derive(Debug)]
+pub(super) struct PttClaim {
+    owner: Arc<Mutex<SessionOwner>>,
+    pub(super) channel: PttTxSlot,
+}
+
+impl PttClaim {
+    pub(super) fn acquire(
+        owner: &Arc<Mutex<SessionOwner>>,
+        channel: PttTxSlot,
+    ) -> Result<Self, SessionOwner> {
+        let mut current = owner.lock();
+        if *current != SessionOwner::Idle {
+            return Err(current.clone());
+        }
+        *current = SessionOwner::Ptt(channel);
+        Ok(Self {
+            owner: owner.clone(),
+            channel,
+        })
+    }
+}
+
+impl Drop for PttClaim {
+    fn drop(&mut self) {
+        let mut current = self.owner.lock();
+        if *current == SessionOwner::Ptt(self.channel) {
+            *current = SessionOwner::Idle;
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct PttSession {
     pub(super) press_binding: Option<kiki_core::mission_context::Binding>,
     pub(crate) session_state: PttSessionState,
-    #[allow(dead_code)]
-    pub(crate) channel: PttTxSlot,
+    pub(super) claim: PttClaim,
     #[allow(dead_code)]
     pub(crate) ptt_start_ms: u64,
     pub(crate) partials_task: JoinHandle<()>,
@@ -223,11 +257,12 @@ mod tests {
                 std::future::pending::<()>().await;
             })
         };
+        let owner = Arc::new(Mutex::new(SessionOwner::Idle));
         let state = PttMutableState {
             active_session: Some(PttSession {
                 press_binding: None,
                 session_state: PttSessionState::new("held", "TX1"),
-                channel: PttTxSlot::TX1,
+                claim: PttClaim::acquire(&owner, PttTxSlot::TX1).unwrap(),
                 ptt_start_ms: 0,
                 partials_task: spawn(),
                 partials_open: None,
@@ -239,6 +274,7 @@ mod tests {
             ..Default::default()
         };
         assert!(state.join_retiring_tasks().await);
+        assert_eq!(*owner.lock(), SessionOwner::Idle);
         assert_eq!(exited.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 

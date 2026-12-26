@@ -102,6 +102,9 @@ pub(crate) async fn handle_released(
     let release_start = Instant::now();
 
     if let Some(ref session) = state.active_session {
+        if session.claim.channel != channel {
+            return;
+        }
         abort_all_session_tasks(session);
     }
 
@@ -115,10 +118,11 @@ pub(crate) async fn handle_released(
     crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, false);
 
     state.stop_local_capture().await;
-    let remaining_samples = ctx.audio_capture.on_ptt_release();
-
-    if !remaining_samples.is_empty() {
-        let _ = ctx.speech_handle.push_audio_chunk_24k(&remaining_samples);
+    if state.active_session.is_some() {
+        let remaining_samples = ctx.audio_capture.on_ptt_release();
+        if !remaining_samples.is_empty() {
+            let _ = ctx.speech_handle.push_audio_chunk_24k(&remaining_samples);
+        }
     }
 
     let t0 = release_start.elapsed();
@@ -532,7 +536,13 @@ mod tests {
         let mut state = PttMutableState::default();
 
         handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
+        handle_released(&ctx, &dispatcher, PttTxSlot::TX2, &mut state).await;
+        assert_eq!(
+            *ctx.session_owner.lock(),
+            crate::SessionOwner::Ptt(PttTxSlot::TX1)
+        );
         handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+        assert_eq!(*ctx.session_owner.lock(), crate::SessionOwner::Idle);
         handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
 
         let end_events = handles
