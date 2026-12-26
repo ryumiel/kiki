@@ -92,7 +92,13 @@ mod tests {
         emitter.inject_event(&event).await.unwrap();
 
         let mut buf = [0u8; 1024];
-        let (len, _) = listener.recv_from(&mut buf).await.unwrap();
+        let (len, _) = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            listener.recv_from(&mut buf),
+        )
+        .await
+        .expect("Timed out waiting for the injected radio event")
+        .expect("Failed to receive the injected radio event");
         let received_json = std::str::from_utf8(&buf[..len]).unwrap();
         let received_event: RadioEvent = serde_json::from_str(received_json).unwrap();
 

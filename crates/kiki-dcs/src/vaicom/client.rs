@@ -220,13 +220,8 @@ mod tests {
             .is_err());
     }
 
-    #[tokio::test]
-    async fn test_client_command_serialization() {
-        let listener = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let client_res = VaicomClient::with_target(listener.local_addr().unwrap()).await;
-        assert!(client_res.is_ok());
-        let _client = client_res.unwrap();
-
+    #[test]
+    fn test_client_command_serialization() {
         let cmd = VaicomCommand::AiComms {
             command: 1,
             dcsid: "test".into(),
@@ -240,6 +235,10 @@ mod tests {
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"type\":\"mission.player.aicomms\""));
         assert!(json.contains("\"client\":\"KIKI\""));
+        assert!(matches!(
+            serde_json::from_str::<VaicomCommand>(&json).unwrap(),
+            VaicomCommand::AiComms { client, .. } if client == "KIKI"
+        ));
 
         let cmd = VaicomCommand::RequestUpdate {
             client: "KIKI".into(),
@@ -248,5 +247,9 @@ mod tests {
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"type\":\"mission.player.requestupdate\""));
         assert!(json.contains("\"client\":\"KIKI\""));
+        assert!(matches!(
+            serde_json::from_str::<VaicomCommand>(&json).unwrap(),
+            VaicomCommand::RequestUpdate { client, debug: false } if client == "KIKI"
+        ));
     }
 }
