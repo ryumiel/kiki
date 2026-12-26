@@ -1,5 +1,6 @@
 import type React from "react";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { hideWindow } from "../../core/processApi";
 import { readinessAudioChecks } from "../../core/readinessAudioChecks";
 import { vrHealthDiagnostics } from "../../core/vrHealthDiagnostics";
 import { useVrHealth } from "../../hooks/useVrHealth";
@@ -52,6 +53,20 @@ export const LaunchReadinessView: React.FC = () => {
   const { setActiveTab, setSettingsScrollTarget } = useUiStore();
 
   const vrHealth = useVrHealth();
+  const [hiding, setHiding] = useState(false);
+  const [hideError, setHideError] = useState<string | null>(null);
+
+  async function goFly() {
+    setHiding(true);
+    setHideError(null);
+    try {
+      await hideWindow();
+    } catch (error) {
+      setHideError(String(error));
+    } finally {
+      setHiding(false);
+    }
+  }
 
   const navigateToSettings = useCallback(
     (section: string) => {
@@ -215,29 +230,19 @@ export const LaunchReadinessView: React.FC = () => {
           <button
             type="button"
             className="launch-readiness-go-fly-btn"
-            onClick={async () => {
-              try {
-                const { getCurrentWindow } = await import(
-                  "@tauri-apps/api/window"
-                );
-                await getCurrentWindow().hide();
-              } catch {
-                // Fallback: minimize
-                try {
-                  const { getCurrentWindow } = await import(
-                    "@tauri-apps/api/window"
-                  );
-                  await getCurrentWindow().minimize();
-                } catch {
-                  /* ignore */
-                }
-              }
-            }}
+            disabled={hiding}
+            onClick={goFly}
           >
             Go Fly — Minimize to Tray
           </button>
         )}
       </div>
+
+      {hideError !== null && (
+        <div role="alert">
+          Could not minimize to tray. {hideError} Try Go Fly again when ready.
+        </div>
+      )}
 
       {coreConnected && !audioHealth?.capture_active && (
         <div className="launch-readiness-mic-test">

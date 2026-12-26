@@ -238,7 +238,11 @@ pub(crate) fn apply_ptt_binding_to_settings(
 fn handle_presentation_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
     match event.id.as_ref() {
         "show" => commands::process::show_window(app.clone()),
-        "hide" => commands::process::hide_window(app.clone()),
+        "hide" => {
+            if !commands::process::set_main_visibility(app, false) {
+                log::warn!("[window] Failed to hide the main window");
+            }
+        }
         "quit" => app.exit(0),
         #[cfg(any(windows, target_os = "macos"))]
         integration_protected_rio::RESTART => integration_protected_rio::control_from_menu(app, false),

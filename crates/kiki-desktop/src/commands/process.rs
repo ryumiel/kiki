@@ -61,11 +61,21 @@ pub(crate) fn show_main_window(app: &AppHandle) -> bool {
 }
 
 #[tauri::command]
-pub fn hide_window(app: AppHandle) {
+pub async fn hide_window(app: AppHandle) -> Result<(), DesktopCommandError> {
+    let unavailable = |message| {
+        DesktopCommandError::platform(DesktopErrorCode::CommandUnavailable, message)
+    };
+    let (send, receive) = tokio::sync::oneshot::channel();
     let target = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        set_main_visibility(&target, false);
-    });
+    app.run_on_main_thread(move || {
+        let _ = send.send(set_main_visibility(&target, false));
+    })
+    .map_err(|_| unavailable("Could not schedule the window hide."))?;
+    match receive.await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(unavailable("Could not confirm the window was hidden.")),
+        Err(_) => Err(unavailable("The window hide was interrupted.")),
+    }
 }
 
 pub(crate) fn set_main_visibility(app: &AppHandle, visible: bool) -> bool {
@@ -90,7 +100,7 @@ pub(crate) fn set_main_visibility(app: &AppHandle, visible: bool) -> bool {
     if let Some(observed) = observed {
         observe_visibility(app, &window, previous, observed);
     }
-    true
+    visible || observed == Some(false)
 }
 
 #[cfg(target_os = "macos")]
