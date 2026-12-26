@@ -91,13 +91,8 @@ func withoutRioReminders(tools []any) []any {
 func TestRealTimerVoiceToolIsOfferedAndInvoked(t *testing.T) {
 	for _, mode := range []string{"general", "dcs"} {
 		t.Run(mode, func(t *testing.T) {
-			var route *DCSRoute
-			if mode == "dcs" {
-				route = newLifecycleFixture(t).route
-			}
 			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
 				c.mode = mode
-				c.dcs = route
 			})
 			p := realPeer(t, f.ln)
 			op := beginOperation(p)

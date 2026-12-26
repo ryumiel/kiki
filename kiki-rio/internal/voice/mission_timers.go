@@ -149,7 +149,7 @@ func (s *voiceService) commitMissionTimer(op *voiceOperation, g *generation, id 
 	current := s.selectedFlightBinding()
 	if permit["timer_authorized"] != true || s.operation != op || op.ctx.Err() != nil ||
 		s.generation != g || g.retired || s.current != g.origin || g.origin.epoch != g.epoch ||
-		!g.origin.activityAccess() || !g.origin.capabilityEnrollment.active() || g.dcs.actionAuthorityRevoked() ||
+		!g.origin.activityAccess() || !g.origin.capabilityEnrollment.active() ||
 		current == nil || current.owner != r || current.publication != g.activityPublication || g.activityRevision != s.activities.selection.Revision ||
 		!r.rioTimers || !r.available || r.world == nil ||
 		r.noticeScope.operation != op || r.noticeScope.id == "" ||

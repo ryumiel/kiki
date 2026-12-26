@@ -6,8 +6,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
-// Only owned DCS read continuations can accept another proposal. Its current
-// turn can return a cached read result for a previously spent call ID.
+// Only read continuations can accept another proposal.
 func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *realtimeDCSSettlement, registry *calls.Registry, fact *providerFact) bool {
 	call := fact.tool
 	if call == nil {
@@ -56,7 +55,6 @@ func (create realtimeCreate) registerCall(registry *calls.Registry, fact *provid
 	if !validRealtimeID(call.CallID) {
 		return false
 	}
-	owned := false
 	if registry.Seen(call.CallID) {
 		turn, _ := create.route.(*dcsTurn)
 		clockAlias := turn != nil && turn.base != nil && turn.base.primitives[call.Name] == "device_clock"
@@ -69,8 +67,7 @@ func (create realtimeCreate) registerCall(registry *calls.Registry, fact *provid
 			if !create.route.isTurnLocalRead(call) && create.route.resultScope(*call) != scopedReadResult {
 				return false
 			}
-			owned = create.route.hasOwnedRead(*call)
 		}
 	}
-	return registry.Register(fact.token, fact.response, call, owned)
+	return registry.Register(fact.token, fact.response, call, false)
 }

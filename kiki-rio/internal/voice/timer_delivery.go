@@ -15,7 +15,6 @@ type timerExpired struct {
 	timerID        string
 	kind           string
 	reminder       string
-	instance       string
 	relayNotice    *relayNotice
 	conditionID    string
 	conditionOwner *conditionSession
@@ -34,9 +33,6 @@ func (s *voiceService) onTimerExpired(e timerExpired) {
 		}
 		delete(op.realTimers, e.timerID)
 	default:
-		if e.instance != "" && (op.dcsCurrent == nil || op.dcsCurrent.Binding.Instance != e.instance) {
-			return
-		}
 		if op.application == nil {
 			return
 		}

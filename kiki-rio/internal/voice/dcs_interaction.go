@@ -59,40 +59,25 @@ func (t *dcsTurn) contextUpdate(previous uint64) (uint64, string) {
 		}
 		return t.missionVersion, "Activity context transitions (data): " + strconv.FormatUint(t.missionVersion-previous, 10)
 	}
-	if t.core == nil {
-		if t.missionVersion <= previous || t.integration.ContextTransition == nil {
-			return previous, ""
-		}
-		return t.missionVersion, t.integration.ContextTransition(t.missionVersion - previous)
+	if t.missionVersion <= previous || t.integration.ContextTransition == nil {
+		return previous, ""
 	}
-	return t.core.ContextUpdate(t.missionVersion, previous)
+	return t.missionVersion, t.integration.ContextTransition(t.missionVersion - previous)
 }
 
 func (t *dcsTurn) sessionInstructions() (string, bool) {
 	if t.base != nil {
 		return t.base.definition.Instructions, true
 	}
-	if t.catalog != nil {
-		return "", false
-	}
-	return t.instructions(), true
+	return "", false
 }
 
 func (t *dcsTurn) prepareWrite() error {
-	current, err := t.verifyBinding()
-	if err != nil {
-		return dcsWriterContextChange{current: current}
-	}
-	// Verification can revoke release-time authority. A later observation
-	// with the same binding cannot replace it.
-	if current == nil {
-		t.withdrawBaseline()
-	}
 	return nil
 }
 
 func (t *dcsTurn) resultScope(call calls.Call) turnResultScope {
-	if entry := t.published(call.Name); t.route == nil && (entry == nil || entry.device != nil) {
+	if entry := t.published(call.Name); entry == nil || entry.device != nil {
 		return unscopedResult
 	}
 	if t.readOnly(call.Name) || t.isTurnLocalRead(&call) {
@@ -109,7 +94,6 @@ func (t *dcsTurn) canContinue(result object, sequence uint8) bool {
 }
 
 func (t *dcsTurn) prepareResult(call calls.Call, result object) (object, error) {
-	result = t.currentResult(call, result)
 	switch result["reason"] {
 	case "context_changed":
 		return nil, dcsWriterContextChange{}
@@ -131,10 +115,7 @@ func (t *dcsTurn) bindCall(call *calls.Call) bool {
 	if t.base != nil {
 		return t.base.general && t.catalog != nil && t.base.author.active() && t.baseSpeakerActive() && t.catalog.bind(call)
 	}
-	if t.catalog != nil {
-		return t.catalog.bind(call)
-	}
-	return t.deferDirectBind || t.bindCoreDescriptor(call)
+	return t.catalog != nil && t.catalog.bind(call)
 }
 
 func (t *dcsTurn) isTurnLocalRead(call *calls.Call) bool {
@@ -143,34 +124,22 @@ func (t *dcsTurn) isTurnLocalRead(call *calls.Call) bool {
 }
 
 func (t *dcsTurn) allowsFollowupRead(call *calls.Call) bool {
-	if t == nil {
-		return false
-	}
-	if t.catalog != nil {
-		entry := t.catalog.byName[call.Name]
-		return entry != nil && entry.device == nil &&
-			(t.readOnly(call.Name) || entry.readContinuation)
-	}
-	return t.readOnly(call.Name) && t.route != nil && t.core.AllowsFollowupRead()
+	entry := t.published(call.Name)
+	return entry != nil && entry.device == nil && (t.readOnly(call.Name) || entry.readContinuation)
 }
 
 func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
-	if t.relayTools != nil {
-		if followup {
-			if !readFollowup || t.catalog == nil {
-				return []object{}
-			}
-			reads := []object{}
-			for _, tool := range t.relayTools {
-				name, _ := tool["name"].(string)
-				entry := t.catalog.byName[name]
-				if entry != nil && entry.device == nil && (entry.descriptor["readOnly"] == true || entry.readContinuation) {
-					reads = append(reads, tool)
-				}
-			}
-			return reads
-		}
+	if !followup {
 		return t.relayTools
 	}
-	return t.core.Tools(followup, readFollowup, t.writePermit(nil))
+	reads := []object{}
+	if readFollowup {
+		for _, tool := range t.relayTools {
+			name, _ := tool["name"].(string)
+			if t.allowsFollowupRead(&calls.Call{Name: name}) {
+				reads = append(reads, tool)
+			}
+		}
+	}
+	return reads
 }

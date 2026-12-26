@@ -3,63 +3,13 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
-
-func TestMissionTimerCompletionUsesContextSequence(t *testing.T) {
-	for _, mode := range []string{"manual", "supervised"} {
-		t.Run(mode, func(t *testing.T) {
-			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.RawQuery != "subscribe=context" {
-					t.Errorf("unexpected query: %s", r.URL.RawQuery)
-				}
-				w.Header().Set("Content-Type", "text/event-stream")
-				snapshot := object{"observation_id": "one", "binding": object{
-					"core_instance_id": "core", "mission_id": "one", "generation": 1, "player_revision": 1,
-				}, "lifecycle": object{"status": "active"}}
-				writeTestContextEvent(w, snapshot, 1)
-				fmt.Fprint(w, "data: {\"type\":\"event\",\"payload\":{\"kind\":\"context_event\",\"version\":1,\"core_instance_id\":\"core\",\"event_sequence\":2,\"event\":{\"kind\":\"mission_timer_elapsed\",\"timer_id\":\"t1\"}}}\n\n")
-				w.(http.Flusher).Flush()
-			}))
-			defer core.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			control := "ws" + strings.TrimPrefix(core.URL, "http")
-			var route *DCSRoute
-			var err error
-			if mode == "manual" {
-				route, err = NewDCSRoute(control, core.URL, fixtureToken)
-			} else {
-				route, err = NewSupervisedDCSRoute(control, core.URL)
-				if err == nil {
-					route.streamClient.Transport = core.Client().Transport
-				}
-				ctx = context.WithValue(ctx, coreAttachmentContextKey{}, &integrationDCSConn{ctx: ctx, token: fixtureToken})
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got string
-			streamCoreContext(ctx, route, func(*coreContext) bool { return true }, func(instance, id string) bool {
-				got = instance + "/" + id
-				return true
-			})
-			if got != "core/t1" {
-				t.Fatalf("completion = %q", got)
-			}
-		})
-	}
-}
 
 func TestTimerDeliveryAssociatesExpiryAndHonorsCancel(t *testing.T) {
 	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{Reminders: map[string]string{"a": ""}}}, realTimers: map[string]*time.Timer{"b": time.NewTimer(time.Hour)}}
@@ -177,24 +127,6 @@ func TestSharedTimerEventRequiresSelectedPublishedCore(t *testing.T) {
 		t.Fatal("duplicate delivered")
 	}
 }
-func TestMissionTimerSnapshotRecoversMissedCompletion(t *testing.T) {
-	mission := "mission"
-	current := &coreContext{
-		Observation:             "observation",
-		Binding:                 coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1},
-		MissionTimerCompletions: []string{"timer"},
-	}
-	current.Lifecycle.Status = "active"
-	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{Reminders: map[string]string{"timer": ""}}}}
-	s := &voiceService{operation: op}
-	op.fixtureApplication()
-	s.updateDCSContext(op, current)
-	s.updateDCSContext(op, current)
-	if len(op.pendingTimerSpeech) != 1 {
-		t.Fatalf("snapshot replay delivered %d completions", len(op.pendingTimerSpeech))
-	}
-}
-
 func TestMissionTimerRemindersStayWithTheirIDs(t *testing.T) {
 	op := &voiceOperation{}
 	op.fixtureApplication().Timers.PendingStarts = map[*ApplicationCall]bool{&ApplicationCall{Name: "start_mission_timer"}: true}
@@ -225,76 +157,6 @@ func TestMissionTimerRemindersStayWithTheirIDs(t *testing.T) {
 		s.generation = nil
 	}
 }
-func TestMissionTimerRecoveryAcrossStreamDisconnect(t *testing.T) {
-	for _, mode := range []string{"manual", "supervised"} {
-		t.Run(mode, func(t *testing.T) {
-			var disconnected atomic.Bool
-			reconnect := make(chan struct{}, 1)
-			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				snapshot := object{"observation_id": "one", "binding": object{
-					"core_instance_id": "core", "mission_id": "one", "generation": 1, "player_revision": 1,
-				}, "lifecycle": object{"status": "active"}}
-				if disconnected.Load() {
-					snapshot["mission_timer_completions"] = []string{"timer"}
-				}
-				switch r.URL.Path {
-				case "/v1/context/snapshot":
-					_ = json.NewEncoder(w).Encode(snapshot)
-				case "/v1/stream":
-					w.Header().Set("Content-Type", "text/event-stream")
-					writeTestContextEvent(w, snapshot, 1)
-					if !disconnected.Swap(true) {
-						reconnect <- struct{}{}
-						return
-					}
-					<-r.Context().Done()
-				}
-			}))
-			defer core.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-			defer cancel()
-			control := "ws" + strings.TrimPrefix(core.URL, "http")
-			var route *DCSRoute
-			var err error
-			if mode == "manual" {
-				route, err = NewDCSRoute(control, core.URL, fixtureToken)
-			} else {
-				route, err = NewSupervisedDCSRoute(control, core.URL)
-				if err == nil {
-					route.client.Transport = core.Client().Transport
-					route.streamClient.Transport = core.Client().Transport
-				}
-				ctx = context.WithValue(ctx, coreAttachmentContextKey{}, &integrationDCSConn{ctx: ctx, token: fixtureToken})
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{Reminders: map[string]string{"timer": ""}}}}
-			s := &voiceService{operation: op}
-			op.fixtureApplication()
-			route.reconnect = reconnect
-			found := make(chan int, 1)
-			initial := make(chan struct{})
-			go watchCoreContext(ctx, route, initial, func(snapshot *coreContext) bool {
-				s.updateDCSContext(op, snapshot)
-				if len(op.pendingTimerSpeech) != 0 {
-					found <- len(op.pendingTimerSpeech)
-					return false
-				}
-				return true
-			})
-			select {
-			case count := <-found:
-				if count != 1 {
-					t.Fatalf("completion count %d", count)
-				}
-			case <-ctx.Done():
-				t.Fatal("completion not recovered after stream disconnect")
-			}
-		})
-	}
-}
-
 func TestInterruptedTimerStartsSettleOutOfOrder(t *testing.T) {
 	first := &ApplicationCall{Name: "start_mission_timer"}
 	second := &ApplicationCall{Name: "start_mission_timer"}
