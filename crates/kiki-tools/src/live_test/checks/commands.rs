@@ -144,13 +144,21 @@ impl CommandCheck {
         };
         let (insert, parameters) = command_insert_and_parameters(&test.intent, category);
         #[cfg(test)]
-        let client = VaicomClient::with_target(self.target.expect("fixture endpoint")).await;
+        let (client, events_ip) = {
+            let target = self.target.expect("fixture endpoint");
+            (VaicomClient::with_target(target).await, target.ip())
+        };
         #[cfg(not(test))]
-        let client = VaicomClient::new().await;
+        let (client, events_ip) = (VaicomClient::new().await, std::net::Ipv4Addr::UNSPECIFIED);
         let client = client.map_err(|e| format!("Failed to create VAICOM client: {e}"))?;
-        let socket = UdpSocket::bind(("0.0.0.0", self.config.events_port))
+        let socket = UdpSocket::bind((events_ip, self.config.events_port))
             .await
             .map_err(|e| format!("Failed to bind event listener: {e}"))?;
+        #[cfg(test)]
+        assert_eq!(
+            socket.local_addr().unwrap().ip(),
+            std::net::Ipv4Addr::LOCALHOST
+        );
         client
             .send_aicomms(
                 wmsg_id,
@@ -301,13 +309,16 @@ mod tests {
     #[serial_test::serial]
     async fn named_command_requires_unique_target_and_bound_listener_before_send() {
         let capture = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let occupied = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        let target = capture.local_addr().unwrap();
+        let occupied = UdpSocket::bind((target.ip(), 0)).await.unwrap();
+        let events = occupied.local_addr().unwrap();
+        assert_eq!(events.ip(), std::net::Ipv4Addr::LOCALHOST);
         let mut check = CommandCheck::with_config(CommandCheckConfig {
-            events_port: occupied.local_addr().unwrap().port(),
+            events_port: events.port(),
             response_timeout: Duration::from_millis(250),
             dry_run: false,
         });
-        check.target = Some(capture.local_addr().unwrap());
+        check.target = Some(target);
         let mut test = CommandTest {
             name: "Refuel".into(),
             intent: "COMMS.TANKER_INTENT_TO_REFUEL".into(),
@@ -349,7 +360,6 @@ mod tests {
         );
         drop(occupied);
 
-        let events = ("127.0.0.1", check.config.events_port);
         let event = |command, text: &str| {
             json!({
                 "domsg": true, "eventid": command, "eventkey": "wMsgLeaderIntentToRefuel", "text": text,
