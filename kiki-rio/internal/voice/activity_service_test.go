@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -90,8 +91,30 @@ func TestObservedCoreClockReplay(t *testing.T) {
 	testSelectedActivityTool(t, "current_mission_clock", "observed_core")
 }
 
-// An explicitly selected, already-built Rust test executable runs the real
-// Core and Integration relay against this Rio service on a loopback connection.
+// Rust fixtures exchange one JSON value per TCP line. The separate Rio
+// service connection still uses Voice v4 WebSocket frames.
+type rustReplayConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *rustReplayConn) control(m object) error {
+	return json.NewEncoder(c).Encode(m)
+}
+
+func (c *rustReplayConn) read(t *testing.T, kind string) object {
+	t.Helper()
+	line, err := c.reader.ReadSlice('\n')
+	if err != nil {
+		t.Fatalf("reading Rust replay %s: %v", kind, err)
+	}
+	var m object
+	if json.Unmarshal(line, &m) != nil || m["type"] != kind {
+		t.Fatalf("expected Rust replay %s, got %s", kind, line)
+	}
+	return m
+}
+
 func openRustReplay(t *testing.T, binary, testName string) peer {
 	t.Helper()
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -125,7 +148,7 @@ func openRustReplay(t *testing.T, binary, testName string) peer {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	return upgradePeer(t, conn)
+	return peer{t: t, c: &rustReplayConn{Conn: conn, reader: bufio.NewReaderSize(conn, maxLine+1)}}
 }
 
 func TestCoreRelayValidityProofsRejectSupersededScopes(t *testing.T) {
