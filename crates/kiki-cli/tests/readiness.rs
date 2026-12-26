@@ -27,6 +27,7 @@ static CLI: LazyLock<PathBuf> = LazyLock::new(|| {
     cargo
         .current_dir(root)
         .env("KIKI_BUILD_CLI_READINESS", "1")
+        .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_BUILD_BUILD_DIR", &target)
         .args([
             "build",
@@ -38,9 +39,7 @@ static CLI: LazyLock<PathBuf> = LazyLock::new(|| {
             "kiki-cli",
             "--no-default-features",
             "--message-format=json-render-diagnostics",
-            "--target-dir",
         ])
-        .arg(target)
         .stderr(Stdio::inherit());
     for (feature, enabled) in [
         ("scenario-yaml", cfg!(feature = "scenario-yaml")),
@@ -61,9 +60,13 @@ static CLI: LazyLock<PathBuf> = LazyLock::new(|| {
         "readiness build failed: {}",
         output.status
     );
+    readiness_executable(&target, &String::from_utf8(output.stdout).unwrap())
+});
+
+fn readiness_executable(target: &Path, messages: &str) -> PathBuf {
     let mut isolated = false;
     let mut executable = None;
-    for line in String::from_utf8(output.stdout).unwrap().lines() {
+    for line in messages.lines() {
         let message: serde_json::Value = serde_json::from_str(line).unwrap();
         if message["reason"] == "build-script-executed"
             && message["package_id"]
@@ -80,8 +83,34 @@ static CLI: LazyLock<PathBuf> = LazyLock::new(|| {
         }
     }
     assert!(isolated, "refusing to run CLI without simulator isolation");
-    executable.expect("missing readiness CLI artifact")
-});
+    let executable = executable.expect("missing readiness CLI artifact");
+    assert!(
+        executable.starts_with(target),
+        "refusing to run CLI outside the readiness target: {}",
+        executable.display()
+    );
+    executable
+}
+
+#[test]
+#[should_panic(expected = "refusing to run CLI without simulator isolation")]
+fn rejects_unverified_cli_before_launch() {
+    readiness_executable(
+        Path::new("target/cli-readiness"),
+        r#"{"reason":"build-script-executed","package_id":"path+file:///crates/kiki-runtime#0.1.0","cfgs":[]}
+{"reason":"compiler-artifact","target":{"name":"kiki-cli"},"executable":"target/cli-readiness/debug/kiki-cli"}"#,
+    );
+}
+
+#[test]
+#[should_panic(expected = "refusing to run CLI outside the readiness target")]
+fn rejects_ordinary_cli_before_launch() {
+    readiness_executable(
+        Path::new("target/cli-readiness"),
+        r#"{"reason":"build-script-executed","package_id":"path+file:///crates/kiki-runtime#0.1.0","cfgs":["kiki_cli_readiness"]}
+{"reason":"compiler-artifact","target":{"name":"kiki-cli"},"executable":"target/debug/kiki-cli"}"#,
+    );
+}
 
 struct Fixture {
     root: tempfile::TempDir,
