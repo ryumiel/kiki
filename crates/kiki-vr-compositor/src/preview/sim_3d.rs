@@ -73,10 +73,17 @@ fn append_slice(
     widget_uv: [f32; 4],
     tint: Color32,
 ) {
+    let [u_min, v_min, u_max, v_max] = widget_uv.map(|v| v.clamp(0.0, 1.0));
+    let u0 = lerp(u_min, u_max, slice.uv_sub_rect.u_min);
+    let u1 = lerp(u_min, u_max, slice.uv_sub_rect.u_max);
+    let v0 = lerp(v_min, v_max, slice.uv_sub_rect.v_min);
+    let v1 = lerp(v_min, v_max, slice.uv_sub_rect.v_max);
+
     let right = slice.rotation * Vec3::X;
     let up = slice.rotation * Vec3::Y;
     let half_w = slice.size_meters.x * 0.5;
-    let half_h = slice.size_meters.y * 0.5;
+    // Match OpenXR quad_math.cpp: depth reserves stack space, UV aspect sets height.
+    let half_h = half_w * ((v1 - v0).max(0.0) / (u1 - u0).max(0.00001));
 
     let corners = [
         slice.position - right * half_w - up * half_h,
@@ -97,11 +104,6 @@ fn append_slice(
     let Some(p3) = project_to_screen(corners[3], rect, fov_horizontal_rad) else {
         return;
     };
-
-    let u0 = lerp(widget_uv[0], widget_uv[2], slice.uv_sub_rect.u_min);
-    let u1 = lerp(widget_uv[0], widget_uv[2], slice.uv_sub_rect.u_max);
-    let v0 = lerp(widget_uv[1], widget_uv[3], slice.uv_sub_rect.v_min);
-    let v1 = lerp(widget_uv[1], widget_uv[3], slice.uv_sub_rect.v_max);
 
     let base = mesh.vertices.len() as u32;
     mesh.vertices.push(Vertex {
@@ -249,4 +251,42 @@ fn project_to_screen(world: Vec3, rect: Rect, fov_horizontal_rad: f32) -> Option
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{compute_layout, CylinderConfig, LayoutWidget};
+
+    #[test]
+    fn preview_uses_uv_height_and_keeps_reserved_stack_spacing() {
+        let widget = LayoutWidget {
+            width_m: 0.8,
+            depth_m: 0.01,
+        };
+        let config = CylinderConfig {
+            vertical_offset_m: -0.005,
+            ..Default::default()
+        };
+        let placements = compute_layout(&[widget; 2], &config);
+        assert!((placements[0].height_m - placements[1].height_m - 0.01).abs() < 1e-6);
+
+        // The middle slice faces the camera at eye level.
+        let slices = compute_tangent_quads(&placements[0], 3);
+        let mut mesh = Mesh::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(500.0, 500.0));
+        append_slice(
+            &mut mesh,
+            rect,
+            std::f32::consts::FRAC_PI_2,
+            &slices[1],
+            [0.25, 0.5, 0.75, 0.625],
+            Color32::WHITE,
+        );
+
+        // OpenXR height = (0.8 / 3) * (0.125 / (0.5 / 3)) = 0.2 m.
+        let pixels_per_meter = rect.height() * 0.48 / config.radius_m;
+        let height = mesh.vertices[0].pos.y - mesh.vertices[3].pos.y;
+        assert!((height / pixels_per_meter - 0.2).abs() < 1e-6);
+    }
 }
