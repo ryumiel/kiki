@@ -16,8 +16,8 @@ This document defines the stable runtime-side data plane that reconciles DCS-BIO
 | Source | Transport | Canonical responsibility |
 |--------|-----------|--------------------------|
 | DCS-BIOS | UDP multicast `239.255.50.10:5010` | Cockpit telemetry, panel discretes, warnings, and other indicated system state |
-| VAICOM state | UDP `33492` | Comms world model, player/radio state, mission context, recipient registry |
-| VAICOM events | UDP `44111` | Radio-message and mission-lifecycle events |
+| VAICOM state | TCP producer bridge | Comms world model, player/radio state, mission context, recipient registry |
+| VAICOM events | TCP producer bridge | Associated panel radio messages |
 | DCS Lua export | TCP `44100` (Core as client) | Actual physics values, inventory, and extended telemetry not available from DCS-BIOS |
 
 The three-source model is semantic rather than source-loyal. DCS-BIOS remains the default source for indicated cockpit state, VAICOM remains authoritative for the comms world model, and DCS Lua contributes high-fidelity physics and inventory where available.

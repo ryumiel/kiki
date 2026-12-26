@@ -19,7 +19,7 @@ architectural gaps that still matter after the current change is done.
 | [Stream Comms Schema Loose Typing](stream-comms-schema-loose-typing.md) | Low | `contracts/schemas/state-comms-payload.schema.json`, `crates/kiki-api/src/stream.rs`, `desktop/src/contracts/generated-types.ts` | The stream comms schema remains looser than the unified-state schema, producing `{ [k: string]: unknown }` types and allowing `comms: null`. |
 | [WS handshake role enforcement](ws-handshake-role-enforcement.md) | Low | `kiki-runtime` | Core WebSocket handshake still accepts any `role` value with no validation against an allowed-role set. |
 | [Hardcoded aircraft name](hardcoded-aircraft-and-json-path.md) | Low | `kiki-runtime`, `kiki-dcs` | CoreRuntime still hardcodes `"F-14B"` when loading aircraft-specific BIOS controls. |
-| [VAICOM event listener wildcard bind](vaicom-event-listener-wildcard-bind.md) | Low | `kiki-dcs`, `kiki-runtime` | The VAICOM event listener binds `0.0.0.0` while the state listener and shared listener policy default to loopback. |
+| [VAICOM event listener wildcard bind](vaicom-event-listener-wildcard-bind.md) | Low | `kiki-dcs`, `kiki-tools` | The standalone VAICOM event listener and live-test REPL bind `0.0.0.0`. |
 
 ## Update Rules
 
