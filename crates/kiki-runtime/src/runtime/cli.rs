@@ -18,15 +18,12 @@ const LOG_TARGET: &str = "kiki_runtime::runtime";
 /// data_dir and calls RuntimeWiring::shutdown() which removes the token file.
 ///
 /// # Parameters
-/// * `network` — the process-scoped `NetworkConfig` snapshot. Caller
-///   resolves this via `kiki_core::bootstrap::resolve_network_config()`
-///   at the process edge so every listener and handshake in this
-///   process observes the same bind address and ports. `NetworkConfig`
-///   is not re-resolved below this call and network env vars
-///   (`CORE_BIND_ADDR`, `CORE_HTTP_PORT`, …) are not re-read past the
-///   process edge. Other env-driven subsystems (IPC token, DCS-BIOS
-///   dir, …) still read their own env vars legitimately.
-pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error>> {
+/// * `resolve_network` — the CLI supplies `kiki_core::bootstrap::resolve_network_config`.
+///   Invoke it once under configuration ownership so an offline edit cannot
+///   invalidate the snapshot shared by all listeners and handshakes.
+pub async fn run(
+    resolve_network: impl FnOnce() -> NetworkConfig,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
     // Windows invokes its default termination handler if a repeat interrupt
     // finds no Tokio subscriber. Keep the receiver alive through cleanup.
@@ -49,7 +46,7 @@ pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error
     let mut owner = None;
     supervise_cli(shutdown_tx, stop, async |tasks| {
         owner = Some(crate::configuration::ConfigurationOwner::current()?);
-        start_cli(network, shutdown_rx, tasks).await
+        start_cli(resolve_network(), shutdown_rx, tasks).await
     })
     .await
 }
