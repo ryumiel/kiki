@@ -139,6 +139,39 @@ local function startPanel(h)
     h:tick()
 end
 
+test('panel requires a current match for explicit Kiki recipients', function()
+    local h = harness(); loadPanel(h)
+    local e, state = h.env, h.env.vaicom.state
+    e.updateMainCaption = function() end
+    state.update.all = function() end
+    e.Message = {type = {}, playMode = {}, wMsgLeaderRequestRearming = 2}
+    e.vaicom.sender = {send = function() return 1 end}
+    local tuned, sent, rearmed
+    e.selectAndTuneCommunicator = function(comm) tuned = assert(comm) end
+    e.data.pComm = {sendRawMessage = function(_, _, params) sent = assert(params[1]) end}
+    e.MissionResourcesDialog = {onRadioMenuRearm = function() rearmed = true end}
+    local function unit(id) return {id_ = id, getCommunicator = function() return id end} end
+    state.availablerecipients.ATC = {unit(1), unit(2)}
+    state.availabilitycounter.ATC = 2
+    local function check(client, id, expected, command)
+        tuned, sent = nil, nil
+        state.rawcommand = DcsJSON:encode({client = client, type = e.vaicom.messagetype.aicomms,
+            command = command or 1, reccat = 'ATC', selectunit = id, insert = true, debug = false})
+        e.ProcessRemoteCommand()
+        eq(tuned, expected, 'tuned recipient')
+        eq(sent, expected, 'sent recipient')
+    end
+    state.selectedrecipients.ATC = unit(3)
+    check('KIKI', 3, nil)
+    state.selectedrecipients.ATC = nil
+    check('KIKI', 0, 1)
+    check('KIKI', 2, 2)
+    check('KIKI', 3, nil)
+    check('VAICOM', 3, 2)
+    check('KIKI', 3, nil, e.Message.wMsgLeaderRequestRearming)
+    assert(rearmed)
+end)
+
 test('panel startup failure closes every partial socket and retries', function()
     for failure = 1, 9 do
         local h = harness(); loadPanel(h); h.fail = failure

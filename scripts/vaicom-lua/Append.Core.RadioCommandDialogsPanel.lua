@@ -649,11 +649,13 @@ function ProcessRemoteCommand()
 		return
 	end
 	if clientmessage.type == base.vaicom.messagetype.aicomms			then
-		local unitcomm, tgtunit = SetTargetComm(clientmessage.command)
+		local requireMatch = clientmessage.client == "KIKI" and (clientmessage.selectunit or 0) > 0
+		local unitcomm, tgtunit = SetTargetComm(requireMatch)
 		if clientmessage.command == base.Message.wMsgLeaderRequestRearming then
 			base.MissionResourcesDialog.onRadioMenuRearm()
 			return
 		end
+		if requireMatch and not tgtunit then return end
 		data.curCommunicatorId = clientmessage.tgtdevid or data.curCommunicatorId
 		selectAndTuneCommunicator(unitcomm)
 		local messagesendcommand	= clientmessage.command
@@ -840,13 +842,16 @@ function ApplySettings(message)
 		end
 	end
 end
-function SetTargetComm(sendevent)	
+function SetTargetComm(requireMatch)
 	local returncomm = nil
+	local matched = false
 	for n, k in base.pairs(base.vaicom.state.availablerecipients[base.vaicom.state.activemessage.reccat]) do
 		if k.id_ == base.vaicom.state.activemessage.selectunit then
 			base.vaicom.state.selectedrecipients[base.vaicom.state.activemessage.reccat] = k
+			matched = true
 		end				
 	end		
+	if requireMatch and not matched then return end
 	local selectunit = nil
 	if base.vaicom.state.availabilitycounter[base.vaicom.state.activemessage.reccat] > 0 then
 		if base.vaicom.state.selectedrecipients[base.vaicom.state.activemessage.reccat] then 

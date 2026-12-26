@@ -35,6 +35,11 @@ scripts/sync-vaicom-lua.sh
 
 To update, copy the changed files from a local VAICOM-Community clone and update `UPSTREAM_REV`.
 
+Preserve the radio panel's recipient check when syncing. For `KIKI` AI commands
+with a positive `selectunit`, the requested ID must appear in the current
+category before the panel tunes or sends. ID zero and other clients retain
+VAICOM selection behavior. Rearming still opens the rearm dialog.
+
 ## Kiki lifecycle changes
 
 Preserve these local changes when syncing upstream. UDP setup is atomic, failures
