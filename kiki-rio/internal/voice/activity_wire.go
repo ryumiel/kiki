@@ -96,7 +96,7 @@ func validActivityRequest(m object) bool {
 		return false
 	}
 	const mutation = required + " activity_revision activity"
-	if m["op"] == "start" && id != LegacyTrainingActivity {
+	if m["op"] == "start" && id != ReservedTrainingActivity {
 		_, byRef := m["target_core_ref"]
 		_, byName := m["target_name"]
 		return fields(m, mutation, "target_core_ref target_name") && !(byRef && byName) &&
@@ -117,7 +117,7 @@ func (d relayPayloadPolicy) validCoreRelayPublication(m object) bool {
 	if value, present := m["activity_definition"]; present {
 		definition, ok := value.(object)
 		_, valid := decodeDefinition(definition, 8192)
-		if !ok || !valid || definition["activity_id"] == LegacyTrainingActivity || definition["execution_profile"] != coreRelayFeature || !fields(definition, "activity_id definition_revision instructions execution_profile", "instruction_refs") {
+		if !ok || !valid || definition["activity_id"] == ReservedTrainingActivity || definition["execution_profile"] != coreRelayFeature || !fields(definition, "activity_id definition_revision instructions execution_profile", "instruction_refs") {
 			return false
 		}
 	}

@@ -67,7 +67,7 @@ func trainingWithMemory(t *testing.T, r *memory.Registry, remote string) *traini
 
 func (f *trainingFixture) begin(t *testing.T, final string) *trainingTurn {
 	t.Helper()
-	f.activities.selection.ID = LegacyTrainingActivity
+	f.activities.selection.ID = ReservedTrainingActivity
 	n := f.router.last + 1
 	g := &generation{token: n, origin: f.current, epoch: f.current.epoch, response: "model", stop: func() {}}
 	f.generation = g
@@ -175,7 +175,7 @@ func TestTrainingMemory(t *testing.T) {
 			f.config.memoryRequest = func(job *memory.Job, ctx context.Context, name, raw string) object {
 				n := requests.Add(1)
 				if ctx.Err() != nil || tc.request == "" || name != "memory_change" || raw != recordFeedback ||
-					f.generation.memory.scope == nil || f.generation.memory.scope.activity != LegacyTrainingActivity ||
+					f.generation.memory.scope == nil || f.generation.memory.scope.activity != ReservedTrainingActivity ||
 					job.Source() != ref.Source() || job.Base() != ref.Revision() || job.Repository() != ref.Repository() ||
 					job.Generation() != ref.Generation() || job.ID() != memory.Digest("explicit-memory", "job", strconv.Itoa(1+int(n))) {
 					t.Errorf("unexpected training dispatch %d %s %s", n, name, raw)

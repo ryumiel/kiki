@@ -146,7 +146,7 @@ func (s *voiceService) withdrawLesson(l *trainingMaterials, cause error) {
 	active := l.router != nil
 	s.closeLesson(l, cause)
 	s.lessonMaterials = nil
-	if active && s.activities.selection.ID == LegacyTrainingActivity && s.activities.client == nil {
-		s.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity})
+	if active && s.activities.selection.ID == ReservedTrainingActivity && s.activities.client == nil {
+		s.applyActivity(nil, object{"op": "end", "activity": ReservedTrainingActivity})
 	}
 }

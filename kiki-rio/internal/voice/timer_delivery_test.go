@@ -96,7 +96,7 @@ func TestSharedTimerEventRequiresSelectedPublishedCore(t *testing.T) {
 	peer := &voiceAttachment{coreRelay: relay}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: relay.binding}
+	s.activities.selection = activitySelection{ID: reservedCoreActivity, Core: relay.binding}
 	data := object{"type": coreRelayTimerElapsed, "provider_id": relay.state.provider, "publication_id": "00000000000000000000000000000001", "timer_id": "timer"}
 	raw, err := json.Marshal(data)
 	if err != nil {

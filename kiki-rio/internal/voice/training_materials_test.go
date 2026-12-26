@@ -154,7 +154,7 @@ func TestTrainingMaterials(t *testing.T) {
 	go func() { report <- checkRemote(ctx) }()
 	waitForFrontendSignal(t, entered, "no startup observation")
 	a := start()
-	s.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{})
+	s.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{})
 	if !s.beginFallonActivity() || a.snapshot.Revision != pin {
 		t.Fatal("local lesson unavailable during discovery")
 	}
@@ -438,7 +438,7 @@ func TestTrainingMaterials(t *testing.T) {
 		}
 		expectLoad()
 		fresh, err := active.startFallon(ctx)
-		if err != nil || !active.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{}) ||
+		if err != nil || !active.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{}) ||
 			!active.beginFallonActivity() || fresh == lost {
 			t.Fatal("fresh lesson unavailable after recovery", loss, err)
 		}
@@ -480,10 +480,10 @@ func TestTrainingMaterials(t *testing.T) {
 		case "canceled":
 			active.cancelRequest()
 		case "previous":
-			active.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity})
+			active.applyActivity(nil, object{"op": "end", "activity": ReservedTrainingActivity})
 			lesson = start()
 			active.lessonMaterials = lesson
-			if !active.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{}) || !active.beginFallonActivity() {
+			if !active.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{}) || !active.beginFallonActivity() {
 				t.Fatal("replacement lesson")
 			}
 			active.router = lesson.router
@@ -595,10 +595,10 @@ func TestTrainingMaterials(t *testing.T) {
 		case "replaced":
 			active.withdrawDCSOutput(p)
 		case "new":
-			active.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity})
+			active.applyActivity(nil, object{"op": "end", "activity": ReservedTrainingActivity})
 			lesson = start()
 			active.lessonMaterials = lesson
-			if !active.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{}) || !active.beginFallonActivity() {
+			if !active.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{}) || !active.beginFallonActivity() {
 				t.Fatal("new lesson")
 			}
 		}
@@ -852,7 +852,7 @@ func TestTrainingMaterials(t *testing.T) {
 		f.activities.localModels[other.modelLease] = new(activityInstructions)
 		switch phase {
 		case "end":
-			if f.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity}) != "ok" {
+			if f.applyActivity(nil, object{"op": "end", "activity": ReservedTrainingActivity}) != "ok" {
 				t.Fatal("End")
 			}
 		case "withdraw":

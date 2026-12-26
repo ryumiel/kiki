@@ -152,7 +152,7 @@ type memoryCompletion struct {
 
 // The Activity protocol and the local source registry have distinct names.
 func memoryActivity(id string) string {
-	if id == LegacyTrainingActivity {
+	if id == ReservedTrainingActivity {
 		return "training"
 	}
 	return id
