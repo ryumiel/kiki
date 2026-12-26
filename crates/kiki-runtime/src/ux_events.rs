@@ -1,7 +1,6 @@
-//! Shared UX event emission helpers for the Tauri frontend.
+//! Shared event sink, PTT session state, and `ux-event` audio warnings.
 //!
-//! All UX events emitted to the frontend use the payload types defined here.
-//! Payloads mirror the JSON schemas in `contracts/ui-event-*.schema.json`.
+//! `SessionEventCoordinator` publishes `voice-session` and `action-outcome`.
 
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,58 +39,7 @@ pub fn utc_now_rfc3339() -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Payload structs — mirror contracts/ui-event-recognition-partial.schema.json
-// ---------------------------------------------------------------------------
-
-#[derive(Serialize, Clone, Debug)]
-pub struct RecognitionPartialPayload {
-    pub kind: &'static str,
-    pub observed_at: String,
-    pub session_id: String,
-    pub text: String,
-}
-
-impl RecognitionPartialPayload {
-    pub fn new(session_id: impl Into<String>, text: impl Into<String>) -> Self {
-        Self {
-            kind: "recognition_partial",
-            observed_at: utc_now_rfc3339(),
-            session_id: session_id.into(),
-            text: text.into(),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Payload structs — mirror contracts/ui-event-ptt-session.schema.json
-// ---------------------------------------------------------------------------
-
-#[derive(Serialize, Clone, Debug)]
-pub struct PttSessionBeginPayload {
-    pub kind: &'static str,
-    pub observed_at: String,
-    pub session_id: String,
-    pub channel: String,
-    pub ptt_start_ms: u64,
-}
-
-impl PttSessionBeginPayload {
-    pub fn new(
-        session_id: impl Into<String>,
-        channel: impl Into<String>,
-        ptt_start_ms: u64,
-    ) -> Self {
-        Self {
-            kind: "ptt_session_begin",
-            observed_at: utc_now_rfc3339(),
-            session_id: session_id.into(),
-            channel: channel.into(),
-            ptt_start_ms,
-        }
-    }
-}
-
+/// Release metrics converted by the PTT event loop into a voice session end event.
 #[derive(Serialize, Clone, Debug)]
 pub struct PttSessionEndPayload {
     pub kind: &'static str,
@@ -173,152 +121,6 @@ impl PttSessionState {
 }
 
 // ---------------------------------------------------------------------------
-// Payload structs — mirror contracts/ui-event-ux.schema.json
-// ---------------------------------------------------------------------------
-
-#[derive(Serialize, Clone, Debug)]
-pub struct RecognitionFinalPayload {
-    pub kind: &'static str,
-    pub observed_at: String,
-    pub session_id: String,
-    pub raw_transcript: String,
-    pub recipient_class: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub intent_id: Option<String>,
-}
-
-impl RecognitionFinalPayload {
-    pub fn new(
-        session_id: impl Into<String>,
-        raw_transcript: impl Into<String>,
-        recipient_class: impl Into<String>,
-        intent_id: Option<String>,
-    ) -> Self {
-        Self {
-            kind: "recognition_final",
-            observed_at: utc_now_rfc3339(),
-            session_id: session_id.into(),
-            raw_transcript: raw_transcript.into(),
-            recipient_class: recipient_class.into(),
-            intent_id,
-        }
-    }
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct FallbackEngagedPayload {
-    pub kind: &'static str,
-    pub observed_at: String,
-    pub session_id: String,
-    pub recipient_class: String,
-    pub reason: String,
-}
-
-impl FallbackEngagedPayload {
-    pub fn new(
-        session_id: impl Into<String>,
-        recipient_class: impl Into<String>,
-        reason: impl Into<String>,
-    ) -> Self {
-        Self {
-            kind: "fallback_engaged",
-            observed_at: utc_now_rfc3339(),
-            session_id: session_id.into(),
-            recipient_class: recipient_class.into(),
-            reason: reason.into(),
-        }
-    }
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct AmbiguousRecipientPayload {
-    pub kind: &'static str,
-    pub observed_at: String,
-    pub session_id: String,
-    pub recipient_class: String,
-    pub candidates: Vec<String>,
-}
-
-impl AmbiguousRecipientPayload {
-    pub fn new(
-        session_id: impl Into<String>,
-        recipient_class: impl Into<String>,
-        candidates: Vec<String>,
-    ) -> Self {
-        Self {
-            kind: "ambiguous_recipient",
-            observed_at: utc_now_rfc3339(),
-            session_id: session_id.into(),
-            recipient_class: recipient_class.into(),
-            candidates,
-        }
-    }
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct ToolDispatchedPayload {
-    pub kind: &'static str,
-    pub observed_at: String,
-    pub trace_id: String,
-    pub intent_id: String,
-}
-
-impl ToolDispatchedPayload {
-    pub fn new(trace_id: impl Into<String>, intent_id: impl Into<String>) -> Self {
-        Self {
-            kind: "tool_dispatched",
-            observed_at: utc_now_rfc3339(),
-            trace_id: trace_id.into(),
-            intent_id: intent_id.into(),
-        }
-    }
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct ToolBlockedPayload {
-    pub kind: &'static str,
-    pub observed_at: String,
-    pub trace_id: String,
-    pub intent_id: String,
-    pub blocked_reason: String,
-}
-
-impl ToolBlockedPayload {
-    pub fn new(
-        trace_id: impl Into<String>,
-        intent_id: impl Into<String>,
-        blocked_reason: impl Into<String>,
-    ) -> Self {
-        Self {
-            kind: "tool_blocked",
-            observed_at: utc_now_rfc3339(),
-            trace_id: trace_id.into(),
-            intent_id: intent_id.into(),
-            blocked_reason: blocked_reason.into(),
-        }
-    }
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct ToolCompletedPayload {
-    pub kind: &'static str,
-    pub observed_at: String,
-    pub trace_id: String,
-    pub intent_id: String,
-}
-
-impl ToolCompletedPayload {
-    pub fn new(trace_id: impl Into<String>, intent_id: impl Into<String>) -> Self {
-        Self {
-            kind: "tool_completed",
-            observed_at: utc_now_rfc3339(),
-            trace_id: trace_id.into(),
-            intent_id: intent_id.into(),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Payload struct — audio capture failure
 // ---------------------------------------------------------------------------
 
@@ -385,100 +187,6 @@ impl AudioBackpressurePayload {
     }
 }
 
-// ---------------------------------------------------------------------------
-// High-level emission helper — maps RecognitionResult + DispatchOutcome to UX
-// events emitted via Tauri IPC.
-// ---------------------------------------------------------------------------
-
-/// Emit the appropriate UX events after PTT release based on recognition and
-/// dispatch outcomes.
-///
-/// Legacy voice-event mirror used during the session-store migration.
-///
-/// This helper intentionally emits only the voice-facing `ux-event` variants.
-/// Action outcome events (`tool_*`) now belong to the execution seam and are
-/// emitted on the dedicated `action-outcome` channel via `SessionEventCoordinator`.
-pub fn emit_recognition_ux_events(
-    sink: &dyn UxEventSink,
-    result: &kiki_speech::RecognitionResult,
-    outcome: &kiki_speech::ptt_dispatcher::DispatchOutcome,
-    radio_ctx: &kiki_api::world_model::RadioContext,
-) {
-    use kiki_speech::ptt_dispatcher::DispatchOutcome;
-    use kiki_speech::RecognitionResult;
-
-    let session_id = match result {
-        RecognitionResult::Dispatched { session_id, .. }
-        | RecognitionResult::DispatchedWithParameter { session_id, .. }
-        | RecognitionResult::DispatchedStructured { session_id, .. } => {
-            session_id.clone().unwrap_or_default()
-        }
-        RecognitionResult::Fallback | RecognitionResult::Error(_) => String::new(),
-    };
-
-    let raw_transcript = match result {
-        RecognitionResult::Dispatched { raw_transcript, .. } => raw_transcript.clone(),
-        RecognitionResult::DispatchedWithParameter { parameter, .. } => parameter.clone(),
-        RecognitionResult::DispatchedStructured { command, .. } => command.raw_text.clone(),
-        RecognitionResult::Fallback | RecognitionResult::Error(_) => String::new(),
-    };
-
-    let recipient_class = radio_ctx
-        .recipient_category
-        .clone()
-        .unwrap_or_else(|| "unknown".to_string());
-
-    match outcome {
-        DispatchOutcome::Queued { intent_id }
-        | DispatchOutcome::Executed { intent_id }
-        | DispatchOutcome::Blocked { intent_id, .. } => {
-            sink.emit_ux_event(
-                "ux-event",
-                serde_json::to_value(RecognitionFinalPayload::new(
-                    &session_id,
-                    &raw_transcript,
-                    &recipient_class,
-                    Some(intent_id.clone()),
-                ))
-                .unwrap(),
-            );
-        }
-        DispatchOutcome::NoMatch => {
-            sink.emit_ux_event(
-                "ux-event",
-                serde_json::to_value(FallbackEngagedPayload::new(
-                    &session_id,
-                    &recipient_class,
-                    "no_match",
-                ))
-                .unwrap(),
-            );
-        }
-        DispatchOutcome::AmbiguousRecipient { candidates } => {
-            sink.emit_ux_event(
-                "ux-event",
-                serde_json::to_value(AmbiguousRecipientPayload::new(
-                    &session_id,
-                    &recipient_class,
-                    candidates.clone(),
-                ))
-                .unwrap(),
-            );
-        }
-        DispatchOutcome::Error(msg) => {
-            sink.emit_ux_event(
-                "ux-event",
-                serde_json::to_value(FallbackEngagedPayload::new(
-                    &session_id,
-                    &recipient_class,
-                    msg.as_str(),
-                ))
-                .unwrap(),
-            );
-        }
-    }
-}
-
 #[cfg(test)]
 pub struct CollectingEventSink {
     pub events: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
@@ -536,32 +244,10 @@ mod tests {
     }
 
     #[test]
-    fn recognition_partial_payload_has_correct_kind() {
-        let p = RecognitionPartialPayload::new("sess-1", "tower traffic");
-        assert_eq!(p.kind, "recognition_partial");
-        assert_eq!(p.session_id, "sess-1");
-        assert_eq!(p.text, "tower traffic");
-    }
-
-    #[test]
-    fn ptt_session_begin_payload_has_correct_kind() {
-        let p = PttSessionBeginPayload::new("sess-2", "TX1", 1234);
-        assert_eq!(p.kind, "ptt_session_begin");
-        assert_eq!(p.ptt_start_ms, 1234);
-    }
-
-    #[test]
     fn ptt_session_end_payload_has_correct_kind() {
         let p = PttSessionEndPayload::new("sess-3", "TX1", 9999, false, None, None);
         assert_eq!(p.kind, "ptt_session_end");
         assert!(!p.timed_out);
-    }
-
-    #[test]
-    fn recognition_final_payload_serializes_intent_id_as_absent_when_none() {
-        let p = RecognitionFinalPayload::new("sess-4", "request landing", "ATC", None);
-        let json = serde_json::to_value(&p).unwrap();
-        assert!(!json.as_object().unwrap().contains_key("intent_id"));
     }
 
     #[test]
@@ -634,74 +320,5 @@ mod tests {
         let v = serde_json::to_value(&p).unwrap();
         assert!(v.get("release_to_completion_ms").is_none());
         assert!(v.get("latency_budget_exceeded").is_none());
-    }
-
-    #[test]
-    fn emit_ambiguous_recipient_emits_correct_event() {
-        use kiki_api::world_model::RadioContext;
-        use kiki_speech::ptt_dispatcher::DispatchOutcome;
-        use kiki_speech::RecognitionResult;
-
-        let sink = CollectingEventSink::new();
-        let result = RecognitionResult::Fallback;
-        let outcome = DispatchOutcome::AmbiguousRecipient {
-            candidates: vec!["Arco 1-1".to_string(), "Arco 1-2".to_string()],
-        };
-        let radio_ctx = RadioContext {
-            radio_index: 0,
-            radio_name: None,
-            frequency_mhz: None,
-            player_callsign: None,
-            recipient: None,
-            recipient_category: Some("Tanker".to_string()),
-            recipients_on_frequency: vec![],
-            is_intercom: false,
-        };
-
-        emit_recognition_ux_events(&sink, &result, &outcome, &radio_ctx);
-
-        let events = sink.events.lock().unwrap();
-        assert_eq!(events.len(), 1, "should emit exactly one event");
-        let (channel, payload) = &events[0];
-        assert_eq!(channel, "ux-event");
-        assert_eq!(payload["kind"], "ambiguous_recipient");
-        assert_eq!(payload["recipient_class"], "Tanker");
-        let candidates = payload["candidates"].as_array().expect("candidates array");
-        assert_eq!(candidates.len(), 2);
-        assert_eq!(candidates[0], "Arco 1-1");
-        assert_eq!(candidates[1], "Arco 1-2");
-    }
-
-    #[test]
-    fn ambiguous_recipient_payload_has_correct_kind() {
-        let p = AmbiguousRecipientPayload::new(
-            "sess-10",
-            "Tanker",
-            vec!["Arco 1-1".to_string(), "Arco 1-2".to_string()],
-        );
-        assert_eq!(p.kind, "ambiguous_recipient");
-        assert_eq!(p.session_id, "sess-10");
-        assert_eq!(p.recipient_class, "Tanker");
-        assert_eq!(p.candidates, vec!["Arco 1-1", "Arco 1-2"]);
-    }
-
-    #[test]
-    fn ambiguous_recipient_payload_schema_fields() {
-        let p = AmbiguousRecipientPayload::new(
-            "sess-10",
-            "Tanker",
-            vec!["Arco 1-1".to_string(), "Arco 1-2".to_string()],
-        );
-        let json = serde_json::to_value(&p).expect("must serialize");
-        assert_eq!(json["kind"], "ambiguous_recipient");
-        assert!(json["observed_at"].is_string());
-        assert_eq!(json["session_id"], "sess-10");
-        assert_eq!(json["recipient_class"], "Tanker");
-        let candidates = json["candidates"]
-            .as_array()
-            .expect("candidates must be array");
-        assert_eq!(candidates.len(), 2);
-        assert_eq!(candidates[0], "Arco 1-1");
-        assert_eq!(candidates[1], "Arco 1-2");
     }
 }
