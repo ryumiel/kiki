@@ -1,4 +1,5 @@
 use super::CoreRuntime;
+use crate::tool_bridge::normalize_checklist_intent;
 use kiki_api::world_model::ToolValidationContext;
 use kiki_core::checklists::runner::{ChecklistEvidence, ChecklistOperationReason};
 use kiki_core::checklists::ChecklistStatus as EngineChecklistStatus;
@@ -12,13 +13,6 @@ const LANDING_GEAR_LAMP_IDS: [&str; 3] = [
     "PLT_GEAR_NOSE_IND_L",
     "PLT_GEAR_R_IND_L",
 ];
-
-fn normalize_checklist_intent(intent: &str) -> String {
-    intent
-        .strip_prefix("CHECKLIST.")
-        .map(|suffix| format!("CHK.{suffix}"))
-        .unwrap_or_else(|| intent.to_string())
-}
 
 fn checklist_blocked_reason(reason: ChecklistOperationReason) -> &'static str {
     match reason {
@@ -479,6 +473,28 @@ mod tests {
             trace_id: Some(format!("checklist-{action}")),
             timestamp: None,
         }
+    }
+
+    #[test]
+    fn checklist_alias_starts_the_same_run_as_the_canonical_intent() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let ctx = WorldModel::default().validation_context();
+        let start = ToolRequest {
+            intent: "CHECKLIST.LANDING".into(),
+            ..checklist_request("start")
+        };
+        assert!(runtime.process_tool_request(&ctx, start).executed);
+        assert_eq!(
+            runtime.checklist_engine.active_checklist_id(),
+            Some("CHK.LANDING")
+        );
+        assert!(
+            runtime
+                .process_tool_request(&ctx, checklist_request("abort"))
+                .executed
+        );
     }
 
     #[test]
