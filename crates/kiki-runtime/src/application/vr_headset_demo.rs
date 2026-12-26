@@ -30,18 +30,7 @@ fn draft(
     };
     let settings = crate::configuration::validate_vr_preview_draft(settings)
         .map_err(|_| SettingsSessionCode::InvalidRequest)?;
-    for color in [
-        &settings.style_overrides.bg_color,
-        &settings.style_overrides.text_color,
-        &settings.style_overrides.border_color,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if kiki_vr::vr_settings::hex_to_rgba(color).is_none() {
-            return Err(SettingsSessionCode::InvalidRequest);
-        }
-    }
+    super::vr_colors::validate(&settings.style_overrides)?;
     Ok((draft_id.clone(), settings.into()))
 }
 
@@ -156,6 +145,19 @@ impl TemporaryDevice for Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headset_demo_draft_validates_optional_colors() {
+        crate::application::vr_colors::check_draft_colors(|settings| {
+            let request = TemporarySettingsParameters::VrHeadsetDemo {
+                draft_id: "demo".into(),
+                settings,
+            };
+            let (id, settings) = draft(&request)?;
+            assert_eq!(id, "demo");
+            Ok(serde_json::to_value(settings.style_overrides).unwrap())
+        });
+    }
 
     #[tokio::test]
     async fn headset_demo_publication_uses_actual_lease_fence_after_queueing() {

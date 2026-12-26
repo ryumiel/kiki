@@ -53,18 +53,7 @@ fn draft(
     };
     let settings =
         validate_vr_preview_draft(settings).map_err(|_| SettingsSessionCode::InvalidRequest)?;
-    for color in [
-        &settings.style_overrides.bg_color,
-        &settings.style_overrides.text_color,
-        &settings.style_overrides.border_color,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if kiki_vr::vr_settings::hex_to_rgba(color).is_none() {
-            return Err(SettingsSessionCode::InvalidRequest);
-        }
-    }
+    super::vr_colors::validate(&settings.style_overrides)?;
     Ok((draft_id, settings))
 }
 
@@ -311,6 +300,19 @@ fn job_is_empty(job: HANDLE) -> io::Result<bool> {
 mod tests {
     use super::*;
     use crate::application::integration::windows_tests::fixture;
+
+    #[test]
+    fn preview_draft_validates_optional_colors() {
+        crate::application::vr_colors::check_draft_colors(|settings| {
+            let request = TemporarySettingsParameters::VrPreview {
+                draft_id: "preview".into(),
+                settings,
+            };
+            let (id, settings) = draft(&request)?;
+            assert_eq!(id, "preview");
+            Ok(serde_json::to_value(settings.style_overrides).unwrap())
+        });
+    }
 
     #[tokio::test]
     async fn retirement_accepts_an_already_removed_draft_directory() {
