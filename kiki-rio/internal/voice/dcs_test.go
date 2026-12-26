@@ -185,6 +185,102 @@ func TestDCSCallIsolation(t *testing.T) {
 	p.status(nil, false, false)
 }
 
+func TestDCSMixedToolResponse(t *testing.T) {
+	for _, scenario := range []string{"audio_first", "call_first_late_audio_close", "retired_before_drain", "multiple_calls", "incomplete_call", "unpublished", "duplicate_item", "wrong_audio_part"} {
+		t.Run(scenario, func(t *testing.T) {
+			const name = "execute_jester"
+			const response = "first-mixed"
+			tool := dcsTool(name, "Select navigation", object{"intent": object{"type": "string"}}, "intent")
+			f, p, initial, op, _, token := startSharedQueryTurn(t, object{
+				"type": coreRelayPublish, "request_id": 2, "source_instance_id": "simulator",
+				"context": object{}, "availability": "available", "transition_revision": "1",
+				"context_scope_id": "flight", "observation_revision": "1", "observation_validity": object{},
+				"capabilities": []object{{"id": name, "readOnly": false, "tool": tool}},
+			})
+			f.provider(responseCreated(response, token))
+			f.provider(responsePCM(response, testPCM(6, 9)))
+			p.status(op, false, true)
+			output := p.read("output_audio")
+			mixed := dcsToolTerminal("mixed", name, `{"intent":"JESTER.NAV_WPT_NEXT"}`)
+			terminal := mixed["response"].(object)
+			call := terminal["output"].([]object)[0]
+			audio := responseTerminal(response)["response"].(object)["output"].([]object)[0]
+			audio["content"].([]object)[0]["transcript"] = "One moment."
+			parts := []object{call, audio}
+			invalid := true
+			switch scenario {
+			case "audio_first", "retired_before_drain":
+				parts = []object{audio, call}
+				invalid = false
+			case "call_first_late_audio_close":
+				invalid = false
+			case "multiple_calls":
+				parts = append(parts, dcsToolTerminal("second", name, `{}`)["response"].(object)["output"].([]object)[0])
+			case "incomplete_call":
+				call["status"] = "incomplete"
+			case "unpublished":
+				call["name"] = "unknown"
+			case "duplicate_item":
+				call["id"] = audio["id"]
+			case "wrong_audio_part":
+				audio["id"] = "another-item"
+			}
+			terminal["output"] = parts
+			if !invalid && scenario != "call_first_late_audio_close" {
+				f.provider(responsePartDone(response))
+			}
+			f.provider(mixed)
+			if invalid {
+				if abort := p.read("output_abort"); abort["reason"] != "provider_lost" {
+					t.Fatal(abort)
+				}
+				if status := p.read("status"); status["operation_id"] != nil || status["reason"] != "provider_lost" {
+					t.Fatal(status)
+				}
+				f.noCreate()
+				return
+			}
+			f.provider(mixed)
+			if scenario == "call_first_late_audio_close" {
+				f.provider(responsePartDone(response))
+			}
+			if done := p.read("output_done"); done["output_id"] != output["output_id"] || done["final_samples"] != float64(6) {
+				t.Fatal(done)
+			}
+			if event := expectSharedEvent(p, "conversation_event", initial, "2", "transcript"); event["text"] != "One moment." {
+				t.Fatal(event)
+			}
+			// A second invocation or a premature dispatch would precede the
+			// heartbeat on the same ordered Voice connection.
+			f.wsBarrier()
+			heartbeat(p)
+			if scenario == "retired_before_drain" {
+				p.send(object{"type": "end", "request_id": 8, "operation_id": op})
+				p.reply(8)
+				p.status(nil, false, false)
+				expectSharedEvent(p, "conversation_event", initial, "3", "state")
+				heartbeat(p)
+				f.noCreate()
+				return
+			}
+			p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"], "played_samples": 6, "state": "complete"})
+			invoke := p.read("core_relay_invoke")
+			if invoke["capability_id"] != name || invoke["read_only"] != false || invoke["arguments"].(object)["intent"] != "JESTER.NAV_WPT_NEXT" {
+				t.Fatal(invoke)
+			}
+			p.status(op, false, false)
+			heartbeat(p)
+			p.send(object{"type": coreRelayResult, "provider_id": invoke["provider_id"], "publication_id": invoke["publication_id"], "conversation_id": invoke["conversation_id"], "call_id": invoke["call_id"], "result": "executed", "output": object{"outcome": "executed", "trace_id": "mixed-trace"}})
+			item := f.wsCommand("conversation.item.create")["item"].(object)
+			var result object
+			if item["call_id"] != "call-mixed" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["trace_id"] != "mixed-trace" {
+				t.Fatal(item)
+			}
+			f.wsCommand("response.create")
+		})
+	}
+}
+
 func checkNativeRelay(t *testing.T, core *moduleHTTP, want, reason string) {
 	var catalog ownedCoreCatalog
 	if err := core.readJSON(t.Context(), "/v1/tools", nil, 128<<10, &catalog); err != nil {
