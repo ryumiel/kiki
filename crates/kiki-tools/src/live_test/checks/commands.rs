@@ -5,7 +5,9 @@
 use crate::live_test::expectations::CommandTest;
 use crate::live_test::results::CheckResult;
 use crate::vaicom::client::VaicomClient;
-use crate::vaicom::intents::{command_insert_and_parameters, find_vaicom_mapping};
+use crate::vaicom::intents::{
+    command_insert_and_parameters, find_vaicom_mapping, INTENT_TO_VAICOM,
+};
 use crate::vaicom::protocol::RadioEvent;
 use crate::vaicom::{VaicomState, VAICOM_EVENTS_PORT};
 use kiki_core::intents::{catalog::RoutingCategory, IntentCatalog};
@@ -155,6 +157,9 @@ impl CommandCheck {
             .map_err(|e| format!("Failed to send command: {e}"))?;
 
         let sent = format!("{dcsid} (wmsg_id={wmsg_id}, selectunit={selectunit})");
+        let needs_key = INTENT_TO_VAICOM
+            .iter()
+            .any(|&(_, key, id)| id == wmsg_id && key != dcsid);
         tokio::time::timeout(self.config.response_timeout, async {
             let mut buf = vec![0; 65535];
             loop {
@@ -167,7 +172,10 @@ impl CommandCheck {
                 };
                 if event.domsg
                     && event.eventid == wmsg_id
-                    && event.eventkey.as_deref().is_none_or(|key| key == dcsid)
+                    && event
+                        .eventkey
+                        .as_deref()
+                        .map_or(!needs_key, |key| key == dcsid)
                     && (selectunit == 0 || event.receiver.id == selectunit)
                     && self.player.is_none_or(|id| id == event.sender.id)
                     && event
@@ -265,15 +273,23 @@ mod tests {
         let events = ("127.0.0.1", check.config.events_port);
         let event = |receiver, command, text: &str| {
             json!({
-                "domsg": true, "eventid": command, "text": text,
+                "domsg": true, "eventid": command, "eventkey": "wMsgLeaderRefueling", "text": text,
                 "pMsgSender": {"id_": 7}, "pMsgReceiver": {"id_": receiver}
             })
-            .to_string()
         };
+        let mut missing_key = event(42, 4125, "request");
+        missing_key.as_object_mut().unwrap().remove("eventkey");
+        let mut conflicting_key = event(42, 4125, "request");
+        conflicting_key["eventkey"] = json!("wMsgLeaderIntentToRefuel");
         for (expected, traffic, passes) in [
             (
                 "Executed",
-                vec![event(41, 4125, "Arco1-1"), event(42, 4126, "Arco1-1")],
+                vec![
+                    event(41, 4125, "Arco1-1"),
+                    event(42, 4126, "Arco1-1"),
+                    missing_key,
+                    conflicting_key,
+                ],
                 false,
             ),
             ("Executed", vec![event(42, 4125, "request")], true),
@@ -296,7 +312,10 @@ mod tests {
                 assert_eq!(packet["selectunit"], 42);
                 assert_eq!(packet["command"], 4125);
                 for message in traffic {
-                    capture.send_to(message.as_bytes(), events).await.unwrap();
+                    capture
+                        .send_to(message.to_string().as_bytes(), events)
+                        .await
+                        .unwrap();
                 }
             };
             let (result, ()) = tokio::join!(check.run_single(&test), fixture);
