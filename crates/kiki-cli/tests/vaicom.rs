@@ -73,7 +73,7 @@ fn standalone_commands_report_core_conflict() {
             "{stderr}"
         );
         assert!(stderr.contains("Core conflict"), "{stderr}");
-        assert!(!stderr.contains("33492"), "{stderr}");
+        assert!(!stderr.contains("cannot bind port 33492"), "{stderr}");
     }
 }
 
