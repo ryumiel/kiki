@@ -32,6 +32,90 @@ describe("shared settings hosts", () => {
   it.each([
     FrontendSettingsHost,
     IntegrationSettingsHost,
+  ])("shares both refresh controls without changing drafts or test devices in %s", async (Host) => {
+    const { adapter } = previewFixture();
+    function choices(
+      category: SettingsChoices["category"],
+      generation: string,
+    ): SettingsChoices {
+      const id = `${category}-${generation}`;
+      return {
+        category,
+        generation,
+        supported_kinds: ["capture_test", "sample_playback"],
+        admission_health: "available",
+        entries: [
+          {
+            id,
+            label: id,
+            is_default: false,
+            availability: "available",
+            saved_selection: { status: "name", name: id },
+          },
+        ],
+      };
+    }
+    vi.mocked(adapter.settingsChoices).mockImplementation(async (_, category) =>
+      choices(category, "temporary"),
+    );
+    let generation = "first";
+    let resolveOld!: (reply: SettingsChoices) => void;
+    adapter.audioChoices = vi.fn<
+      NonNullable<SettingsOperations["audioChoices"]>
+    >(async (category) => {
+      if (generation === "second" && category === "audio_input")
+        return new Promise((resolve) => {
+          resolveOld = resolve;
+        });
+      if (generation === "third" && category === "audio_output")
+        throw new Error("unsupported");
+      return choices(category, generation);
+    });
+    render(<Host adapter={adapter} />);
+    const input = await screen.findByLabelText("Integration input device");
+    const output = screen.getByLabelText("Integration output device");
+    const mic = screen.getByLabelText("Test microphone");
+    const playback = screen.getByLabelText("Sample output");
+    await within(input).findByText("audio_input-first");
+    expect(adapter.audioChoices).toHaveBeenCalledTimes(2);
+    fireEvent.change(input, {
+      target: { value: "choice:audio_input-first" },
+    });
+    fireEvent.change(mic, { target: { value: "audio_input-temporary" } });
+    fireEvent.change(playback, {
+      target: { value: "audio_output-temporary" },
+    });
+
+    generation = "second";
+    fireEvent.click(screen.getByText("Refresh audio devices"));
+    await within(output).findByText("audio_output-second");
+    expect(
+      within(screen.getByLabelText("Outputs")).getByText("audio_output-second"),
+    ).toBeVisible();
+    expect(adapter.audioChoices).toHaveBeenCalledTimes(4);
+
+    generation = "third";
+    fireEvent.click(screen.getByText("Refresh saved devices"));
+    await within(input).findByText("audio_input-third");
+    await act(async () => resolveOld(choices("audio_input", "second")));
+    expect(
+      within(screen.getByLabelText("Inputs")).getByText("audio_input-third"),
+    ).toBeVisible();
+    expect(screen.queryByText("audio_input-second")).toBeNull();
+    expect(screen.queryByText("audio_output-second")).toBeNull();
+    expect(
+      screen.getByText("Audio discovery is unsupported by this Integration."),
+    ).toBeVisible();
+    expect(input).toHaveDisplayValue("Retained: audio_input-first");
+    expect(mic).toHaveValue("audio_input-temporary");
+    expect(playback).toHaveValue("audio_output-temporary");
+    expect(adapter.audioChoices).toHaveBeenCalledTimes(6);
+    expect(adapter.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
   ])("lists Integration audio through the scoped adapter in %s", async (Host) => {
     const { adapter } = fixture();
     let disconnected = false;

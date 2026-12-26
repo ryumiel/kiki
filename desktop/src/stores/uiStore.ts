@@ -1,8 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { create } from "zustand";
 import type { ViewTab } from "../components/layout/Sidebar";
-import type { AudioDevice } from "../core/audioApi";
-import * as audioApi from "../core/audioApi";
 import * as processApi from "../core/processApi";
 import type { PttTxSlot } from "../core/pttApi";
 import * as pttApi from "../core/pttApi";
@@ -11,11 +9,6 @@ import { showToast } from "./toastStore";
 export interface UiState {
   // Local UI state
   activeTab: ViewTab;
-  loading: boolean;
-  inputDevices: AudioDevice[];
-  selectedDevice: string | null;
-  outputDevices: AudioDevice[];
-  selectedOutputDevice: string | null;
   appVersion: string;
   appMode: string;
   stateViewerOpen: boolean;
@@ -26,8 +19,6 @@ export interface UiState {
 
   // Actions
   setActiveTab: (tab: ViewTab) => void;
-  setSelectedDevice: (id: string | null) => void;
-  setSelectedOutputDevice: (id: string | null) => void;
   setStateViewerOpen: (open: boolean) => void;
   setStateViewerData: (data: Record<string, unknown> | null) => void;
   setCopyFeedback: (msg: string) => void;
@@ -38,11 +29,6 @@ export interface UiState {
 
 export const useUiStore = create<UiState>((set, get) => ({
   activeTab: "launch-readiness",
-  loading: true,
-  inputDevices: [],
-  selectedDevice: null,
-  outputDevices: [],
-  selectedOutputDevice: null,
   appVersion: "",
   appMode: "",
   stateViewerOpen: false,
@@ -52,8 +38,6 @@ export const useUiStore = create<UiState>((set, get) => ({
   settingsScrollTarget: null,
 
   setActiveTab: (tab: ViewTab) => set({ activeTab: tab }),
-  setSelectedDevice: (id) => set({ selectedDevice: id }),
-  setSelectedOutputDevice: (id) => set({ selectedOutputDevice: id }),
   setStateViewerOpen: (open) => set({ stateViewerOpen: open }),
   setStateViewerData: (data) => set({ stateViewerData: data }),
   setCopyFeedback: (msg) => set({ copyFeedback: msg }),
@@ -77,28 +61,6 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
 
   initialize: async () => {
-    try {
-      const [devices, outDevices] = await Promise.all([
-        audioApi.getInputDevices(),
-        audioApi.getOutputDevices(),
-      ]);
-
-      const defaultIn = devices.find((d) => d.is_default);
-      const defaultOut = outDevices.find((d) => d.is_default);
-
-      set({
-        inputDevices: devices,
-        outputDevices: outDevices,
-        selectedDevice: defaultIn?.id ?? null,
-        selectedOutputDevice: defaultOut?.id ?? null,
-      });
-    } catch (e) {
-      console.error("Failed to load audio devices:", e);
-      showToast("error", "Failed to load audio devices");
-    } finally {
-      set({ loading: false });
-    }
-
     try {
       const version = await getVersion();
       set({ appVersion: version });

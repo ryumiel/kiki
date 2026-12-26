@@ -54,8 +54,11 @@ Cockpit voice attachment follows its own connection flow.
 
 Open Kiki Integration's **Audio & speech** settings and find **Integration
 audio devices**. The input and output lists show Integration's current
-devices, default and availability. Use
-**Refresh audio devices** after changing Windows audio devices. See
+devices, default and availability. After changing Windows audio devices, use
+**Refresh audio devices** or **Refresh saved devices**. In both Integration
+and Frontend, either button updates the lists and saved device options while
+preserving unsaved edits. Microphone tests and sample playback have separate
+selections and refresh controls. See
 [Integration administration](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
 for selection and admission behavior.
 

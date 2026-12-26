@@ -27,6 +27,9 @@ const native = vi.hoisted(() => ({
   visible: vi.fn(),
 }));
 
+vi.mock("@tauri-apps/api/app", () => ({
+  getVersion: async () => "1.2.3",
+}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: native.invoke,
   Channel: class {
@@ -253,11 +256,7 @@ it.each([
   const priorUi = useUiStore.getState();
   const priorConnection = useConnectionStore.getState().initialize;
   const priorSession = useSessionStore.getState().initialize;
-  useUiStore.setState({
-    activeTab: "settings",
-    loading: false,
-    initialize: async () => {},
-  });
+  useUiStore.setState({ activeTab: "settings" });
   useConnectionStore.setState({ initialize: async () => () => {} });
   useSessionStore.setState({ initialize: async () => () => {} });
   let release!: () => void;
@@ -274,6 +273,7 @@ it.each([
   const fallback = native.invoke.getMockImplementation()!;
   native.invoke.mockImplementation(
     async (command: string, args: { action?: SettingsAction }) => {
+      if (command === "get_app_mode") return "local_runtime";
       if (command === "get_bootstrap")
         return {
           current_mode: "local_runtime",
@@ -353,6 +353,12 @@ it.each([
   try {
     render(<App />);
     const tab = await screen.findByRole("button", { name: "AI provider" });
+    expect(useUiStore.getState()).toMatchObject({
+      appVersion: "1.2.3",
+      appMode: "local_runtime",
+    });
+    expect(callArgs("get_input_devices")).toHaveLength(0);
+    expect(callArgs("get_output_devices")).toHaveLength(0);
     fireEvent.click(tab);
     const provider = await screen.findByLabelText("AI provider");
     expect(screen.getByText("Running: Local runtime")).toBeVisible();

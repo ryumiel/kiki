@@ -87,7 +87,6 @@ function RuntimeApp({
   const {
     activeTab,
     setActiveTab,
-    loading,
     stateViewerOpen,
     setStateViewerOpen,
     stateViewerData,
@@ -150,10 +149,6 @@ function RuntimeApp({
       setTimeout(() => setCopyFeedback("Copy JSON"), 2000);
     }
   };
-
-  if (loading) {
-    return <div className="loading-screen">Loading Kiki...</div>;
-  }
 
   return (
     <MainLayout
