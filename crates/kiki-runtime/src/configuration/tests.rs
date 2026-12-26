@@ -316,7 +316,7 @@ fn guarded_windows_migration_retains_and_reconfirms_without_replay() {
 }
 
 #[test]
-fn v3_inspection_rejects_raw_out_of_range_value() {
+fn v3_inspection_and_owner_reject_raw_out_of_range_value() {
     let root = storage_test_directory();
     let root = root.path().canonicalize().unwrap();
     let config = root.join("config");
@@ -333,6 +333,15 @@ fn v3_inspection_rejects_raw_out_of_range_value() {
 
     assert!(read_persisted_settings(&root).is_err());
     let owner = ConfigurationOwner::open(&root).unwrap();
+    assert!(owner.read(ConfigurationResource::RuntimeSettings).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(owner
+        .change_settings(|settings| {
+            settings.audio.rio_volume = 0.5;
+            Ok(())
+        })
+        .is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert_eq!(owner.prepare_migration().resources[0].status, "blocked");
     assert_eq!(std::fs::read(path).unwrap(), bytes);
     assert!(!config.join("settings.legacy-recovery.json").exists());

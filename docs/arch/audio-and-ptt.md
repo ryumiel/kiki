@@ -58,13 +58,16 @@ on demand). All lanes mix through a single CPAL output stream.
 ### 2. Audio Capture and Resampling
 
 Audio capture uses a three-tier config negotiation: exact 24 kHz mono f32 → any channels at
-24 kHz → highest max rate. A `SincFixedIn` resampler converts the device's native format to
-24 kHz mono i16 inside the CPAL callback before pushing to the ring buffer.
+24 kHz → highest max rate. The CPAL callback pushes interleaved f32 samples into a ring
+buffer. The drain thread converts them to 24 kHz and 16 kHz mono i16 in separate paths.
 
 - Constants: `TARGET_SAMPLE_RATE = 24_000`, `CHUNK_SAMPLES = 480` (20 ms at 24 kHz),
   `PREROLL_SAMPLES = 12_000` (500 ms).
-- Resampling happens **in the callback** before the ring buffer push; PTT press/release
-  methods return `Vec<i16>` directly with no additional processing.
+- Each path removes only the source frames it consumed. At the device's native rate,
+  every complete frame is consumed immediately. `SincFixedIn` consumes blocks of 480
+  source frames. Each path keeps any incomplete input for the next batch.
+- The 24 kHz path always feeds pre-roll. Both paths accumulate output chunks only
+  while PTT is active.
 - `SincFixedIn` output length for a chunk does not always equal the simple ratio; pad/truncate
   to the expected target length for deterministic tests.
 - For `f32 → i16` conversion, handle ±1.0 explicitly to guarantee saturation at -32768/32767.
