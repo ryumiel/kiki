@@ -40,13 +40,20 @@ const XrFrameEndInfo* OverlayRenderer::render_frame(
     return frameEndInfo;
   }
 
-  upload_atlas_if_needed(shmReader);
-
-  const LayoutDescriptor* layout = shmReader.read_layout();
-  const bool layoutChanged = shmReader.layout_changed();
-  if (layout != nullptr && (!m_hasLayout || layoutChanged)) {
-    rebuild_quad_layers(layout, m_lastAtlasWidth, m_lastAtlasHeight);
-    m_hasLayout = true;
+  const auto frame = shmReader.read_frame();
+  if (!frame) {
+    return frameEndInfo;
+  }
+  if (frame->sessionId != m_appliedSessionId || frame->frameRef != m_appliedFrameRef) {
+    // A failed release can leave the swapchain image uncertain. Skip the
+    // overlay until a complete upload succeeds, even if the reader is cached.
+    m_appliedFrameRef = INVALID_FRAME_REF;
+    if (!upload_atlas(*frame)) {
+      return frameEndInfo;
+    }
+    rebuild_quad_layers(&frame->layout, frame->atlas.width, frame->atlas.height);
+    m_appliedSessionId = frame->sessionId;
+    m_appliedFrameRef = frame->frameRef;
   }
 
   if (m_quadCount == 0 || m_maxLayerCount == 0) {
@@ -79,73 +86,50 @@ const XrFrameEndInfo* OverlayRenderer::render_frame(
   return &m_modifiedFrameEndInfo;
 }
 
-bool OverlayRenderer::upload_atlas_if_needed(ShmReader& shmReader) {
-  const auto [atlasHeader, atlasPixels] = shmReader.read_atlas();
-  if (atlasHeader == nullptr || atlasPixels == nullptr) {
-    return false;
-  }
-
-  if (!shmReader.atlas_changed()) {
-    return true;
-  }
-
-  if (atlasHeader->width != 0 && atlasHeader->height != 0) {
-    m_lastAtlasWidth = atlasHeader->width;
-    m_lastAtlasHeight = atlasHeader->height;
-  }
-
+bool OverlayRenderer::upload_atlas(const ShmReader::FrameView& frame) {
   if (m_overlaySwapchain == XR_NULL_HANDLE || m_deviceContext == nullptr || m_swapchainTextures.empty() ||
       m_acquireSwapchainImage == nullptr || m_waitSwapchainImage == nullptr ||
       m_releaseSwapchainImage == nullptr) {
     return false;
   }
 
-  if (!packAtlasUpload(m_swapchainFormat, *atlasHeader,
-                       std::span<const uint8_t>(atlasPixels, ATLAS_PIXEL_BYTES), m_uploadPixels)) {
+  if (!packAtlasUpload(m_swapchainFormat, frame.atlas, frame.pixels, m_uploadPixels)) {
     return false;
   }
 
-  XrSwapchainImageAcquireInfo acquireInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-  uint32_t imageIndex = 0;
-  XrResult xrResult = m_acquireSwapchainImage(m_overlaySwapchain, &acquireInfo, &imageIndex);
-  if (xrResult != XR_SUCCESS) {
-    return false;
+  // Resume the outstanding image after a failed wait or release. Acquiring
+  // another image would leave the older one at the front of the XR queue.
+  if (m_imageState == ImageState::Idle) {
+    XrSwapchainImageAcquireInfo acquireInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    if (XR_FAILED(m_acquireSwapchainImage(m_overlaySwapchain, &acquireInfo, &m_imageIndex))) {
+      return false;
+    }
+    m_imageState = ImageState::Acquired;
+  }
+  if (m_imageState == ImageState::Acquired) {
+    XrSwapchainImageWaitInfo waitInfo{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    waitInfo.timeout = XR_INFINITE_DURATION;
+    const XrResult result = m_waitSwapchainImage(m_overlaySwapchain, &waitInfo);
+    if (XR_FAILED(result) || result == XR_TIMEOUT_EXPIRED) {
+      return false;
+    }
+    m_imageState = ImageState::Waited;
   }
 
-  XrSwapchainImageWaitInfo waitInfo{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-  waitInfo.timeout = XR_INFINITE_DURATION;
-  xrResult = m_waitSwapchainImage(m_overlaySwapchain, &waitInfo);
-  if (xrResult != XR_SUCCESS) {
-    XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    m_releaseSwapchainImage(m_overlaySwapchain, &releaseInfo);
-    return false;
+  ID3D11Texture2D* targetTexture =
+      m_imageIndex < m_swapchainTextures.size() ? m_swapchainTextures[m_imageIndex] : nullptr;
+  if (targetTexture != nullptr) {
+    const D3D11_BOX uploadBox{0, 0, 0, frame.atlas.width, frame.atlas.height, 1};
+    m_deviceContext->UpdateSubresource(
+        targetTexture, 0, &uploadBox, m_uploadPixels.data(), frame.atlas.width * 4, 0);
   }
-
-  if (imageIndex >= m_swapchainTextures.size()) {
-    XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    m_releaseSwapchainImage(m_overlaySwapchain, &releaseInfo);
-    return false;
-  }
-
-  ID3D11Texture2D* targetTexture = m_swapchainTextures[imageIndex];
-  if (targetTexture == nullptr) {
-    XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    m_releaseSwapchainImage(m_overlaySwapchain, &releaseInfo);
-    return false;
-  }
-
-  const D3D11_BOX uploadBox{0, 0, 0, atlasHeader->width, atlasHeader->height, 1};
-  m_deviceContext->UpdateSubresource(
-      targetTexture,
-      0,
-      &uploadBox,
-      m_uploadPixels.data(),
-      atlasHeader->width * 4,
-      0);
 
   XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-  xrResult = m_releaseSwapchainImage(m_overlaySwapchain, &releaseInfo);
-  return xrResult == XR_SUCCESS;
+  if (XR_FAILED(m_releaseSwapchainImage(m_overlaySwapchain, &releaseInfo))) {
+    return false;
+  }
+  m_imageState = ImageState::Idle;
+  return targetTexture != nullptr;
 }
 
 void OverlayRenderer::rebuild_quad_layers(

@@ -2,6 +2,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -26,8 +28,7 @@ static_assert(std::atomic_ref<uint64_t>::is_always_lock_free,
 
 /// Reads VR overlay data from named shared memory produced by vr-compositor.
 ///
-/// The reader keeps the renderer-facing API stable by copying the latest valid
-/// coherent v4 frame snapshot into local storage on demand.
+/// Copies the latest valid coherent v4 frame snapshot into local storage on demand.
 class ShmReader {
 public:
   ShmReader();
@@ -43,6 +44,17 @@ public:
   void close();
 
   bool is_open() const { return m_shmBlock != nullptr; }
+
+  struct FrameView {
+    uint64_t sessionId;
+    uint64_t frameRef;
+    const AtlasHeader& atlas;
+    std::span<const uint8_t> pixels;
+    const LayoutDescriptor& layout;
+  };
+
+  // Borrows the local snapshot until the next read, move or close.
+  std::optional<FrameView> read_frame();
 
   const LayoutDescriptor* read_layout();
   std::pair<const AtlasHeader*, const uint8_t*> read_atlas();

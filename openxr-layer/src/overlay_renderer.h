@@ -23,7 +23,7 @@ public:
   const XrFrameEndInfo* render_frame(ShmReader& shmReader, const XrFrameEndInfo* frameEndInfo);
 
 private:
-  bool upload_atlas_if_needed(ShmReader& shmReader);
+  bool upload_atlas(const ShmReader::FrameView& frame);
   void rebuild_quad_layers(const LayoutDescriptor* layout, uint32_t atlasWidth, uint32_t atlasHeight);
 
   ID3D11Device* m_device{nullptr};
@@ -40,9 +40,11 @@ private:
   std::vector<ID3D11Texture2D*> m_swapchainTextures;
 
   uint32_t m_quadCount{0};
-  bool m_hasLayout{false};
-  uint32_t m_lastAtlasWidth{ATLAS_WIDTH};
-  uint32_t m_lastAtlasHeight{ATLAS_HEIGHT};
+  uint64_t m_appliedSessionId{0};
+  uint64_t m_appliedFrameRef{INVALID_FRAME_REF};
+  enum class ImageState { Idle, Acquired, Waited };
+  ImageState m_imageState{ImageState::Idle};
+  uint32_t m_imageIndex{0};
 
   std::vector<XrCompositionLayerQuad> m_quadLayers;
   std::vector<const XrCompositionLayerBaseHeader*> m_combinedLayers;

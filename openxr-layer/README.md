@@ -56,9 +56,16 @@ Output DLL:
 CTest covers shared-memory reading, quad math, loader-facing activation and atlas upload:
 
 ```powershell
-cmake --build --preset release --target shmem_smoke quad_math_test app_activation_test atlas_upload_test
+cmake --build --preset release --target shmem_smoke quad_math_test app_activation_test atlas_upload_test overlay_renderer_test
 ctest --preset release --output-on-failure
 ```
+
+`overlay_renderer_test` reads back a D3D11 WARP texture and checks the submitted
+quads against it. The renderer uses one validated snapshot per render and marks
+its session and frame reference as applied only after releasing the uploaded
+image and building quads with that snapshot's dimensions and layout. A failed
+upload skips the overlay and leaves the frame eligible for retry. The test
+publishes during release and injects acquire, wait and release failures.
 
 `app_activation_test` uses downstream function stubs and a DCS-prefixed test
 executable with a nonmatching application name. It checks the real creation
