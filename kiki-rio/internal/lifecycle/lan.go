@@ -58,17 +58,21 @@ func validLANAddress(value string) bool {
 		address == netip.AddrPortFrom(address.Addr().Unmap(), address.Port()) && address.String() == value
 }
 
-func (s *service) startLAN(local net.Listener, listen func(string, string) (net.Listener, error)) (*lanAccess, error) {
+func (s *service) startLAN(local net.Listener, listen func(string, string) (net.Listener, error), set func(netip.AddrPort)) (*lanAccess, error) {
 	address, err := s.host.LANAddress()
 	if err != nil || (address != "" && !validLANAddress(address)) {
 		return nil, pairing.ErrUnavailable
 	}
-	publisher := landiscovery.NewPublisher(func(err error) {
-		log.Printf("Rio LAN discovery: %v", err)
-	})
+	var withdraw func(context.Context) error
+	if set == nil {
+		publisher := landiscovery.NewPublisher(func(err error) {
+			log.Printf("Rio LAN discovery: %v", err)
+		})
+		set, withdraw = publisher.Set, publisher.Withdraw
+	}
 	lan := &lanAccess{Listener: local, listen: listen, service: s, accepted: make(chan net.Conn),
 		localError: make(chan error, 1), done: make(chan struct{}),
-		discovery: newLANDiscovery(publisher.Set), withdraw: publisher.Withdraw}
+		discovery: newLANDiscovery(set), withdraw: withdraw}
 	s.mu.Lock()
 	s.lan = lan
 	if address != "" {

@@ -10,6 +10,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -37,6 +38,12 @@ func runServiceFixture(t *testing.T, contained bool) {
 		t.Fatal(err)
 	}
 	n.name = name
+	// The restarted fixture has LAN disabled and must never publish via the OS.
+	n.setLANDiscovery = func(address netip.AddrPort) {
+		if address.IsValid() {
+			t.Errorf("unexpected child LAN advertisement: %v", address)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	listen := os.Getenv(childListen)

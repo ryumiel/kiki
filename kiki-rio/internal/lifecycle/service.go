@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"strconv"
@@ -53,6 +54,7 @@ type native struct {
 	name               string
 	sid                string
 	verificationLaunch *verificationLaunch
+	setLANDiscovery    func(netip.AddrPort)
 }
 
 type Config struct {
@@ -444,7 +446,7 @@ func serveWithListeners(signal context.Context, n native, config Config, onReady
 	}
 	if host != nil {
 		listener = host.Protect(listener, s.withPairing)
-		lan, err := s.startLAN(listener, listenVoice)
+		lan, err := s.startLAN(listener, listenVoice, n.setLANDiscovery)
 		if err != nil {
 			s.withdraw()
 			return errors.Join(err, listener.Close(), m.close(false, nil))
