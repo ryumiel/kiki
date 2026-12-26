@@ -44,16 +44,19 @@ fn emit_voice_session_channel_events(
     let session_id = session_id_from_result(result)
         .or_else(|| fallback_session_id.map(ToString::to_string))
         .unwrap_or_default();
-    let recipient_class = radio_ctx
-        .recipient_category
-        .clone()
-        .unwrap_or_else(|| "unknown".to_string());
+    let session_class = radio_ctx.recipient_category.as_deref().unwrap_or("unknown");
 
     match outcome {
         DispatchOutcome::Queued { intent_id }
         | DispatchOutcome::Executed { intent_id }
         | DispatchOutcome::Blocked { intent_id, .. } => {
             let trace_id = session_id_from_result(result);
+            let recipient_class = match result {
+                RecognitionResult::DispatchedStructured { resolved_class, .. } => {
+                    resolved_class.to_string()
+                }
+                _ => session_class.to_owned(),
+            };
             ctx.session_event_coordinator.emit_voice_session_final(
                 session_id,
                 raw_transcript_from_result(result),
@@ -69,21 +72,21 @@ fn emit_voice_session_channel_events(
         DispatchOutcome::NoMatch => {
             ctx.session_event_coordinator.emit_voice_session_fallback(
                 session_id,
-                recipient_class,
+                session_class.to_owned(),
                 "no_match",
             );
         }
         DispatchOutcome::AmbiguousRecipient { candidates } => {
             ctx.session_event_coordinator.emit_voice_session_ambiguous(
                 session_id,
-                recipient_class,
+                session_class.to_owned(),
                 candidates.clone(),
             );
         }
         DispatchOutcome::Error(message) => {
             ctx.session_event_coordinator.emit_voice_session_fallback(
                 session_id,
-                recipient_class,
+                session_class.to_owned(),
                 message,
             );
         }
@@ -431,6 +434,7 @@ mod tests {
         for (channel, payload) in events {
             assert_eq!(channel, "voice-session");
             assert_eq!(payload["kind"], "recognition_final");
+            assert_eq!(payload["recipient_class"], "unknown");
             assert_eq!(payload["intent_id"], "TEST");
             assert!(payload["trace_id"].is_null());
         }
@@ -439,6 +443,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn recognition_flushes_only_existing_core_evidence_for_its_trace() {
         let (ctx, handles) = make_test_context();
+        setup_comms_for_jester(&ctx).await;
         let (radio, _) = resolve_release_radio_context(PttTxSlot::TX1, &ctx.world_model)
             .await
             .unwrap();
@@ -483,6 +488,7 @@ mod tests {
             let pair = &events[events.len() - 2..];
             assert_eq!(pair[0].0, "voice-session");
             assert_eq!(pair[0].1["kind"], "recognition_final");
+            assert_eq!(pair[0].1["recipient_class"], "Jester");
             assert_eq!(pair[1].0, "action-outcome");
             assert_eq!(pair[1].1["kind"], kind);
             for (_, payload) in pair {

@@ -304,6 +304,44 @@ async fn exactly_once_completion_semantics_under_repeated_release() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn mixed_ics_final_reports_ground_crew_for_the_dispatched_launch_request() {
+    let config = TestContextConfig {
+        backend: Box::new(IntentReturningBackend::new(RecognitionOutcome::Intent {
+            id: "COMMS.GROUND_CAT_LAUNCH".into(),
+            confidence: 1.0,
+            raw_text: "chief request launch".into(),
+        })),
+        ..Default::default()
+    };
+    let (ctx, handles) = make_test_context_with_config(config);
+    let mut snapshot = test_support::jester_radio_snapshot(1);
+    snapshot.radios[0].intercom = Some(true);
+    ctx.world_model.write().await.update_from_vaicom(&snapshot);
+    let radio = ctx.world_model.read().await.resolve_radio_context(0);
+    assert_eq!(radio.recipients_on_frequency.len(), 2);
+    assert!(radio.recipient_category.is_none());
+
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
+    release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+    let events = handles.event_sink.events();
+    let (_, recognition) = events
+        .iter()
+        .find(|(ch, event)| ch == "voice-session" && event["kind"] == "recognition_final")
+        .expect("expected recognition_final");
+    assert_eq!(recognition["recipient_class"], "GroundCrew");
+    assert_eq!(recognition["intent_id"], "COMMS.GROUND_CAT_LAUNCH");
+    assert!(events.iter().any(|(ch, event)| {
+        ch == "action-outcome"
+            && event["kind"] == "tool_blocked"
+            && event["intent_id"] == recognition["intent_id"]
+            && event["trace_id"] == recognition["trace_id"]
+    }));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn blocked_dispatch_emits_tool_blocked_on_action_outcome_channel() {
     let config = TestContextConfig {
         backend: Box::new(IntentReturningBackend::new(RecognitionOutcome::Intent {
