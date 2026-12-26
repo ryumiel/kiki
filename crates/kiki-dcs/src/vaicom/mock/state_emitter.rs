@@ -24,7 +24,7 @@ impl StateEmitter {
 
     pub async fn emit_frame(&self, scenario: &Scenario) -> Result<(), DcsError> {
         for cid in 1..=12 {
-            let chunk = self.build_chunk(cid, scenario);
+            let chunk = Self::build_chunk(cid, scenario);
             let json = serde_json::to_vec(&chunk)?;
             self.socket
                 .send_to(&json, &self.target)
@@ -37,7 +37,7 @@ impl StateEmitter {
         Ok(())
     }
 
-    fn build_chunk(&self, cid: u32, scenario: &Scenario) -> StateChunk {
+    fn build_chunk(cid: u32, scenario: &Scenario) -> StateChunk {
         let mut data = match cid {
             1 => serde_json::to_value(&scenario.chunk1).unwrap_or_default(),
             2 => serde_json::to_value(&scenario.chunk2).unwrap_or_default(),
@@ -63,18 +63,14 @@ mod tests {
     use super::*;
     use crate::vaicom::chunks::Chunk2Payload;
 
-    #[tokio::test]
-    async fn test_state_emitter_json_shape() {
-        let listener = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let emitter = StateEmitter::new(listener.local_addr().unwrap().port())
-            .await
-            .unwrap();
+    #[test]
+    fn test_state_emitter_json_shape() {
         let mut scenario = Scenario::default();
         scenario.chunk1.client = "TEST_CLIENT".to_string();
         scenario.chunk2.playercallsign = Some("Viper 1-1".to_string());
         scenario.chunk2.airborne = Some(true);
 
-        let chunk = emitter.build_chunk(2, &scenario);
+        let chunk = StateEmitter::build_chunk(2, &scenario);
         assert_eq!(chunk.cid, 2);
         assert_eq!(chunk.client, "TEST_CLIENT");
 
@@ -82,6 +78,7 @@ mod tests {
         let deserialized: StateChunk = serde_json::from_slice(&json_bytes).unwrap();
 
         assert_eq!(deserialized.cid, 2);
+        assert_eq!(deserialized.client, "TEST_CLIENT");
         let payload: Chunk2Payload = serde_json::from_value(deserialized.data).unwrap();
         assert_eq!(payload.playercallsign, Some("Viper 1-1".to_string()));
         assert_eq!(payload.airborne, Some(true));
