@@ -1,7 +1,7 @@
 //! VAICOM Live Test Utility
 //!
 //! This utility provides a way to test VAICOM PRO integration in real-time or via batch mode.
-//! It can be used to verify that comm intents are correctly recognized and executed by DCS.
+//! Batch checks correlate sent commands with radio traffic; simulator outcomes remain unconfirmed.
 //!
 //! # Usage
 //!
@@ -225,7 +225,7 @@ fn run_batch(args: Args) -> ExitCode {
     let connection_ok = conn_result.success;
     checks.push(conn_result);
 
-    if !connection_ok {
+    if !connection_ok || (expectations.is_none() && !args.debug) {
         return finish_batch(checks);
     }
 
@@ -281,7 +281,7 @@ fn run_batch(args: Args) -> ExitCode {
                 response_timeout: timeout,
                 ..Default::default()
             };
-            let cmd_check = CommandCheck::with_config(cmd_config);
+            let cmd_check = CommandCheck::with_config(cmd_config).with_state(state.as_ref());
             let cmd_results = rt.block_on(cmd_check.run_all(&exp.command_tests));
             checks.extend(cmd_results);
         }
