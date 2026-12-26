@@ -30,8 +30,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 pub use kiki_core::comms::{
-    ChannelPreset, CommsRadio, CommsRecipient, MissionContext, PlayerInfo, TransmissionEvent,
-    VaicomSnapshot,
+    ChannelPreset, CommsRadio, CommsRecipient, MissionContext, PlayerInfo, VaicomSnapshot,
 };
 use kiki_core::context_v2::{ContextSnapshotV2, ControlValue, LuaSnapshot};
 use kiki_core::transcript::{TranscriptBuffer, TranscriptRecovery};
@@ -111,8 +110,6 @@ pub struct CommsState {
     pub recipients: HashMap<String, HashMap<u64, CommsRecipient>>,
     pub roster_observed: bool,
     pub presets: Option<Vec<ChannelPreset>>,
-    #[serde(skip_serializing)]
-    pub last_event: Option<TransmissionEvent>,
     pub transcripts: TranscriptBuffer,
 }
 
@@ -755,7 +752,6 @@ impl WorldModel {
             recipients: snapshot.recipients.clone(),
             roster_observed: snapshot.roster_observed,
             presets: snapshot.presets.clone(),
-            last_event: self.comms.as_ref().and_then(|c| c.last_event.clone()),
             transcripts: self
                 .comms
                 .as_ref()
@@ -780,10 +776,8 @@ impl WorldModel {
         self.publish_committed_radio();
     }
 
-    pub fn update_from_transmission(&mut self, event: &TransmissionEvent) {
-        if let Some(comms) = &mut self.comms {
-            comms.last_event = Some(event.clone());
-        }
+    /// Refresh the event source and advance the revision. Radio history owns the payload.
+    pub fn update_from_transmission(&mut self) {
         self.touch_source(SOURCE_VAICOM_EVENTS);
         self.set_stale_threshold(SOURCE_VAICOM_EVENTS, VAICOM_STALE_AFTER_SECS);
         self.bump_revision();
@@ -1953,13 +1947,20 @@ mod tests {
         );
     }
 
-    fn sample_event() -> TransmissionEvent {
-        TransmissionEvent {
-            sender_id: 111,
-            receiver_id: 222,
-            text: "Check in".to_string(),
-            event_id: 4162,
-        }
+    #[test]
+    fn transmission_updates_source_and_revision_before_first_panel_snapshot() {
+        let mut model = WorldModel::default();
+        model.update_from_transmission();
+
+        assert!(model.comms.is_none());
+        assert_eq!(model.revision, 1);
+        let events = &model.sources[SOURCE_VAICOM_EVENTS];
+        assert!(events.connected && !events.stale && events.last_seen_at.is_some());
+        assert_eq!(events.epoch, 1);
+        assert_eq!(
+            events.stale_threshold,
+            Some(Duration::from_secs(VAICOM_STALE_AFTER_SECS))
+        );
     }
 
     #[test]
@@ -2012,7 +2013,7 @@ mod tests {
 
         model.update_from_telemetry(&HashMap::new());
         model.update_from_vaicom(&sample_snapshot());
-        model.update_from_transmission(&sample_event());
+        model.update_from_transmission();
 
         let dcs = model.sources.get(SOURCE_DCS_BIOS).unwrap();
         let vaicom_state = model.sources.get(SOURCE_VAICOM_STATE).unwrap();
@@ -2038,7 +2039,7 @@ mod tests {
         let mut model = WorldModel::default();
 
         model.update_from_vaicom(&sample_snapshot());
-        model.update_from_transmission(&sample_event());
+        model.update_from_transmission();
         model.update_from_telemetry(&HashMap::new());
 
         let vaicom_state = model.sources.get(SOURCE_VAICOM_STATE).unwrap();
@@ -2078,7 +2079,7 @@ mod tests {
         model.update_from_vaicom(&sample_snapshot());
         assert_eq!(model.revision, 2);
 
-        model.update_from_transmission(&sample_event());
+        model.update_from_transmission();
         assert_eq!(model.revision, 3);
     }
 
