@@ -1,6 +1,8 @@
 //! Exercise no-subcommand startup with real loopback listeners and configuration custody.
 use std::net::{SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -12,6 +14,75 @@ mod configuration;
 const READY: &str = "Ready. Press Ctrl+C to stop.";
 const DEADLINE: Duration = Duration::from_secs(20);
 
+// Cargo's ordinary CARGO_BIN_EXE_kiki-cli links a non-test runtime. Build
+// the same binary once with the private runtime cfg, outside the outer
+// Cargo invocation's artifact directories and before reserving any ports.
+static CLI: LazyLock<PathBuf> = LazyLock::new(|| {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let target = root.join("target/cli-readiness");
+    let mut cargo = std::process::Command::new(env!("CARGO"));
+    cargo
+        .current_dir(root)
+        .env("KIKI_BUILD_CLI_READINESS", "1")
+        .env("CARGO_BUILD_BUILD_DIR", &target)
+        .args([
+            "build",
+            "--locked",
+            "--offline",
+            "--bin",
+            "kiki-cli",
+            "-p",
+            "kiki-cli",
+            "--no-default-features",
+            "--message-format=json-render-diagnostics",
+            "--target-dir",
+        ])
+        .arg(target)
+        .stderr(Stdio::inherit());
+    for (feature, enabled) in [
+        ("scenario-yaml", cfg!(feature = "scenario-yaml")),
+        ("audio-hardware", cfg!(feature = "audio-hardware")),
+        ("gamepad", cfg!(feature = "gamepad")),
+        ("vosk-recognition", cfg!(feature = "vosk-recognition")),
+    ] {
+        if enabled {
+            cargo.args(["--features", feature]);
+        }
+    }
+    if !cfg!(debug_assertions) {
+        cargo.arg("--release");
+    }
+    let output = cargo.output().expect("build isolated readiness CLI");
+    assert!(
+        output.status.success(),
+        "readiness build failed: {}",
+        output.status
+    );
+    let mut isolated = false;
+    let mut executable = None;
+    for line in String::from_utf8(output.stdout).unwrap().lines() {
+        let message: serde_json::Value = serde_json::from_str(line).unwrap();
+        if message["reason"] == "build-script-executed"
+            && message["package_id"]
+                .as_str()
+                .is_some_and(|id| id.contains("/crates/kiki-runtime#"))
+            && message["cfgs"]
+                .as_array()
+                .is_some_and(|cfgs| cfgs.iter().any(|cfg| cfg == "kiki_cli_readiness"))
+        {
+            isolated = true;
+        }
+        if message["reason"] == "compiler-artifact" && message["target"]["name"] == "kiki-cli" {
+            executable = message["executable"].as_str().map(PathBuf::from);
+        }
+    }
+    assert!(isolated, "refusing to run CLI without simulator isolation");
+    executable.expect("missing readiness CLI artifact")
+});
+
 struct Fixture {
     root: tempfile::TempDir,
     control: SocketAddr,
@@ -21,6 +92,7 @@ struct Fixture {
 
 impl Fixture {
     fn reserve() -> (Self, [TcpListener; 3]) {
+        LazyLock::force(&CLI);
         let sockets = std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
         let fixture = Self {
             root: configuration::storage_test_directory(),
@@ -32,9 +104,11 @@ impl Fixture {
     }
 
     fn cli(&self) -> Command {
-        let mut cli = Command::new(env!("CARGO_BIN_EXE_kiki-cli"));
+        let mut cli = Command::new(&*CLI);
         cli.kill_on_drop(true)
             .env("KIKI_DATA_DIR", self.root.path().canonicalize().unwrap())
+            // Keep Windows Saved Games discovery inside this fixture too.
+            .env("USERPROFILE", self.root.path())
             .env_remove("KIKI_LOG_DIR")
             .env("RUST_LOG", "info")
             .env("CORE_BIND_ADDR", "127.0.0.1")
@@ -79,7 +153,7 @@ impl Fixture {
                     .next_line()
                     .await
                     .unwrap()
-                    .expect("CLI exited before readiness");
+                    .unwrap_or_else(|| panic!("CLI exited before readiness: {log}"));
                 if line.contains(READY) {
                     for addr in [self.control, self.http] {
                         tokio::net::TcpStream::connect(addr).await.unwrap();
