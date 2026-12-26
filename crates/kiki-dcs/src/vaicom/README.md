@@ -18,8 +18,8 @@ Representative entry points are listed below; [the module exports](mod.rs) own t
 - `execute_comm_intent` and `send_intent_direct` for comm-intent execution.
 - `RecipientRegistry` and `VaicomRadioState` for runtime-facing normalized
   recipient and radio views.
-- `execute_jester` (public alias), `execute_jester_command`, `IntentMatcher`, `JesterCommand`,
-  and `JesterState` for the F-14 Jester execution path.
+- `execute_jester_command` for F-14 wheel sequences, `jester::tuning` for
+  parameter encoding, and `JesterState` for Chunk 10 snapshots.
 
 ## Quick Reference
 
@@ -60,7 +60,7 @@ Representative entry points are listed below; [the module exports](mod.rs) own t
 | Document | Role |
 |----------|------|
 | [VAICOM & DCS Integration Knowledge](../../../../docs/knowledge/vaicom-and-dcs.md) | Practical integration pitfalls and field-proven notes |
-| [Jester RIO Knowledge](../../../../docs/knowledge/jester-rio.md) | Jester execution details, menu behavior, and matching heuristics |
+| [Jester RIO Knowledge](../../../../docs/knowledge/jester-rio.md) | Jester device routing, menu behavior, and cockpit state |
 | [VAICOM Debugging Case Studies](../../../../docs/knowledge/vaicom-debugging-case-studies.md) | Debugging investigations and protocol failure patterns |
 
 ### Domain Conversion

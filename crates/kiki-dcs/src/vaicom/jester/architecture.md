@@ -60,8 +60,13 @@ Core retains mapping and raw-value authority; Rio preserves semantic inputs.
 For LANTIRN tracking, zero is reserved for the separate stop action. No mission-object
 existence claim follows from dispatch.
 
-The legacy `JesterCommand` enum/controller remains a separate fixed-command
-API. Normal Rio requests use Core's serial queue. Standalone tuning CLI commands
+For wheel commands the [serial VAICOM manager](../../../../kiki-runtime/src/runtime/vaicom_task.rs)
+passes the sequence from `DcsCommand::JesterCommand` to
+[`execute_jester_command`](mod.rs). One `DeviceControl.extsequence` opens
+device 62's wheel with command 3550, then sends 3550 plus each option number
+in order. Every action uses value 1.0. The adapter appends no close command.
+
+Standalone tuning CLI commands
 reuse the catalog and numeric encoder but send directly to VAICOM, without
 Core's runtime eligibility gates. Both paths distinguish transport/admission
 from an observed simulator effect.
@@ -73,7 +78,7 @@ When Kiki sends a command to DCS via VAICOM, it is processed through the
 following routing chain:
 
 1. **Rio**: Proposes the intent and semantic command parameters.
-2. **Core Runtime**: Wraps the command in a `DeviceAction`.
+2. **Core Runtime**: Queues a wheel sequence or a direct device action.
 3. **VAICOM Lua**: Receives the action and calls `GetDevice(id):performClickableAction(command, value)`.
 4. **DCS World**: Routes the call to the specific device script based on `id`.
 

@@ -352,24 +352,9 @@ DCS silently drops commands sent to the wrong device ID. There is no error messa
 
 ### Fix
 
-Introduced `PROXY_DEVICE_ID = 1` in `commands.rs` and updated all SET command call sites to use it.
-
-```rust
-// crates/kiki-dcs/src/vaicom/jester/commands.rs
-pub const PROXY_DEVICE_ID: u32 = 1;
-pub const JESTER_DEVICE_ID: u32 = 62;
-```
-
-Call sites (e.g., in `sequences.rs`) now differentiate based on command type:
-```rust
-CommandType::SetCommand { command, value } => {
-    actions.push(DeviceAction {
-        device: PROXY_DEVICE_ID, // Device 1
-        command,
-        value,
-    });
-}
-```
+Routing SET commands to device 1 fixed the tuning failure. The current
+[F-14 command catalog](../../contracts/aircraft/f-14/commands.json) records
+the device ID for each tuning command.
 
 ### Lessons Learned
 
