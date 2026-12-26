@@ -134,8 +134,11 @@ RC qualification. Hosted PR/push CI uses separate explicit test lists; see the
 
 ### Windows-Specific Requirements
 
-Before a default-feature Windows build, materialize the Vosk assets in the default
-checkout path with either recovery command:
+Windows builds with default features and the [desktop role build](#windows-desktop-roles)
+both require the native Vosk library. `--no-default-features` on `kiki-desktop`
+leaves `kiki-runtime` defaults enabled, including `vosk-recognition`.
+From the repository root, use either command to prepare the library and the
+model for local recognition in their default locations:
 
 ```powershell
 git lfs pull
@@ -549,6 +552,7 @@ can invalidate an otherwise private child directory.
 For scripted Integration Show/Hide/Quit/Status and captured release output,
 see the [lifecycle CLI guide](tools/integration-lifecycle-cli.md).
 
+Prepare the [Windows Vosk assets](#windows-specific-requirements) first.
 Build both roles from the repository root with
 `cargo build --locked -p kiki-desktop --no-default-features --bin kiki-frontend --bin kiki-integration`.
 For VR draft preview, also build the sibling renderer with
@@ -775,11 +779,17 @@ a connection log line. See [CI smoke coverage](ci/pipeline-architecture.md#isola
 
 ### 3. Test Voice Commands
 
-With xAI configured, try these voice commands:
+In [Windows Integration](#windows-desktop-roles), check the voice path you use:
 
-| Command | Expected Result |
-|---------|-----------------|
-| "Texaco, Sniper 3, approaching for refuel" | Comm card with grading |
+- **Local recognition:** Open **Voice HUD**. Hold the configured push-to-talk
+  (PTT) control, speak a command, then release it. Check **PTT Status** during
+  capture and compare the new **Last Recognition** transcript with what you said.
+- **Supervised Rio:** In **Dashboard → Rio**, check that the selected provider
+  shows **Ready for PTT**. Use PTT to ask a question and confirm that Rio replies.
+  If the provider is unavailable, [check the supervised Rio connection](#check-the-supervised-rio-connection).
+
+Check **Monitor & Debug → Action Feed** for action feedback only when a tool
+event occurs. A voice exchange without a tool call can leave the feed empty.
 
 ---
 
@@ -833,14 +843,10 @@ selects its own ports and tests a direct peer independently of the relay.
 
 **Symptom:** Desktop window doesn't appear or is behind other windows
 
-**Checklist:**
-1. Check system tray for Kiki icon
-2. Click tray icon to toggle visibility
-3. Verify overlay is set to "always on top" in desktop settings
-
-On Windows, launch `kiki-integration.exe` again if its tray icon is unavailable.
-This restores the existing Integration window; use its **Integration** menu for
-Show, Hide or explicit Quit.
+Left-click the Kiki tray icon to toggle window visibility. On Windows,
+right-click the icon and choose **Show Integration window** to bring the
+window forward. If the icon is unavailable, launch `kiki-integration.exe`
+again to restore the running instance. See [Windows desktop roles](#windows-desktop-roles).
 
 > **WSL note:** On WSL, the system tray is typically non-functional (D-Bus socket unavailable). The launcher detects WSL and automatically shows the window instead of relying on the tray.
 
