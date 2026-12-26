@@ -383,8 +383,8 @@ func TestSharedVoiceHandoffKeepsAnAlreadyBoundCapability(t *testing.T) {
 	for _, p := range []*voiceAttachment{old, next} {
 		p.send = func(message object) error { return p.enqueue(deliveryItem{message: message}) }
 	}
-	core := &coreContext{}
-	op := &voiceOperation{origin: old, provider: &responderProvider{}, dcsActions: true, dcsCurrent: core}
+	core := &relayAdmission{owner: &attachedCoreRelay{}, publication: 1}
+	op := &voiceOperation{origin: old, provider: &responderProvider{}, lastSharedFlight: core}
 	publication := &capabilityPublication{peer: old}
 	call := &capabilityCall{selection: capabilitySelection{publication: publication}}
 	s := &voiceService{
@@ -397,7 +397,7 @@ func TestSharedVoiceHandoffKeepsAnAlreadyBoundCapability(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if s.current != next || s.operation != op || op.origin != old || !op.dcsActions || op.dcsCurrent != core {
+	if s.current != next || s.operation != op || op.origin != old || op.lastSharedFlight != core {
 		t.Fatal("voice selection rebound the operation instead of only the media attachment")
 	}
 	if got := s.capabilityCalls["1"]; got != call || got.selection.publication.peer != old {

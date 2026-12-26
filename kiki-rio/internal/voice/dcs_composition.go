@@ -33,24 +33,6 @@ func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 			turn.missionEpoch = op.dcsMissionEpoch
 			return turn
 		}
-	} else if route := s.config.dcs; route != nil {
-		attachment, _ := in.origin.conn.(*integrationDCSConn)
-		var authority context.Context
-		if in.origin.manualAuthenticated && op.origin == in.origin {
-			authority = in.origin.manualAuthority
-		}
-		turn := route.composeTurn(coreTurnInput{
-			operation: op.ctx, prompts: s.state.prompts, routing: in.routing,
-			permit: op.dcsActions && in.origin.dcsActions, manualAuthority: authority, attachment: attachment,
-			// Commit-driven turns settle unsupported proposals through the configured route.
-			deferBinding: s.config.respondsOnCommit,
-			baseline:     in.dcsStart, current: op.dcsCurrent, missionVersion: op.dcsMissionVersion, missionEpoch: op.dcsMissionEpoch,
-			observe: func(current *coreContext) {
-				s.post(op.ctx, dcsContextUpdate{operation: op, current: current})
-			},
-		})
-		turn.integration = s.config.integration
-		return turn
 	}
 	if in.clientTurn != nil || s.config.mode != "general" {
 		return nil

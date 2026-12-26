@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,7 +23,7 @@ import (
 
 const fixtureToken = "kiki-local-simulation-test-token"
 
-func nativeDCSFixture(t *testing.T, binary, scenario string) *DCSRoute {
+func nativeDCSFixture(t *testing.T, binary, scenario string) *moduleHTTP {
 	t.Helper()
 	a, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -50,7 +51,7 @@ func nativeDCSFixture(t *testing.T, binary, scenario string) *DCSRoute {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { child.Process.Kill(); child.Wait() })
-	route, err := NewDCSRoute("ws://"+control, "http://"+state, fixtureToken)
+	route, err := newModuleHTTP("http://"+state, fixtureToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,45 +156,6 @@ func dcsToolTerminal(id, tool, args string) object {
 	}}
 }
 
-func settleDCSTool(f *realtimeFixture, p peer, op any, id, speech string) object {
-	f.t.Helper()
-	item := f.wsCommand("conversation.item.create")["item"].(object)
-	if item["type"] != "function_call_output" || item["call_id"] != "call-"+id {
-		f.t.Fatalf("unexpected tool result item: %v", item)
-	}
-	var result object
-	if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil {
-		f.t.Fatal(err)
-	}
-	next := f.wsCommand("response.create")["response"].(object)
-	if tools, ok := next["tools"].([]any); ok {
-		for _, value := range tools {
-			tool := value.(object)
-			name, _ := tool["name"].(string)
-			if !strings.HasPrefix(name, "query_") && !strings.HasPrefix(name, "list_") {
-				f.t.Fatalf("unexpected command on read continuation: %s", name)
-			}
-		}
-	}
-	speechID := "voice-" + id
-	f.provider(object{"type": "response.created", "response": object{"id": speechID, "metadata": next["metadata"]}})
-	f.provider(responsePCM(speechID, testPCM(4, 3)))
-	p.status(op, false, true)
-	output := p.read("output_audio")
-	f.provider(responsePartDone(speechID))
-	f.provider(object{"type": "response.done", "response": object{"id": speechID, "status": "completed", "output": []object{{
-		"id": "assistant-" + speechID, "type": "message", "role": "assistant", "status": "completed",
-		"content": []object{{"type": "output_audio", "transcript": speech}},
-	}}}})
-	if transcript := p.read("transcript"); transcript["text"] != speech {
-		f.t.Fatalf("unexpected transcript: %v", transcript)
-	}
-	p.read("output_done")
-	p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": output["output_id"], "played_samples": 4})
-	p.status(op, false, false)
-	return result
-}
-
 func TestDCSNativeFixture(t *testing.T) {
 	binary := os.Getenv("KIKI_RIO_TEST_CORE")
 	if binary == "" {
@@ -205,114 +167,13 @@ func TestDCSNativeFixture(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			core := nativeDCSFixture(t, binary, scenario.name)
-			core.supervised = true
-			lifetime, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
-				return pilotOwnedListener{Listener: ln, ctx: lifetime, client: core.client}
-			}, nil, func(c *serviceConfig) { c.mode, c.dcs = "dcs", core })
-			p := realPeer(t, f.ln)
-			readyPeer(p, nil)
-			p.send(object{"type": "start", "request_id": 3, "prompts": object{
-				"user_profile": "Synthetic DCS profile", "ai_persona": "Synthetic DCS persona",
-			}})
-			op := p.reply(3)["operation_id"]
-			if status := p.read("status"); status["core"] != "ready" || status["mode"] != "dcs" {
-				t.Fatalf("Core did not become ready at Start: %v", status)
-			}
-			f.watch(f.peers)
-			route := object{"ptt_channel": object{"channel": "TX2", "radio_name": "SIMULATED UHF", "frequency_mhz": 265, "recipient": "UnverifiedReceiver", "recipient_type": "Radio", "recipient_category": "Tanker"}}
-
-			create := dcsTestTurn(f, p, op, 4, 1, route)
-			instructions := create["instructions"].(string)
-			if !strings.Contains(instructions, "Synthetic DCS profile") ||
-				!strings.Contains(instructions, "Synthetic DCS persona") {
-				t.Fatal("DCS preferences missing from provider instructions")
-			}
-			if strings.Contains(instructions, "UnverifiedReceiver") {
-				t.Fatal("client recipient hint reached an action-capable provider turn")
-			}
-			token := create["metadata"].(object)["turn"].(string)
-			queryName := "query_flight_state"
-
-			speech := "The fixture supplied a current tuned radio."
-			if scenario.name == "stale" {
-				speech = "The requested observation is unavailable."
-			}
-			proposeDCSTool(f, token, "one", queryName, `{}`)
-			f.provider(dcsToolTerminal("one", queryName, `{}`))
-			f.provider(object{"type": "error", "error": object{"event_id": "rio-" + token}})
-			observation := settleDCSTool(f, p, op, "one", speech)
-			if scenario.name == "stale" {
-				if observation["status"] != "stale" || len(observation["data"].(object)) != 0 {
-					t.Fatal(observation)
-				}
-			} else {
-				readings, _ := observation["data"].(object)["readings"].(object)
-				radios, _ := readings["radios"].([]any)
-				want := float64(265)
-				if scenario.name == "rejected" {
-					want = 251
-				}
-				if len(radios) != 1 || radios[0].(object)["frequency_mhz"] != want {
-					t.Fatal(observation)
-				}
-			}
-
-			create = dcsTestTurn(f, p, op, 6, 2, route, "call-item-one", "rio_dcs_"+token)
-			commandToken := create["metadata"].(object)["turn"].(string)
-			const proposal = `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`
-			proposeDCSTool(f, commandToken, "two", "execute_comm", proposal)
-			f.provider(dcsToolTerminal("two", "execute_comm", proposal))
-			outcome := p.read("outcome")["record"].(object)
-			execution := settleDCSTool(f, p, op, "two", "I received the Core result.")
-			if execution["outcome"] != scenario.action || execution["trace_id"] == "" ||
-				execution["trace_id"] != outcome["trace_id"] || outcome["operation_id"] != op {
-				t.Fatalf("uncorrelated action: %v, %v", execution, outcome)
-			}
-			if scenario.reason != "" && (execution["blocked_reason"] != scenario.reason || outcome["result"] != "rejected") {
-				t.Fatalf("lost owner rejection: %v, %v", execution, outcome)
-			}
-
-			create = dcsTestTurn(f, p, op, 8, 3, nil)
-			if strings.Contains(create["instructions"].(string), "UnverifiedReceiver") {
-				t.Fatal("routing leaked into the next turn")
-			}
-			proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "three", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL"}`)
-			relative := p.read("outcome")["record"].(object)
-			if result := settleDCSTool(f, p, op, "three", "Core could not confirm a recipient on the active radio."); result["trace_id"] != relative["trace_id"] ||
-				result["blocked_reason"] != "FREQ_NO_RECIPIENT" || relative["result"] != "rejected" {
-				t.Fatalf("relative command did not use Core's active-radio resolution: %v, %v", result, relative)
-			}
-			p.send(object{"type": "end", "request_id": 10, "operation_id": op})
-			p.reply(10)
-			p.status(nil, false, false)
-			p.send(object{"type": "outcomes", "request_id": 11, "operation_id": op})
-			snapshot := p.read("outcomes_snapshot")
-			records := snapshot["records"].([]any)
-			if snapshot["retention"] != "retained" || len(records) != 2 || records[0].(object)["trace_id"] != outcome["trace_id"] ||
-				records[1].(object)["trace_id"] != relative["trace_id"] {
-				t.Fatalf("outcome missing after End: %v", snapshot)
-			}
+			checkNativeRelay(t, core, scenario.action, scenario.reason)
 		})
 	}
 }
 
 func TestDCSCallIsolation(t *testing.T) {
-	var touches atomic.Int32
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		touches.Add(1)
-		http.Error(w, "unexpected Core request", 500)
-	}))
-	defer httpServer.Close()
-	core, err := NewDCSRoute("ws"+strings.TrimPrefix(httpServer.URL, "http"), httpServer.URL, fixtureToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
-		c.mode, c.dcs = "general", core
-
-	})
+	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) { c.mode = "general" })
 	p := realPeer(t, f.ln)
 	op := beginOperation(p)
 	f.watch(f.peers)
@@ -322,74 +183,152 @@ func TestDCSCallIsolation(t *testing.T) {
 	}
 	proposeDCSTool(f, response["metadata"].(object)["turn"].(string), "injected", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
 	p.status(nil, false, false)
-	if touches.Load() != 0 {
-		t.Fatal("isolated mode reached Core")
+}
+
+func TestDCSMixedToolResponse(t *testing.T) {
+	for _, scenario := range []string{"audio_first", "call_first_late_audio_close", "retired_before_drain", "multiple_calls", "incomplete_call", "unpublished", "duplicate_item", "wrong_audio_part"} {
+		t.Run(scenario, func(t *testing.T) {
+			const name = "execute_jester"
+			const response = "first-mixed"
+			tool := dcsTool(name, "Select navigation", object{"intent": object{"type": "string"}}, "intent")
+			f, p, initial, op, _, token := startSharedQueryTurn(t, object{
+				"type": coreRelayPublish, "request_id": 2, "source_instance_id": "simulator",
+				"context": object{}, "availability": "available", "transition_revision": "1",
+				"context_scope_id": "flight", "observation_revision": "1", "observation_validity": object{},
+				"capabilities": []object{{"id": name, "readOnly": false, "tool": tool}},
+			})
+			f.provider(responseCreated(response, token))
+			f.provider(responsePCM(response, testPCM(6, 9)))
+			p.status(op, false, true)
+			output := p.read("output_audio")
+			mixed := dcsToolTerminal("mixed", name, `{"intent":"JESTER.NAV_WPT_NEXT"}`)
+			terminal := mixed["response"].(object)
+			call := terminal["output"].([]object)[0]
+			audio := responseTerminal(response)["response"].(object)["output"].([]object)[0]
+			audio["content"].([]object)[0]["transcript"] = "One moment."
+			parts := []object{call, audio}
+			invalid := true
+			switch scenario {
+			case "audio_first", "retired_before_drain":
+				parts = []object{audio, call}
+				invalid = false
+			case "call_first_late_audio_close":
+				invalid = false
+			case "multiple_calls":
+				parts = append(parts, dcsToolTerminal("second", name, `{}`)["response"].(object)["output"].([]object)[0])
+			case "incomplete_call":
+				call["status"] = "incomplete"
+			case "unpublished":
+				call["name"] = "unknown"
+			case "duplicate_item":
+				call["id"] = audio["id"]
+			case "wrong_audio_part":
+				audio["id"] = "another-item"
+			}
+			terminal["output"] = parts
+			if !invalid && scenario != "call_first_late_audio_close" {
+				f.provider(responsePartDone(response))
+			}
+			f.provider(mixed)
+			if invalid {
+				if abort := p.read("output_abort"); abort["reason"] != "provider_lost" {
+					t.Fatal(abort)
+				}
+				if status := p.read("status"); status["operation_id"] != nil || status["reason"] != "provider_lost" {
+					t.Fatal(status)
+				}
+				f.noCreate()
+				return
+			}
+			f.provider(mixed)
+			if scenario == "call_first_late_audio_close" {
+				f.provider(responsePartDone(response))
+			}
+			if done := p.read("output_done"); done["output_id"] != output["output_id"] || done["final_samples"] != float64(6) {
+				t.Fatal(done)
+			}
+			if event := expectSharedEvent(p, "conversation_event", initial, "2", "transcript"); event["text"] != "One moment." {
+				t.Fatal(event)
+			}
+			// A second invocation or a premature dispatch would precede the
+			// heartbeat on the same ordered Voice connection.
+			f.wsBarrier()
+			heartbeat(p)
+			if scenario == "retired_before_drain" {
+				p.send(object{"type": "end", "request_id": 8, "operation_id": op})
+				p.reply(8)
+				p.status(nil, false, false)
+				expectSharedEvent(p, "conversation_event", initial, "3", "state")
+				heartbeat(p)
+				f.noCreate()
+				return
+			}
+			p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"], "played_samples": 6, "state": "complete"})
+			invoke := p.read("core_relay_invoke")
+			if invoke["capability_id"] != name || invoke["read_only"] != false || invoke["arguments"].(object)["intent"] != "JESTER.NAV_WPT_NEXT" {
+				t.Fatal(invoke)
+			}
+			p.status(op, false, false)
+			heartbeat(p)
+			p.send(object{"type": coreRelayResult, "provider_id": invoke["provider_id"], "publication_id": invoke["publication_id"], "conversation_id": invoke["conversation_id"], "call_id": invoke["call_id"], "result": "executed", "output": object{"outcome": "executed", "trace_id": "mixed-trace"}})
+			item := f.wsCommand("conversation.item.create")["item"].(object)
+			var result object
+			if item["call_id"] != "call-mixed" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["trace_id"] != "mixed-trace" {
+				t.Fatal(item)
+			}
+			f.wsCommand("response.create")
+		})
 	}
 }
 
-func TestDCSWithdrawnObservationSuppressesSpeech(t *testing.T) {
-	var withdrawn atomic.Bool
-	coreHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		source := object{"source_id": "vaicom_state", "connected": !withdrawn.Load(), "stale": withdrawn.Load()}
-		baseline := object{"observation_id": "fixture:1", "binding": object{
-			"core_instance_id": "fixture", "mission_id": "synthetic", "generation": 1, "player_revision": 1,
-		}, "lifecycle": object{"status": "active"}, "sources": []object{source}}
-		token := "available"
-		if withdrawn.Load() {
-			token = "withdrawn"
-		}
-		baseline["observation_validity"] = object{"radio": token}
-		switch r.URL.Path {
-		case "/v1/state":
-			json.NewEncoder(w).Encode(object{"context": baseline, "comms": object{
-				"radios": []object{{"name": "UHF", "frequency_mhz": 265}},
-			}})
-		case "/v1/tools":
-			json.NewEncoder(w).Encode(object{
-				"binding": object{"instance": "fixture", "mission": object{"mission": "synthetic", "generation": 1, "player_revision": 1}},
-				"tools":   []object{{"id": "query_flight_state", "readOnly": true, "tool": dcsTool("query_flight_state", "Read flight", object{})}},
-			})
-		case "/v1/tools/call":
-			json.NewEncoder(w).Encode(object{"data": object{"status": "partial", "data": object{"readings": object{"radios": []object{{"name": "UHF", "frequency_mhz": 265}}}}}, "observation": object{"binding": baseline["binding"], "scopes": object{"radio": "available"}}})
-		case "/v1/context/snapshot":
-			json.NewEncoder(w).Encode(baseline)
-		case "/v1/stream":
-			testContextStream(w, r, baseline)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(coreHTTP.Close)
-	core, err := NewDCSRoute("ws"+strings.TrimPrefix(coreHTTP.URL, "http"), coreHTTP.URL, fixtureToken)
+func checkNativeRelay(t *testing.T, core *moduleHTTP, want, reason string) {
+	var catalog ownedCoreCatalog
+	if err := core.readJSON(t.Context(), "/v1/tools", nil, 128<<10, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := core.readContext(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) { c.mode, c.dcs = "dcs", core })
-	p := realPeer(t, f.ln)
-	op := beginOperation(p)
-	f.watch(f.peers)
-	create := dcsTestTurn(f, p, op, 4, 1, nil)
-	proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "withdrawn", "query_flight_state", `{}`)
+	f, p, _, _, _, token := startSharedQueryTurn(t, object{"type": coreRelayPublish, "request_id": 2, "source_instance_id": snapshot.Binding.Instance, "context": object{}, "capabilities": catalog.Tools, "availability": "available", "transition_revision": "1", "context_scope_id": "context-1", "observation_revision": "1", "observation_validity": snapshot.ObservationValidity})
+	const args = `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`
+	proposeDCSTool(f, token, "native", "execute_comm", args)
+	f.provider(dcsToolTerminal("native", "execute_comm", args))
+	call := p.read("core_relay_invoke")
+	if call["capability_id"] != "execute_comm" || call["read_only"] != false {
+		t.Fatal(call)
+	}
+	module := &moduleFixture{route: core, ctx: t.Context(), authority: t.Context(), actions: true}
+	module.core.Catalog.Store(&catalog)
+	result := module.callCoreTool(t.Context(), t.Context(), calls.Call{Name: "execute_comm"}, call["arguments"].(object), snapshot, nil)
+	trace, _ := result["trace_id"].(string)
+	if result["outcome"] != want || trace == "" || reason != "" && result["blocked_reason"] != reason {
+		t.Fatal(result)
+	}
+	p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "conversation_id": call["conversation_id"], "call_id": call["call_id"], "result": "executed", "output": result})
 	item := f.wsCommand("conversation.item.create")["item"].(object)
-	if !strings.Contains(item["output"].(string), "265") {
+	var delivered object
+	if item["call_id"] != "call-native" || json.Unmarshal([]byte(item["output"].(string)), &delivered) != nil || delivered["outcome"] != want || delivered["trace_id"] != trace || reason != "" && delivered["reason"] != reason {
 		t.Fatal(item)
 	}
-	followup := f.wsCommand("response.create")["response"].(object)
-	f.provider(object{"type": "response.created", "response": object{"id": "withdrawn-voice", "metadata": followup["metadata"]}})
-	f.provider(responsePCM("withdrawn-voice", testPCM(4, 2)))
-	p.status(op, false, true)
-	first := p.read("output_audio")
-	withdrawn.Store(true)
-	f.provider(responsePCM("withdrawn-voice", testPCM(4, 2)))
-	if abort := p.read("output_abort"); abort["reason"] != "context_changed" || abort["output_id"] != first["output_id"] {
-		t.Fatalf("withdrawn observation was not retired: %v", abort)
+	follow := f.wsCommand("response.create")["response"].(object)
+	f.provider(object{"type": "response.created", "response": object{"id": "first-flight", "metadata": follow["metadata"]}})
+	f.provider(dcsToolTerminal("flight", "query_flight_state", `{}`))
+	read := fixtureReadUntil(p, "core_relay_invoke", nil)
+	if read["capability_id"] != "query_flight_state" || read["read_only"] != true || read["publication_id"] != call["publication_id"] {
+		t.Fatal(read)
 	}
-	status := p.read("status")
-	if status["reason"] != "context_changed" || status["output_active"] != false || status["operation_id"] != op {
-		t.Fatalf("withdrawn observation reached the client: %v", status)
+	var output object
+	request := object{"name": read["capability_id"], "binding": catalog.Binding, "arguments": read["arguments"], "include_observation": true}
+	if err := core.readJSON(t.Context(), "/v1/tools/call", request, 128<<10, &output); err != nil {
+		t.Fatal(err)
 	}
-	p.send(object{"type": "playback", "state": "playing", "operation_id": op, "output_id": first["output_id"], "played_samples": 4})
-	heartbeat(p)
+	p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "conversation_id": read["conversation_id"], "call_id": read["call_id"], "result": "executed", "output": output})
+	item = f.wsCommand("conversation.item.create")["item"].(object)
+	var reading object
+	if item["call_id"] != "call-flight" || json.Unmarshal([]byte(item["output"].(string)), &reading) != nil || output["data"] == nil || !reflect.DeepEqual(reading["data"], output["data"]) {
+		t.Fatal(item, output)
+	}
 }
 
 func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
@@ -414,16 +353,14 @@ func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
 			json.NewEncoder(w).Encode(object{"outcome": "executed", "executed": true, "trace_id": request["trace_id"]})
 		}))
 		t.Cleanup(core.Close)
-		route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+		route, err := newModuleHTTP(core.URL, fixtureToken)
 		if err != nil {
 			t.Fatal(err)
 		}
-		route.supervised = true
 		seat, revokeSeat := context.WithCancel(context.Background())
-		attachment := &integrationDCSConn{ctx: seat, token: fixtureToken, client: route.client}
 		ctx, retire := context.WithCancel(context.Background())
-		turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route, attachment: attachment, actions: true, ctx: ctx}
-		fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Binding: object{"instance": "fixture"}, Tools: []object{{"id": "execute_comm", "readOnly": false}}})
+		turn := &moduleFixture{route: route, authority: seat, actions: true, ctx: ctx}
+		turn.core.Catalog.Store(&ownedCoreCatalog{Binding: object{"instance": "fixture"}, Tools: []object{{"id": "execute_comm", "readOnly": false}}})
 		result := make(chan object, 1)
 		go func() {
 			result <- turn.callCoreTool(ctx, context.Background(), calls.Call{Name: "execute_comm"}, object{"intent": "COMMS.GROUND_POWER_ON"}, coreContext{}, nil)
@@ -463,20 +400,4 @@ func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
 			revokeSeat()
 		}
 	}
-}
-
-func testContextStream(w http.ResponseWriter, r *http.Request, snapshot object) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	writeTestContextEvent(w, snapshot, 0)
-	<-r.Context().Done()
-}
-
-func writeTestContextEvent(w http.ResponseWriter, snapshot object, sequence int) {
-	raw, _ := json.Marshal(object{"type": "event", "payload": object{
-		"kind": "context_event", "version": 1,
-		"core_instance_id": snapshot["binding"].(object)["core_instance_id"],
-		"event_sequence":   sequence, "event": object{"kind": "snapshot", "snapshot": snapshot},
-	}})
-	io.WriteString(w, "data: "+string(raw)+"\n\n")
-	w.(http.Flusher).Flush()
 }

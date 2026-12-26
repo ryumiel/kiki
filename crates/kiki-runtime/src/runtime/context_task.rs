@@ -467,6 +467,10 @@ mod tests {
         .unwrap();
         let capture = session.accept(sample).unwrap().unwrap();
         apply_producer_event(&mut model, capture);
+        assert_eq!(
+            model.query_clock_sample().unwrap().elapsed_s.value,
+            Some(50.0)
+        );
         let current = model.observations.current();
         let state = &current[SOURCE_VAICOM_STATE];
         assert_eq!(state["last"]["frame"]["game_time"]["elapsed_s"], 12.0);

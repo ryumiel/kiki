@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -97,9 +96,7 @@ func TestNativeQueryPathParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	route.supervised = true
-	attachment := &integrationDCSConn{ctx: t.Context(), token: fixtureToken}
-	ctx := context.WithValue(t.Context(), coreAttachmentContextKey{}, attachment)
+	ctx := t.Context()
 	var catalog object
 	if err := route.readJSON(ctx, "/v1/tools", nil, 128<<10, &catalog); err != nil {
 		t.Fatal(err)
@@ -128,13 +125,13 @@ func TestNativeQueryPathParity(t *testing.T) {
 			if err != nil || !baseline.Usable() {
 				t.Fatal(err)
 			}
-			turn := &dcsTurn{core: &fixtureDirectTurn{}, ctx: ctx, route: route, attachment: attachment}
-			fixtureCoreTurn(turn).Baseline.Store(&baseline)
+			turn := &moduleFixture{ctx: ctx, route: route}
+			turn.core.Baseline.Store(&baseline)
 			if _, err := turn.verifyBinding(); err != nil {
 				t.Fatal(err)
 			}
 			call := calls.Call{Name: name, Arguments: args, CallID: "parity"}
-			supervised := turn.currentResult(call, turn.handle(ctx, call))
+			module := turn.currentResult(call, turn.handle(ctx, call))
 			cmd := exec.CommandContext(ctx, cli, "--port", port, "tool", "call", name, "--args", args)
 			cmd.Env = append(os.Environ(), "KIKI_IPC_TOKEN="+fixtureToken)
 			out, err := cmd.CombinedOutput()
@@ -142,8 +139,8 @@ func TestNativeQueryPathParity(t *testing.T) {
 			if err != nil || json.Unmarshal(out, &direct) != nil {
 				t.Fatalf("cli %v %s", err, out)
 			}
-			if direct["status"] == nil || !reflect.DeepEqual(supervised, direct) {
-				t.Fatalf("supervised %v CLI %v", supervised, direct)
+			if direct["status"] == nil || !reflect.DeepEqual(module, direct) {
+				t.Fatalf("module %v CLI %v", module, direct)
 			}
 			// scopedFixture translates only JSON objects at the shared wire boundary.
 			var binding object

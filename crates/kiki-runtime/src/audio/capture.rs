@@ -662,16 +662,16 @@ pub struct AudioCapture {
 struct DirectInput {
     epochs: Arc<direct_input::Epochs>,
     sender: mpsc::Sender<direct_input::Packet>,
-    legacy_cutoff: Arc<LegacyCutoff>,
+    capture_cutoff: Arc<CaptureCutoff>,
 }
 
 #[derive(Default)]
-struct LegacyCutoff {
+struct CaptureCutoff {
     generation: AtomicU64,
     pending: Mutex<Option<oneshot::Sender<()>>>,
 }
 
-impl LegacyCutoff {
+impl CaptureCutoff {
     #[cfg(any(windows, target_os = "macos"))]
     fn request(&self) -> oneshot::Receiver<()> {
         let (done, receiver) = oneshot::channel();
@@ -1069,7 +1069,7 @@ impl AudioCapture {
         *self.direct_input.lock() = Some(DirectInput {
             epochs: epochs.clone(),
             sender,
-            legacy_cutoff: Arc::new(LegacyCutoff::default()),
+            capture_cutoff: Arc::new(CaptureCutoff::default()),
         });
         Some((epochs, receiver))
     }
@@ -1082,7 +1082,7 @@ impl AudioCapture {
         if self.stream.lock().is_none() {
             return None;
         }
-        let result = direct.as_ref()?.legacy_cutoff.request();
+        let result = direct.as_ref()?.capture_cutoff.request();
         if let Some(drain) = self.drain_thread.lock().as_ref() {
             drain.thread().unpark();
         }
@@ -1660,7 +1660,7 @@ impl AudioCapture {
         let callback_epochs = direct_input.as_ref().map(|input| input.epochs.clone());
         let callback_cutoff = direct_input
             .as_ref()
-            .map(|input| input.legacy_cutoff.clone());
+            .map(|input| input.capture_cutoff.clone());
         let direct_stream = callback_epochs
             .as_ref()
             .map(|epochs| epochs.open_producer());
@@ -1736,7 +1736,7 @@ impl AudioCapture {
 
                     let mut pipeline = DrainPipeline::new(resampler, resampler_16k, channels);
                     let mut raw_buf: Vec<f32> = Vec::with_capacity(4096);
-                    let mut legacy_generation = 0;
+                    let mut sample_generation = 0;
 
                     // Helper closure: flush internal accumulators into Arc<Mutex>
                     // on PTT release edge. Cost: one Acquire load per call (free
@@ -1771,7 +1771,7 @@ impl AudioCapture {
                         }
 
                         if let Some(input) = &drain_input {
-                            input.legacy_cutoff.accept(&mut legacy_generation, || {
+                            input.capture_cutoff.accept(&mut sample_generation, || {
                                 pipeline.clear_retired_audio();
                                 drain_rb.lock().clear();
                                 drain_acc.lock().clear();
@@ -1794,7 +1794,7 @@ impl AudioCapture {
                             input.epochs.publish_callback_faults();
                         }
 
-                        collect_current_raw(&mut consumer, legacy_generation, &mut raw_buf);
+                        collect_current_raw(&mut consumer, sample_generation, &mut raw_buf);
 
                         if raw_buf.is_empty() {
                             // Check flush flag even when no new audio is available,
@@ -1907,7 +1907,7 @@ impl AudioCapture {
         let mut direct_packetizer = direct_input::Packetizer::default();
         let stream = build(
             Box::new(move |data: &[f32]| {
-                let legacy_generation = callback_cutoff
+                let sample_generation = callback_cutoff
                     .as_ref()
                     .map_or(0, |cutoff| cutoff.generation.load(Ordering::Acquire));
                 if !callback_active.load(Ordering::Acquire)
@@ -1948,7 +1948,7 @@ impl AudioCapture {
                     for &sample in data {
                         if raw_producer
                             .try_push(RawSample {
-                                generation: legacy_generation,
+                                generation: sample_generation,
                                 value: sample,
                             })
                             .is_err()
@@ -2447,6 +2447,29 @@ impl Drop for AudioCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn capture_cutoff_acknowledges_after_reset_and_isolates_samples() {
+        let cutoff = CaptureCutoff::default();
+        let mut generation = 0;
+        let mut done = cutoff.request();
+        let mut output = vec![0.5];
+        cutoff.accept(&mut generation, || {
+            assert_eq!(done.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+            output.clear();
+        });
+        assert!(output.is_empty());
+        assert_eq!(done.try_recv(), Ok(()));
+        assert_eq!(generation, 1);
+
+        let (mut producer, mut consumer) = HeapRb::new(3).split();
+        for (generation, value) in [(0, 0.25), (1, 0.75), (0, 0.5)] {
+            assert!(producer.try_push(RawSample { generation, value }).is_ok());
+        }
+        collect_current_raw(&mut consumer, generation, &mut output);
+        assert_eq!(output, [0.75]);
+    }
 
     struct TestStream(Arc<AtomicBool>);
 

@@ -4,14 +4,14 @@ use kiki_api::world_model::WorldModel;
 use kiki_api::{run_http_server, ApiRuntime, StreamBroadcaster};
 use kiki_core::contracts::OverlayPayload;
 use kiki_dcs::dcs_bios::DcsControlCatalog;
-use kiki_dcs::dcs_lua::{DcsCommand, TelemetryPayload};
+use kiki_dcs::dcs_lua::DcsCommand;
 use kiki_dcs::vaicom::VaicomClient;
 use log::{info, warn};
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio::task::JoinHandle;
 
 use super::lua_task::run_dcs_lua_client;
-use super::monitor_tasks::{run_lua_telemetry_consumer, run_stream_status_monitor};
+use super::monitor_tasks::run_stream_status_monitor;
 use super::udp_task::run_udp_listener;
 use super::vaicom_task::{run_vaicom_manager, VaicomManagerContext};
 use super::ws_task::run_ws_server;
@@ -426,20 +426,12 @@ impl CoreRuntime {
             }
         });
         if start_external_adapters {
-            let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
             handles.push(tokio::spawn(run_dcs_lua_client(
                 shutdown_rx.resubscribe(),
                 radio_message_tx.clone(),
                 dcs_lua_command_rx,
-                lua_telemetry_tx,
                 world_model.clone(),
                 stream_broadcaster.clone(),
-            )));
-            handles.push(tokio::spawn(run_lua_telemetry_consumer(
-                lua_telemetry_rx,
-                world_model.clone(),
-                stream_broadcaster.clone(),
-                shutdown_rx.resubscribe(),
             )));
         }
 

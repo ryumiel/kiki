@@ -397,9 +397,6 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 		if turn, ok := a.route.(*clientActivityTurn); ok {
 			return turn.observationCurrent()
 		}
-		if dcs, ok := a.route.(*dcsTurn); ok && a.tool != nil && dcs.actionAuthorityRevoked() {
-			return false
-		}
 		if p.grok && message["type"] == "session.update" {
 			err = obs.prepare(a, message, "session", &raw)
 			return err == nil && ctx.Err() == nil
@@ -788,9 +785,6 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	if route != nil && route.turnContext().Err() != nil {
 		return nil
-	}
-	if dcs != nil && a.tool != nil && dcs.actionAuthorityRevoked() {
-		return errTurnRetired
 	}
 	var obs observationWrite
 	if !p.grok && a.kind == providerCreate && !a.announcement {

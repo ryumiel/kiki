@@ -23,7 +23,7 @@ func TestCredentialDiagnosisOnlyReachesOriginalStart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			s := &voiceService{config: serviceConfig{mode: "dcs", dcs: &DCSRoute{}, credentialDiagnostics: true}}
+			s := &voiceService{config: serviceConfig{credentialDiagnostics: true}}
 			if tc.managed {
 				s.config.lifecycle = &Lifecycle{}
 			}
@@ -35,6 +35,7 @@ func TestCredentialDiagnosisOnlyReachesOriginalStart(t *testing.T) {
 				}}}
 			}
 			origin := newPeer()
+			origin.conn = &supervisedRelayConn{}
 			s.current = origin
 			if tc.replacement {
 				s.current = newPeer()

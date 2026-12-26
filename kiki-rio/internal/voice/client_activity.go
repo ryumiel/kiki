@@ -72,7 +72,7 @@ func validClientActivityRequest(m object) bool {
 	if !operation(m["conversation_id"]) {
 		return false
 	}
-	if !isCapabilityID(m["activity_id"]) || !operation(m["definition_revision"]) || m["activity_id"] == legacyCoreActivity {
+	if !isCapabilityID(m["activity_id"]) || !operation(m["definition_revision"]) || m["activity_id"] == reservedCoreActivity {
 		return false
 	}
 	switch m["op"] {
@@ -134,7 +134,7 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 
 func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object) string {
 	id, _ := m["activity_id"].(string)
-	if id == LegacyTrainingActivity || !s.allowsActivity(id) {
+	if id == ReservedTrainingActivity || !s.allowsActivity(id) {
 		return "unavailable"
 	}
 	if m["op"] == "register" {
@@ -396,7 +396,6 @@ func (t *clientActivityTurn) bindCall(call *calls.Call) bool {
 	return ok
 }
 func (*clientActivityTurn) allowsFollowupRead(*calls.Call) bool { return false }
-func (*clientActivityTurn) hasOwnedRead(calls.Call) bool        { return false }
 func (*clientActivityTurn) isTurnLocalRead(*calls.Call) bool    { return true }
 func (t *clientActivityTurn) observationCurrent() bool {
 	return t.claim(func() bool { return true })
