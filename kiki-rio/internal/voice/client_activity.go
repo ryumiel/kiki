@@ -85,7 +85,7 @@ func validClientActivityRequest(m object) bool {
 		return fields(m, selected+" publication_id instructions capability_ids", "driven activity_revision output_profiles") &&
 			(!declaresProfiles || m["driven"] == true && decodeActivityOutputProfiles(profiles) != nil) &&
 			(!drivenPresent || m["driven"] == true) && (!revisionPresent || m["driven"] == true && validVoiceRevision(revision)) &&
-			operation(m["publication_id"]) && validDefinition && ok && len(items) <= maxCapabilities && !slices.ContainsFunc(items, func(id any) bool { return !isCapabilityID(id) })
+			operation(m["publication_id"]) && validDefinition && ok && !slices.ContainsFunc(items, func(id any) bool { return !isCapabilityID(id) })
 	case "select", "start":
 		return fields(m, selected+" activity_revision", "") && validVoiceRevision(m["activity_revision"])
 	case "release":

@@ -906,7 +906,6 @@
             },
             "capability_ids": {
               "type": "array",
-              "maxItems": 16,
               "uniqueItems": true,
               "items": { "$ref": "#/definitions/capability_identifier" }
             }
@@ -977,7 +976,6 @@
             },
             "capability_ids": {
               "type": "array",
-              "maxItems": 16,
               "uniqueItems": true,
               "items": {
                 "$ref": "#/definitions/capability_identifier"
@@ -2498,7 +2496,6 @@
         },
         "capabilities": {
           "type": "array",
-          "maxItems": 16,
           "items": {
             "$ref": "#/definitions/core_descriptor"
           }
@@ -2508,7 +2505,6 @@
         },
         "module_capabilities": {
           "type": "array",
-          "maxItems": 16,
           "items": {
             "type": "object",
             "properties": {
@@ -3810,8 +3806,7 @@
           "type": "array",
           "items": {
             "$ref": "#/definitions/capability_descriptor"
-          },
-          "maxItems": 16
+          }
         },
         "context": {
           "$ref": "#/definitions/publication_context"
@@ -4008,7 +4003,6 @@
                 "items": {
                   "$ref": "#/definitions/capability_descriptor"
                 },
-                "maxItems": 16,
                 "minItems": 1
               }
             },

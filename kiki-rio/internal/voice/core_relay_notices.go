@@ -46,7 +46,7 @@ func validCoreRelayNotice(m object) bool {
 
 func validRelayModuleCapabilities(value any) bool {
 	tools, ok := value.([]any)
-	if !ok || len(tools) > maxCapabilities {
+	if !ok {
 		return false
 	}
 	seen := make(map[string]bool, len(tools))
