@@ -53,6 +53,12 @@ Rules:
 - Ground Crew is excluded from callsign-token prefix generation because its
   resolver-injected role tokens are the natural speech surface
 
+After handling own-flight aliases, the transcript resolver checks the session
+contacts before the static dictionary. A bare callsign such as “Kestrel” uses
+the class shared by all matching contacts. If their classes differ, resolution
+returns `NoMatch`. “Kestrel Two One” narrows the comparison to contacts with
+the matching base and number.
+
 ### Resolver fallback
 
 `RecipientResolver::resolve()` remains the fallback for resolver-injected role
