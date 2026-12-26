@@ -141,7 +141,7 @@ func startRelayTurn(t *testing.T, publicationFrame object, grok bool) (*realtime
 		t.Fatal(err)
 	}
 	p := upgradePeer(t, conn)
-	p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}})
+	p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature, coreActivityFeature}})
 	p.read("hello_reply")
 	p.read("status")
 	initial := p.read("conversation_snapshot")
@@ -153,6 +153,7 @@ func startRelayTurn(t *testing.T, publicationFrame object, grok bool) (*realtime
 		t.Fatal(reply)
 	}
 	p.read("capability_availability")
+	publicationFrame["activity_definition"] = fixtureRelayDefinition()
 	p.send(publicationFrame)
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {

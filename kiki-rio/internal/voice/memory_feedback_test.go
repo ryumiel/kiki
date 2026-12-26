@@ -120,7 +120,7 @@ func joinMemoryActivity(t *testing.T, ln net.Listener) (peer, object) {
 		t.Fatal(err)
 	}
 	p := upgradePeer(t, conn)
-	p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}})
+	p.send(object{"type": "hello", "request_id": 1, "version": 4, "optional_features": []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature, coreActivityFeature}})
 	p.read("hello_reply")
 	p.read("status")
 	initial := p.read("conversation_snapshot")
@@ -129,7 +129,7 @@ func joinMemoryActivity(t *testing.T, ln net.Listener) (peer, object) {
 	p.read(voiceStateType)
 	p.read("activity_state")
 	clock := object{"id": "fixture-clock", "readOnly": true, "purpose": "mission_time", "tool": dcsTool("read_simulator_clock", "Read the current simulator clock.", object{})}
-	p.send(object{"type": coreRelayPublish, "context": object{}, "request_id": 10, "core_instance_id": "local-runtime", "capabilities": []object{clock}, "mission_state": object{"status": "current", "binding": memoryClockBinding()}, "observation_validity": object{"test": "v1"}})
+	p.send(object{"type": coreRelayPublish, "activity_definition": fixtureRelayDefinition(), "context": object{}, "request_id": 10, "core_instance_id": "local-runtime", "capabilities": []object{clock}, "mission_state": object{"status": "current", "binding": memoryClockBinding()}, "observation_validity": object{"test": "v1"}})
 	if result := p.read("core_relay_publish_reply"); result["result"] != "ok" {
 		t.Fatal(result)
 	}

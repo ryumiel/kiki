@@ -972,20 +972,24 @@ selection and Start are required to start a new drill.
 
 ### DCS Core relay
 
-Integration can negotiate *core-activity-registration/1* together with
-*client-activity/1* and *scoped-relay/1*. Rio acknowledges the combined
-feature only for a protected attachment with a Core relay grant. Integration
-then includes its activity ID, definition revision and instructions as
-**activity_definition** in each Core publication. Integration snapshots the saved user profile and persona at attachment and
+On protected realtime connections, Rio approves `scoped-relay/1` only with
+a Core relay grant, negotiated `device-capabilities/2` and `client-activity/1`,
+and offers of `core-activity-registration/1`, `core-relay-notices/1` and
+`core-relay-records/2`. An incomplete offer leaves the relay unapproved.
+Rio accepts an otherwise valid hello and can still negotiate activity selection
+or serve General. Integration rejects a reply that approves the relay without
+the client activity, Core registration, notices and records features.
+
+Integration includes its activity ID, definition revision and instructions as
+**activity_definition** in each Core publication, including unavailable
+contexts. Integration snapshots the saved user profile and persona at attachment and
 includes them in the immutable definition. Each publication gets a fresh
 definition revision. Scoped instructions allow up to 8192 characters. The same publication carries
 the module's availability, context and capabilities. Rio uses the registered
 instructions only for a turn bound to the selected current Core publication.
-The protected launcher requires the combined profile. An old publisher or
-activity viewer offering the previous profile receives an invalid hello with
-reason `upgrade_required`. Integration rejects a peer missing the new activity
-and relay profiles. A missing grant cannot be replaced by a feature offer.
-General-only attachments remain independent. Upgrade Rio and native peers
+Explicit offers of the retired `dcs-core-relay/2` or `activity-selection/1`
+still receive an invalid shared hello with reason `upgrade_required`.
+Upgrade Rio and native peers
 together. Before rollback, settle pending calls on the original owner or
 record unknown, then replace both binaries. No storage migration is needed.
 The Frontend and protected Integration main windows share the activity controls.

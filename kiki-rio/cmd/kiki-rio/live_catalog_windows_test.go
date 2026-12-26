@@ -188,7 +188,8 @@ func TestLiveProductCatalog(t *testing.T) {
 	defer conn.Close()
 	peer := voicetest.Upgrade(t, conn)
 	p := livePeer{t, conn, peer, peer}
-	p.send(liveFrame{"type": "hello", "version": 4, "request_id": 1, "optional_features": []string{"scoped-relay/1", "device-capabilities/2", "activity-selection/2", "voice-handoff/1"}})
+	p.send(liveFrame{"type": "hello", "version": 4, "request_id": 1, "optional_features": []string{"scoped-relay/1", "device-capabilities/2", "activity-selection/2", "voice-handoff/1",
+		"client-activity/1", "core-activity-registration/1", "core-relay-notices/1", "core-relay-records/2"}})
 	features, _ := p.until("hello_reply")["optional_features"].([]any)
 	if !slices.Contains(features, "scoped-relay/1") || !slices.Contains(features, "device-capabilities/2") {
 		t.Fatal(features)

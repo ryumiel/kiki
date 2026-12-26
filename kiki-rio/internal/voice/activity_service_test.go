@@ -385,15 +385,12 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 		t.Fatal(err)
 	}
 	p := upgradePeer(t, conn)
-	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}
+	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature, coreActivityFeature}
 	if live {
-		features = append(features, clientActivityFeature, coreActivityFeature, coreRelayNoticeFeature, coreRelayRecordsFeature, baseDefinitionFeature)
+		features = append(features, coreRelayNoticeFeature, coreRelayRecordsFeature, baseDefinitionFeature)
 	}
 	if mapped {
-		features = append(features, clientActivityFeature, coreActivityFeature, worldFeature)
-	}
-	if registered {
-		features = append(features, clientActivityFeature, coreActivityFeature)
+		features = append(features, worldFeature)
 	}
 	if tool == savedProgramToolName {
 		features = append(features, savedProgramsFeature)
@@ -401,7 +398,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	p.send(object{"type": "hello", "request_id": 1, "version": 4,
 		"optional_features": features})
 	hello := p.read("hello_reply")
-	if registered && !slices.Contains(hello["optional_features"].([]any), coreActivityFeature) {
+	if !slices.Contains(hello["optional_features"].([]any), coreActivityFeature) {
 		t.Fatal(hello)
 	}
 	p.read("status")
@@ -458,8 +455,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 		publish = replay.Publication
 		publish["request_id"] = 2
 	}
-	definition := object{"activity_id": "dcs", "definition_revision": fixtureCoreRef,
-		"instructions": "DCS profile. Use the registered fixture clock. If the ownship source is unavailable, report that the readings are unavailable."}
+	definition := fixtureRelayDefinition()
 	var snapshot object
 	if mapped {
 		reg, snap := clockFixture(t)
@@ -473,9 +469,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 			snapshot["rows"] = sample["rows"]
 			publish["observation_validity"].(object)["mission_clock"] = sample["proof"]
 		}
-		definition["execution_profile"] = coreRelayFeature
 		definition["instructions"] = "DCS profile. Request a fresh mission clock query."
-		publish["activity_definition"] = definition
 		for _, raw := range publish["capabilities"].([]any) {
 			delete(raw.(object), "purpose")
 		}
@@ -492,8 +486,10 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 		if guided {
 			definition["instruction_refs"] = []instructionRef{guideRef, guideRef}
 		}
-		publish["activity_definition"] = definition
 		publish["context"] = object{"source": "Fixture Integration"}
+	}
+	if !observed || mapped {
+		publish["activity_definition"] = definition
 	}
 	p.send(publish)
 	publication := p.read("core_relay_publish_reply")
@@ -698,7 +694,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	} else if len(tools) != wantTools || !slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "execute_checklist" }) ||
 		!slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == deviceClockCapability }) ||
 		slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "start_fallon_drill" }) ||
-		!strings.Contains(response["instructions"].(string), "DCS profile") {
+		!strings.Contains(response["instructions"].(string), publish["activity_definition"].(object)["instructions"].(string)) {
 		t.Fatal(response)
 	}
 	if tool == "get_mission_time" {
@@ -898,7 +894,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 				end["request_id"] = 22
 				end["previous_publication_id"] = publication["publication_id"]
 			}
-			if registered || mapped {
+			if !observed || mapped {
 				end["activity_definition"] = definition
 			}
 			p.send(end)
@@ -1122,7 +1118,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 			"core_instance_id": "local-runtime", "mission_id": "new-mission", "generation": 2, "player_revision": 1}}
 	}
 	p.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
-		"core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": mission})
+		"activity_definition": fixtureRelayDefinition(), "core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": mission})
 	wait("publication retirement", retired)
 	releaseWriter()
 	if gate != nil {
@@ -1275,7 +1271,7 @@ func verifyConfirmedRelayWrite(t *testing.T, f *realtimeFixture, p peer, op any,
 	const answer = "confirmed-checklist"
 	f.provider(object{"type": "response.created", "response": object{"id": answer, "metadata": followup["metadata"]}})
 	p.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
-		"core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "unavailable"}})
+		"activity_definition": fixtureRelayDefinition(), "core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "unavailable"}})
 	if reply := fixtureReadUntil(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
@@ -1355,29 +1351,36 @@ func (l coreReconnectFixtureListener) Accept() (net.Conn, error) {
 	}
 }
 
-func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
-	t.Run("legacy relay", func(t *testing.T) { testActivityAndRelayNegotiation(t, false) })
-	t.Run("registered activity", func(t *testing.T) { testActivityAndRelayNegotiation(t, true) })
+func fixtureRelayDefinition() object {
+	return object{"activity_id": "dcs", "definition_revision": fixtureCoreRef, "execution_profile": coreRelayFeature,
+		"instructions": "DCS profile. Use the registered fixture clock. If the ownship source is unavailable, report that the readings are unavailable."}
 }
 
-func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
-	// Only the first protected installation receives the fixture's explicit grant.
-	var granted <-chan struct{}
+func negotiateFixtureRelay(t *testing.T, s *voiceService, p *voiceAttachment) {
+	t.Helper()
+	s.config.mode = "general"
+	s.config.clientPolicy = true
+	hello := command{data: object{"optional_features": []any{
+		capabilityFeature, clientActivityFeature, coreRelayFeature, coreActivityFeature, coreRelayNoticeFeature, coreRelayRecordsFeature,
+	}}}
+	s.negotiateCapabilities(p, hello)
+	s.negotiateActivities(p, hello)
+	if p.coreRelay == nil || !slices.Contains(p.activityFeatures, coreActivityFeature) {
+		t.Fatal("authorized relay was not negotiated")
+	}
+}
+
+func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	coreClaims := make(chan chan struct{}, 1)
 	enrollment := make(chan struct{})
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		listener := &capabilityFixtureListener{Listener: ln}
-		if registered {
-			coreClaims <- enrollment
-			return coreReconnectFixtureListener{capabilityFixtureListener: listener, core: coreClaims}
-		}
-		return listener
+		return coreReconnectFixtureListener{capabilityFixtureListener: listener, core: coreClaims}
 	}, nil, func(c *serviceConfig) {
+		c.mode = "general"
+		c.clientPolicy = true
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
-			if granted == nil && e.device == ([16]byte{1}) {
-				granted = e.revoked
-			}
-			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, granted != nil && e.revoked == granted
+			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, e.revoked == enrollment
 		}
 	})
 	join := func(offers, want []string) (peer, object) {
@@ -1400,7 +1403,7 @@ func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 			}
 		}
 		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("features = %v, want %v", got, want)
+			t.Fatalf("offered %v: features = %v, want %v", offers, got, want)
 		}
 		p.read("status")
 		initial := p.read("conversation_snapshot")
@@ -1410,18 +1413,30 @@ func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 		}
 		return p, initial
 	}
-	offers, want := []string{coreRelayFeature}, []string{coreRelayFeature}
-	if registered {
-		offers = append(offers, capabilityFeature, clientActivityFeature, coreActivityFeature)
-		want = []string{capabilityFeature, clientActivityFeature, coreRelayFeature, coreActivityFeature}
-	}
-	core, _ := join(offers, want)
-	sendPublication := func(frame object) {
-		if registered {
-			frame["activity_definition"] = object{
-				"activity_id": "dcs", "definition_revision": fixtureCoreRef, "instructions": "Fixture guidance.",
+	offers := []string{coreRelayFeature, capabilityFeature, clientActivityFeature, coreActivityFeature, coreRelayNoticeFeature, coreRelayRecordsFeature}
+	want := []string{capabilityFeature, clientActivityFeature, coreRelayFeature, coreActivityFeature, coreRelayNoticeFeature, coreRelayRecordsFeature}
+	for _, missing := range offers[1:] {
+		incomplete := slices.DeleteFunc(slices.Clone(offers), func(id string) bool { return id == missing })
+		var selected []string
+		if missing != capabilityFeature {
+			selected = append(selected, capabilityFeature)
+			if missing != clientActivityFeature {
+				selected = append(selected, clientActivityFeature)
 			}
 		}
+		coreClaims <- enrollment
+		p, _ := join(incomplete, selected)
+		p.send(object{"type": "heartbeat"})
+		p.read("heartbeat")
+		_ = p.c.Close()
+	}
+	// A complete offer alone cannot grant publication authority.
+	ungranted, _ := join(offers, []string{capabilityFeature, clientActivityFeature})
+	_ = ungranted.c.Close()
+	coreClaims <- enrollment
+	core, _ := join(offers, want)
+	sendPublication := func(frame object) {
+		frame["activity_definition"] = fixtureRelayDefinition()
 		core.send(frame)
 	}
 	app, initial := join([]string{coreRelayFeature, activityFeature}, []string{activityFeature})
@@ -1435,7 +1450,14 @@ func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 	legacy.send(object{"type": "heartbeat"})
 	legacy.read("heartbeat")
 
-	sendPublication(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": "core-one", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
+	first := object{"type": coreRelayPublish, "context": object{}, "request_id": 20, "core_instance_id": "core-one",
+		"capabilities": []object{}, "mission_state": object{"status": "no_mission"}}
+	core.send(first)
+	if reply := core.read("core_relay_publish_reply"); reply["result"] != "invalid" {
+		t.Fatal("accepted definition-free Core publication", reply)
+	}
+	first["request_id"] = 2
+	sendPublication(first)
 	publication := core.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
@@ -1519,24 +1541,22 @@ func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 	if state := app.read("activity_state"); state["selection"] != nil || state["activity_revision"] != "2" {
 		t.Fatal("replacement restored a selection ended while offline", state)
 	}
-	if registered {
-		if err := core.c.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if state := app.read("activity_state"); state["selection"] != nil || len(state["cores"].([]any)) != 0 {
-			t.Fatal(state)
-		}
-		coreClaims <- enrollment
-		core, _ = join(offers, want)
-		sendPublication(object{"type": coreRelayPublish, "context": object{}, "request_id": 5,
-			"core_instance_id": "core-two", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
-		if reply := core.read("core_relay_publish_reply"); reply["result"] != "ok" ||
-			reply["provider_id"] == replacement["provider_id"] || reply["core_ref"] != replacement["core_ref"] {
-			t.Fatal(reply)
-		}
-		if state := app.read("activity_state"); state["selection"] != nil || state["activity_revision"] != "2" || len(state["cores"].([]any)) != 1 {
-			t.Fatal("reconnect restored a selection ended while offline", state)
-		}
+	if err := core.c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if state := app.read("activity_state"); state["selection"] != nil || len(state["cores"].([]any)) != 0 {
+		t.Fatal(state)
+	}
+	coreClaims <- enrollment
+	core, _ = join(offers, want)
+	sendPublication(object{"type": coreRelayPublish, "context": object{}, "request_id": 5,
+		"core_instance_id": "core-two", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
+	if reply := core.read("core_relay_publish_reply"); reply["result"] != "ok" ||
+		reply["provider_id"] == replacement["provider_id"] || reply["core_ref"] != replacement["core_ref"] {
+		t.Fatal(reply)
+	}
+	if state := app.read("activity_state"); state["selection"] != nil || state["activity_revision"] != "2" || len(state["cores"].([]any)) != 1 {
+		t.Fatal("reconnect restored a selection ended while offline", state)
 	}
 	request(4, "start", "1")
 	if reply := app.read("activity_reply"); reply["result"] != "stale" {
@@ -1578,9 +1598,8 @@ func testActivityRelayReceipt(t *testing.T, supervised bool) {
 	}
 	p.attachment = &attachment{shared: true, send: func(frame object) error { providerFrames = append(providerFrames, frame); return nil }}
 	s.peers[p] = struct{}{}
-	s.admitCoreRelay(p)
+	negotiateFixtureRelay(t, s, p)
 	p.hello = true
-	p.activityFeatures = append(p.activityFeatures, clientActivityFeature, coreActivityFeature)
 	tools := []any{
 		object{"id": "fixture_read", "readOnly": true, "tool": dcsTool("fixture_read", "Read a fixture value.", object{})},
 		object{"id": "fixture_effect", "readOnly": false, "tool": dcsTool("fixture_effect", "Record an inert fixture marker.", object{})},
