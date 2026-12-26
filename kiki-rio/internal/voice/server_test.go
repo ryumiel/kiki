@@ -19,7 +19,13 @@ import (
 
 type peer struct {
 	t *testing.T
-	c net.Conn
+	c peerConn
+}
+
+type peerConn interface {
+	net.Conn
+	control(object) error
+	read(*testing.T, string) object
 }
 
 type failingCloseListener struct {
@@ -88,13 +94,13 @@ func TestManagedVoicePropagatesShutdownFailures(t *testing.T) {
 func (p peer) send(m object) {
 	m = scopedFixture(m)
 	p.t.Helper()
-	if err := p.c.(*socketPeer).control(m); err != nil {
+	if err := p.c.control(m); err != nil {
 		p.t.Fatal(err)
 	}
 }
 func (p peer) read(kind string) object {
 	p.t.Helper()
-	return p.c.(*socketPeer).read(p.t, kind)
+	return p.c.read(p.t, kind)
 }
 func (p peer) reply(id int) object {
 	p.t.Helper()
