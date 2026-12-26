@@ -219,7 +219,7 @@ async fn single_begin_emission_per_press_sequence() {
 #[tokio::test(flavor = "current_thread")]
 async fn coalesced_slot_switch_releases_the_held_session_and_allows_reacquisition() {
     let (ctx, _handles) = make_test_context();
-    setup_comms_for_jester(&ctx).await;
+    test_support::setup_jester_radios(&ctx.world_model, 2).await;
     let handler = ctx.ptt_handler.clone();
     let owner = ctx.session_owner.clone();
     let speech = ctx.speech_handle.clone();
@@ -236,13 +236,18 @@ async fn coalesced_slot_switch_releases_the_held_session_and_allows_reacquisitio
         .unwrap();
     };
 
-    handler.simulate_press(PttTxSlot::TX1).unwrap();
-    wait_for(SessionOwner::Ptt(PttTxSlot::TX1)).await;
-    // No yield: the current-thread loop receives all three edges together.
-    handler.simulate_release(PttTxSlot::TX1);
-    handler.simulate_press(PttTxSlot::TX2).unwrap();
-    handler.simulate_release(PttTxSlot::TX2);
-    wait_for(SessionOwner::Idle).await;
+    // No yield within a burst: exercise both three edges and 33 edges
+    // against the bounded 32-event queue.
+    for pairs in [1, 16] {
+        handler.simulate_press(PttTxSlot::TX1).unwrap();
+        wait_for(SessionOwner::Ptt(PttTxSlot::TX1)).await;
+        handler.simulate_release(PttTxSlot::TX1);
+        for _ in 0..pairs {
+            handler.simulate_press(PttTxSlot::TX2).unwrap();
+            handler.simulate_release(PttTxSlot::TX2);
+        }
+        wait_for(SessionOwner::Idle).await;
+    }
     handler.simulate_press(PttTxSlot::TX1).unwrap();
     wait_for(SessionOwner::Ptt(PttTxSlot::TX1)).await;
     handler.simulate_release(PttTxSlot::TX1);
