@@ -307,6 +307,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolve_press_context_tx3_resolves_to_f14_ics() {
+        let model = tokio::sync::RwLock::new(make_f14_world_model());
+        let ctx = resolve_press_context(PttTxSlot::TX3, &model).await;
+
+        let mut radio = ctx.radio_ctx.expect("TX3 should have a radio context");
+        let world = model.read().await;
+        let radios = &world.comms.as_ref().unwrap().radios;
+        assert_eq!(radios[radio.radio_index].device_id, Some(2));
+        assert_eq!(radio.radio_name.as_deref(), Some("ICS"));
+        assert!(radio.is_intercom);
+        assert_eq!(ctx.channel_context.recipient_type, RecipientType::Ics);
+        assert!(ctx.has_listener);
+
+        // WorldModel supplies Jester and Ground Crew for ICS. Exercise the
+        // press decision again with only the intercom flag providing a listener.
+        radio.recipients_on_frequency.clear();
+        radio.recipient = None;
+        radio.recipient_category = None;
+        let empty = radio_press(PttTxSlot::TX3, radio, ctx.binding);
+        assert!(empty.has_listener);
+    }
+
+    #[tokio::test]
     async fn resolve_release_radio_context_tx1_resolves_to_uhf() {
         let model = tokio::sync::RwLock::new(make_f14_world_model());
         let (rctx, _) = resolve_release_radio_context(PttTxSlot::TX1, &model)
