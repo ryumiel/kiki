@@ -222,9 +222,7 @@ async fn run_vaicom_status(timeout_ms: u64) -> Result<(), CliError> {
     if core_client.is_core_running() {
         eprintln!("⚠ Core is running on {}:{}", dial_host, network.http_port);
         eprintln!();
-        eprintln!(
-            "The standalone `vaicom status` command cannot bind port 33492 while Core is running."
-        );
+        eprintln!("The standalone `vaicom status` command is unavailable while Core is running.");
         eprintln!();
         eprintln!("Use the Core-client command instead:");
         eprintln!("  kiki status                         (for unified state)");
@@ -291,7 +289,9 @@ async fn run_vaicom_recipients(
     if core_client.is_core_running() {
         eprintln!("⚠ Core is running on {}:{}", dial_host, network.http_port);
         eprintln!();
-        eprintln!("The standalone `vaicom recipients` command cannot bind port 33492 while Core is running.");
+        eprintln!(
+            "The standalone `vaicom recipients` command is unavailable while Core is running."
+        );
         eprintln!();
         eprintln!("Use the Core-client command instead:");
         eprintln!("  kiki recipients                     (for recipient list)");
@@ -497,9 +497,7 @@ async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), CliError> {
     if core_client.is_core_running() {
         eprintln!("⚠ Core is running on {}:{}", dial_host, network.http_port);
         eprintln!();
-        eprintln!(
-            "The standalone `vaicom presets` command cannot bind port 33492 while Core is running."
-        );
+        eprintln!("The standalone `vaicom presets` command is unavailable while Core is running.");
         eprintln!();
         eprintln!("Use the Core-client command instead:");
         eprintln!("  kiki status                         (for unified state)");
