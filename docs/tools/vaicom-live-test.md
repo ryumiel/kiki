@@ -32,7 +32,7 @@ The `vaicom-live-test` harness validates:
 1. **Connection**: VAICOM Lua scripts are broadcasting state chunks (all 11 chunks received)
 2. **State Parsing**: Mission data is correctly parsed (theatre, player callsign, recipients)
 3. **Radio Frequency**: Player's radio is tuned to expected frequency
-4. **Commands**: Comm intents can be sent and responses received
+4. **Commands**: The tool sends a command and checks for matching radio traffic.
 
 ### When to Use
 
@@ -102,7 +102,8 @@ cargo build -p kiki-tools --features scenario-yaml --bin vaicom-live-test --rele
 
 ### Quick Connection Test
 
-Validates VAICOM is broadcasting:
+Validates VAICOM is broadcasting. Without expectations, the batch ends after
+the connection check unless `--debug` requests a separate state capture:
 
 ```powershell
 cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test -- `
@@ -246,8 +247,19 @@ command_tests:
     intent: "COMMS.TANKER_REQUEST_REFUEL"
     recipient: "Arco1-1"
     expected_result: "Executed"  # or "Blocked"
-    expected_reason: null        # optional, for Blocked results
+    expected_reason: null        # provide nonblank text for "Blocked"
 ```
+
+For a named recipient, use the exact callsign from the captured state. The tool
+requires one case-insensitive match with a nonzero unit ID in the command's
+category. If resolution or event listener setup fails, it skips the send.
+
+`Executed` checks for a [radio event](../ipc/vaicom-dcs-udp.md#radio-events-port-44111)
+with the command ID and the selected receiver. The tool checks the event key
+and player sender ID when available. `Blocked` also requires the expected reason
+in that same event's text. Silence or unrelated traffic yields insufficient
+evidence and exit code 1. A match confirms only observed traffic; simulator
+execution or rejection remains unconfirmed.
 
 ### Creating Custom Scenarios
 
@@ -293,7 +305,7 @@ Windows loopback-delivery quirk or a host-network configuration mismatch.
 | Symptom | Cause | Solution |
 |---------|-------|----------|
 | "Unknown intent" | Invalid intent ID | Run `kiki-cli vaicom list-intents` to see available intents |
-| No events received | Recipient not in range | Ensure target is available in VAICOM's recipient list |
+| Insufficient evidence | No matching event or missing reason | Check the selected unit, command, event feed and any expected reason |
 | "Failed to create VAICOM client" | Command port blocked | Check port 33491 availability |
 | Ground crew command has no effect | Wrong `reccat` or `insert` | Must use `reccat: "Crew"` and `insert: false` for ground commands |
 
@@ -338,7 +350,7 @@ A complete successful test shows:
     {"name": "VAICOM Connection", "success": true, "message": "Heartbeat received..."},
     {"name": "State Parsing", "success": true, "message": "Theatre: Caucasus, Callsign: Colt11..."},
     {"name": "Radio Frequency", "success": true, "message": "Tuned to 242.0 MHz..."},
-    {"name": "Command: Request Refuel from Arco", "success": true, "message": "Command sent, events received..."}
+    {"name": "Command: Request Refuel from Arco", "success": true, "message": "Observed matching radio event for wMsgLeaderRefueling (wmsg_id=4125, selectunit=42); simulator outcome unconfirmed"}
   ],
   "overall_success": true
 }
