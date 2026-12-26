@@ -9,6 +9,55 @@ use super::test_support::{
 use kiki_speech::RecognitionOutcome;
 use std::time::Duration;
 
+#[tokio::test]
+async fn mismatched_simulated_release_preserves_physical_release() {
+    use crate::ptt::{JoystickButton, PttBinding};
+
+    let (ctx, _handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+    let handler = &ctx.ptt_handler;
+    let events = handler.get_event_rx();
+    let mut events = events.lock().await;
+    let button = JoystickButton {
+        device_uuid: None,
+        device_name: "Stick".into(),
+        button_code: 1,
+    };
+    handler.set_binding(
+        PttTxSlot::TX1,
+        Some(PttBinding {
+            button: button.clone(),
+            display_name: "Stick 1".into(),
+        }),
+    );
+    handler.on_joystick_button_down(&button).unwrap();
+    dispatch_event(
+        &ctx,
+        &dispatcher,
+        events.try_recv().unwrap(),
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(*ctx.session_owner.lock(), SessionOwner::Ptt(PttTxSlot::TX1));
+
+    handler.simulate_release(PttTxSlot::TX2);
+    assert!(events.try_recv().is_err());
+    handler.on_joystick_button_up(&button);
+    dispatch_event(
+        &ctx,
+        &dispatcher,
+        events.try_recv().unwrap(),
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(*ctx.session_owner.lock(), SessionOwner::Idle);
+    assert!(!ctx.speech_handle.is_session_active());
+}
+
 #[cfg(feature = "audio-hardware")]
 #[tokio::test]
 async fn desktop_quit_joins_ptt_without_publishing_held_preroll() {
@@ -21,6 +70,7 @@ async fn desktop_quit_joins_ptt_without_publishing_held_preroll() {
     let world = ctx.world_model.clone();
     let world_guard = world.write().await;
     let speech = ctx.speech_handle.clone();
+    let owner = ctx.session_owner.clone();
     let events = ctx.ptt_handler.get_event_tx();
     let (quit, retiring) = watch::channel(false);
     let ptt = tokio::spawn(run_desktop_ptt_event_loop(ctx, retiring));
@@ -36,6 +86,7 @@ async fn desktop_quit_joins_ptt_without_publishing_held_preroll() {
         .unwrap()
         .unwrap());
     drop(world_guard);
+    assert_eq!(*owner.lock(), SessionOwner::Idle);
     assert!(speech.shutdown_confirmed().await);
 }
 

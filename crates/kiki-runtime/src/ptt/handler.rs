@@ -653,6 +653,10 @@ impl PttHandler {
             return;
         }
         let direct = simulated_direct || (direct_admission && state.active_button.is_some());
+        // Preserve the button that must deliver the active slot's release.
+        if !direct && state.active_channel.is_some_and(|active| active != channel) {
+            return;
+        }
         #[cfg(all(feature = "audio-hardware", any(windows, target_os = "macos", test)))]
         if let Some(slot) = state.active_channel.filter(|_| direct) {
             let button = state.active_button.clone();
