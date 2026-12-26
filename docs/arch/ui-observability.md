@@ -223,8 +223,7 @@ Representative feedback/event channels include:
 - `process-status-changed`, `ptt-state-changed`, and `audio-health` for runtime status forwarded
   by [desktop wiring](../../crates/kiki-desktop/src/wiring.rs), using types from the
   [runtime event bus](../../crates/kiki-runtime/src/event_bus.rs)
-- `ptt-binding-captured` and `core-heartbeat`, also emitted by desktop wiring; the captured-binding
-  type is defined in the [runtime PTT handler](../../crates/kiki-runtime/src/ptt/handler.rs)
+- `core-heartbeat`, emitted by desktop wiring while the runtime is ready
 - `env-changed`, emitted by [environment configuration](../../crates/kiki-desktop/src/env_config.rs)
 - `test-recognition-partial`, emitted by the
   [test-recognition commands](../../crates/kiki-desktop/src/commands/test_recognition.rs)

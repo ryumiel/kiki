@@ -44,7 +44,6 @@ vi.mock("../core/processApi", () => ({
 
 vi.mock("../core/pttApi", () => ({
   getPttState: vi.fn(),
-  setPttBinding: vi.fn(),
 }));
 
 vi.mock("../stores/toastStore", () => ({
@@ -74,7 +73,6 @@ const mockedGetProcessStatus = vi.mocked(processApi.getProcessStatus);
 const mockedGetComms = vi.mocked(statusApi.getComms);
 const mockedGetFlightContext = vi.mocked(statusApi.getFlightContext);
 const mockedGetPttState = vi.mocked(pttApi.getPttState);
-const mockedSetPttBinding = vi.mocked(pttApi.setPttBinding);
 const mockedShowToast = vi.mocked(showToast);
 
 function emitEvent(eventName: string, payload: unknown) {
@@ -990,7 +988,7 @@ describe("connectionStore lifecycle and staged hydration", () => {
     expect(useFlightStore.getState().pttState).toBeNull();
   });
 
-  it("applies events immediately while connected and routes captured bindings", async () => {
+  it("applies events immediately while connected", async () => {
     mockHydration();
     cleanup = await useConnectionStore.getState().initialize();
 
@@ -1004,10 +1002,6 @@ describe("connectionStore lifecycle and staged hydration", () => {
       "world-model-changed",
       makeUnifiedState(3, { comms: makeRawComms() }),
     );
-    emitEvent("ptt-binding-captured", {
-      channel: "TX2",
-      binding: makeBinding("Capture"),
-    });
     await flushPromises();
 
     expect(
@@ -1019,15 +1013,11 @@ describe("connectionStore lifecycle and staged hydration", () => {
     expect(useFlightStore.getState().pttState?.active_channel).toBe("TX1");
     expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.2);
     expect(useWorldStore.getState().coreState?.revision).toBe(3);
-    expect(mockedSetPttBinding).toHaveBeenCalledWith(
-      "TX2",
-      makeBinding("Capture"),
-    );
   });
 
   it.each([
     "world-model-changed",
-    "ptt-binding-captured",
+    "audio-health",
   ])("removes subscriptions and cancels the watchdog when %s fails", async (channel) => {
     const gate = deferred<never>();
     pendingRegistration = { channel, gate };
@@ -1053,7 +1043,7 @@ describe("connectionStore lifecycle and staged hydration", () => {
     cleanup = await useConnectionStore.getState().initialize();
     expect(useConnectionStore.getState().coreConnected).toBe(true);
     const gate = deferred<never>();
-    pendingRegistration = { channel: "ptt-binding-captured", gate };
+    pendingRegistration = { channel: "audio-health", gate };
     const replacement = useConnectionStore.getState().initialize();
     await vi.advanceTimersByTimeAsync(0);
     expect(pendingRegistration).toBeUndefined();
@@ -1069,7 +1059,7 @@ describe("connectionStore lifecycle and staged hydration", () => {
 
   it("preserves newer listeners and hydration retry when an old registration fails", async () => {
     const gate = deferred<never>();
-    pendingRegistration = { channel: "ptt-binding-captured", gate };
+    pendingRegistration = { channel: "audio-health", gate };
     const old = useConnectionStore.getState().initialize();
     await vi.advanceTimersByTimeAsync(0);
     expect(pendingRegistration).toBeUndefined();

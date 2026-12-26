@@ -161,12 +161,10 @@ Bindings are stored as `HashMap<PttTxSlot, PttBindingConfig>` with a first-press
   channels to prevent holding the lock during potentially blocking operations.
 - **Drain-before-listen**: `start_listening()` drains `captured_binding_rx` with `try_recv()`
   before setting the listening channel, preventing stale bindings from previous sessions.
-- **Self-describing CapturedBinding**: the captured result carries its own `channel` field.
-  Never rely on polling shared state to reconstruct context that was already cleared by the
-  backend — the frontend guard `if (captured && ptt.listening_channel)` is a race; use
-  `captured.channel` instead.
-- **Polling fix**: always call `poll_captured_binding()` on every tick; apply the result only
-  when `captured.channel` is present (not gated on `is_listening`).
+- **Desktop binding capture**: [GamepadBinding](../../desktop/src/components/settings/GamepadBinding.tsx)
+  acquires a temporary `binding_listen` lease. The pilot reviews the candidate and selects
+  **Accept binding** to update the selected draft. Only an explicit save persists the change.
+  Cancelling capture leaves the saved binding unchanged.
 - gilrs (`joystick.rs`): `Gilrs::new()` succeeds on Windows without connected gamepads; uses
   a 4 ms sleep in the poll loop. Disconnect events trigger `release_all()`.
 - UUID from `gamepad.uuid()` is a `[u8; 16]` formatted manually as hyphenated hex.
@@ -225,9 +223,8 @@ writer side (before the intermediate `VecDeque` push), not inside the CPAL callb
 
 4. **Late fallback** — discard a busy or stale radio handoff. Retrying after a new operation starts would associate speech with the wrong press.
 
-5. **PTT binding capture race** — gating `poll_captured_binding()` behind `is_listening` loses
-   bindings captured in the microseconds between button press and state clear. Always poll
-   unconditionally; use the self-describing `CapturedBinding.channel` as the application guard.
+5. **Late binding candidates** — match the lease and acquisition request to the active
+   capture. Discard results after cancellation or a change to the target draft.
 
 6. **Double `response.create`** — xAI only supports one response at a time on the default
    conversation. Queue `commitAndRespond()` when `isResponding` is true; flush on

@@ -1,5 +1,5 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
-use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
+use crate::ptt::{PttBinding, PttState, PttTxSlot};
 use crate::RuntimeState;
 use kiki_runtime::ptt::ptt_bindings_to_config;
 use kiki_runtime::AircraftDefinition;
@@ -248,18 +248,8 @@ pub async fn set_ptt_binding(
 }
 
 #[tauri::command]
-pub fn start_ptt_listening(state: RuntimeState, channel: PttTxSlot) {
-    state.ptt_handler.start_listening(channel);
-}
-
-#[tauri::command]
 pub fn stop_ptt_listening(state: RuntimeState) {
     state.ptt_handler.stop_listening();
-}
-
-#[tauri::command]
-pub fn poll_captured_binding(state: RuntimeState) -> Option<CapturedBinding> {
-    state.ptt_handler.try_get_captured_binding()
 }
 
 #[tauri::command]

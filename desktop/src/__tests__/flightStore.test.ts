@@ -1,22 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { CommsChangedPayload } from "../contracts/CommsChangedPayload";
 import type { FlightContextChangedPayload } from "../contracts/FlightContextChangedPayload";
-import type { CapturedBinding, PttState } from "../core/pttApi";
-import * as pttApi from "../core/pttApi";
+import type { PttState } from "../core/pttApi";
 import { useFlightStore } from "../stores/flightStore";
-import { showToast } from "../stores/toastStore";
 import type { AudioHealthPayload } from "../stores/types";
-
-vi.mock("../core/pttApi", () => ({
-  setPttBinding: vi.fn(),
-}));
-
-vi.mock("../stores/toastStore", () => ({
-  showToast: vi.fn(),
-}));
-
-const mockedSetPttBinding = vi.mocked(pttApi.setPttBinding);
-const mockedShowToast = vi.mocked(showToast);
 
 function makeComms(title = "Case I"): CommsChangedPayload {
   return {
@@ -107,28 +94,8 @@ function makeAudioHealth(isRunning = true): AudioHealthPayload {
   };
 }
 
-function makeCapturedBinding(): CapturedBinding {
-  return {
-    channel: "TX1",
-    binding: {
-      button: {
-        device_uuid: "stick-1",
-        device_name: "Stick",
-        button_code: 1,
-      },
-      display_name: "Stick Button 1",
-    },
-  };
-}
-
 beforeEach(() => {
   useFlightStore.getState().reset();
-  mockedSetPttBinding.mockReset();
-  mockedShowToast.mockReset();
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
 });
 
 describe("flightStore", () => {
@@ -245,37 +212,6 @@ describe("flightStore", () => {
     expect(useFlightStore.getState().flightContext).toBeNull();
     expect(useFlightStore.getState().pttState).toBeNull();
     expect(useFlightStore.getState().audioHealth).toBeNull();
-  });
-
-  it("persists a captured binding with generic PTT binding API arguments", async () => {
-    const capturedBinding = makeCapturedBinding();
-    mockedSetPttBinding.mockResolvedValue();
-
-    await useFlightStore.getState().persistCapturedBinding(capturedBinding);
-
-    expect(mockedSetPttBinding).toHaveBeenCalledWith(
-      capturedBinding.channel,
-      capturedBinding.binding,
-    );
-    expect(mockedShowToast).not.toHaveBeenCalled();
-  });
-
-  it("shows the existing error toast when captured binding persistence fails", async () => {
-    const error = new Error("write failed");
-    const consoleError = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => {});
-    mockedSetPttBinding.mockRejectedValue(error);
-
-    await useFlightStore
-      .getState()
-      .persistCapturedBinding(makeCapturedBinding());
-
-    expect(consoleError).toHaveBeenCalledWith(
-      "Failed to persist captured PTT binding:",
-      error,
-    );
-    expect(mockedShowToast).toHaveBeenCalledWith("error", "write failed");
   });
 
   it("does not expose Core lifecycle fields or actions", () => {

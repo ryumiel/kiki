@@ -24,11 +24,6 @@ export interface PttState {
   listening_channel: PttTxSlot | null;
 }
 
-export interface CapturedBinding {
-  channel: PttTxSlot;
-  binding: PttBinding;
-}
-
 export interface SlotRecipient {
   callsign: string;
   category: string;

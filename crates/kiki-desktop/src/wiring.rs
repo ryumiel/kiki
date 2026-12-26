@@ -171,7 +171,6 @@ async fn observe_generation(app: &tauri::AppHandle, runtime: &DesktopRuntime) {
                 );
             }
 
-            let mut captured_rx = wiring.ptt_handler.subscribe_captured_binding();
             let mut shutdown_rx = wiring.shutdown_tx.subscribe();
             if !runtime
                 .application
@@ -189,11 +188,6 @@ async fn observe_generation(app: &tauri::AppHandle, runtime: &DesktopRuntime) {
                 tokio::select! {
                     biased;
                     _ = shutdown_rx.recv() => break,
-                    captured = captured_rx.recv() => match captured {
-                        Ok(captured) => { let _ = app.emit("ptt-binding-captured", &captured); }
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    },
                     _ = heartbeat.tick() => {
                         let _ = app.emit("core-heartbeat", serde_json::Value::Null);
                     }
