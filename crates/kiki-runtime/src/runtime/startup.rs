@@ -200,7 +200,14 @@ impl CoreRuntime {
                 "Native Integration fixture owns loopback Core IPC and no installed adapters"
             );
         }
+        // The dedicated readiness binary still exercises the real audio bind
+        // and startup barrier. Only its Standalone simulator tasks are absent.
+        let readiness =
+            cfg!(kiki_cli_readiness) && matches!(startup, StartupListeners::Standalone { .. });
+        let start_simulator = start_external_adapters && !readiness;
         let installed_vaicom = async move {
+            #[cfg(kiki_cli_readiness)]
+            reject_installed_adapter("VAICOM");
             #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
             assert!(
                 !guarded_fixture,
@@ -210,6 +217,7 @@ impl CoreRuntime {
         };
         let dcs_lua_command_rx = match config.vaicom_mode {
             false => command_rx,
+            true if readiness => command_rx,
             // The per-instance token directory marks guarded Integration tests.
             #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
             true if guarded_fixture => {
@@ -248,7 +256,9 @@ impl CoreRuntime {
             }
         };
 
-        if start_external_adapters {
+        if start_simulator {
+            #[cfg(kiki_cli_readiness)]
+            reject_installed_adapter("DCS-BIOS");
             handles.push(tokio::spawn(run_udp_listener(
                 runtime.clone(),
                 world_model.clone(),
@@ -419,7 +429,9 @@ impl CoreRuntime {
                 .await;
             }
         });
-        if start_external_adapters {
+        if start_simulator {
+            #[cfg(kiki_cli_readiness)]
+            reject_installed_adapter("DCS Lua");
             handles.push(tokio::spawn(run_dcs_lua_client(
                 shutdown_rx.resubscribe(),
                 radio_message_tx.clone(),
@@ -455,6 +467,13 @@ impl CoreRuntime {
             .await
             .task_handles
     }
+}
+
+// Check synchronously before construction/spawn: a panic inside a detached
+// task could race Ready or go unnoticed when the parent terminates the CLI.
+#[cfg(kiki_cli_readiness)]
+fn reject_installed_adapter(name: &str) {
+    panic!("readiness child attempted to start installed {name}");
 }
 
 fn vaicom_executor(
