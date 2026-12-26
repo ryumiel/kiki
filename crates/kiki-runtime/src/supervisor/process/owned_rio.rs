@@ -556,12 +556,15 @@ async fn integration_grok_reads_its_profile_and_rejects_the_retired_direct_route
     assert!(profile.join("isolated-rio-startup-fixture").is_file());
     assert!(std::env::var_os("XAI_API_KEY").is_none() && !profile.join(".env").exists());
     let settings = profile.join("config/settings.json");
-    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    std::fs::write(
-        &settings,
-        br#"{"xai":{"model":"grok-fixture","voice":"Ara","reasoning_effort":"none"}}"#,
-    )
-    .unwrap();
+    let configuration = ConfigurationOwner::open(&profile).unwrap();
+    configuration
+        .change_settings(|settings| {
+            settings.xai.model = Some("grok-fixture".into());
+            settings.xai.voice = Some("Ara".into());
+            settings.xai.reasoning_effort = "none".into();
+            Ok(())
+        })
+        .unwrap();
 
     let core = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = core.local_addr().unwrap();
@@ -575,7 +578,6 @@ async fn integration_grok_reads_its_profile_and_rejects_the_retired_direct_route
     #[cfg(windows)]
     manager.select_integration_rio_path(super::IntegrationRioPath::Foreground);
     manager.set_core_ipc_token("synthetic-core-token".into());
-    let configuration = ConfigurationOwner::fixture();
     let preferences = RioPreferences {
         provider: RioProvider::Grok,
         openai_auth_path: None,
@@ -610,20 +612,17 @@ async fn integration_grok_reads_its_profile_and_rejects_the_retired_direct_route
         .await
         .unwrap()
         .unwrap();
-    std::fs::write(&settings, br#"{"xai":{"reasoning_effort":"low"}}"#).unwrap();
-    manager.restart_integration_rio(&configuration).unwrap();
-    assert_eq!(
-        previous
-            .send(&json!({"type":"heartbeat","request_id":2}))
-            .await
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::NotConnected
-    );
-    assert!(tokio::time::timeout(wait, hello(&manager))
-        .await
-        .unwrap()
-        .is_err());
+    let mut invalid: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    invalid["xai"]["reasoning_effort"] = json!("low");
+    std::fs::write(&settings, invalid.to_string()).unwrap();
+    assert!(manager.restart_integration_rio(&configuration).is_err());
+    previous.send(&json!({"type":"heartbeat"})).await.unwrap();
+    tokio::time::timeout(wait, async {
+        while previous.read().await.unwrap()["type"] != "heartbeat" {}
+    })
+    .await
+    .unwrap();
     manager.stop_rio().unwrap();
 
     let executable =

@@ -362,7 +362,40 @@ impl ProcessManager {
 
     pub fn start_integration_rio(&self, owner: &ConfigurationOwner) -> Result<(), RuntimeError> {
         let _operation = self.lock_rio_operation()?;
-        self.start_integration_rio_locked(&self.rio_preferences(owner)?)
+        let preferences = self.rio_preferences(owner)?;
+        self.require_supervised_integration_rio()?;
+        Self::validate_grok_profile(owner, &preferences)?;
+        self.start_configured_foreground(&preferences, true)
+    }
+
+    fn validate_grok_profile(
+        owner: &ConfigurationOwner,
+        preferences: &RioPreferences,
+    ) -> Result<(), RuntimeError> {
+        use crate::configuration::{ConfigurationDocument, ConfigurationResource};
+
+        if preferences.provider != rio_voice::RioProvider::Grok {
+            return Ok(());
+        }
+        let snapshot = owner
+            .read(ConfigurationResource::RuntimeSettings)
+            .map_err(crate::SettingsError::from)?;
+        let ConfigurationDocument::RuntimeSettings(settings) = snapshot.document else {
+            unreachable!("runtime settings resource has a settings document");
+        };
+        // The settings registry accepts arbitrary strings; Rio requires a model identifier.
+        static MODEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$").unwrap()
+        });
+        let model = settings.xai.model.as_deref().unwrap_or_default().trim();
+        if !model.is_empty() && !MODEL.is_match(model) {
+            return Err(crate::SettingsError::ValueParse {
+                key: "xai.model".into(),
+                message: "invalid xAI model identifier".into(),
+            }
+            .into());
+        }
+        Ok(())
     }
 
     pub fn apply_rio_preferences(
@@ -398,31 +431,34 @@ impl ProcessManager {
                 .is_none();
         #[cfg(not(target_os = "macos"))]
         let should_save = changed;
-        if should_save {
-            next.save(owner)?;
-        }
         let restart = (changed
             && (next.provider != previous.provider
                 || next.provider == rio_voice::RioProvider::OpenAi))
             || (restart_if_running && next.provider == rio_voice::RioProvider::Grok);
-        if restart {
-            let live = {
-                let mut owned = Self::recover_cleanup_lock(&self.rio_process, "rio process");
-                match owned.as_mut() {
-                    Some(process) => !child_exited(&mut process.child)?,
-                    None => false,
-                }
-            };
-            if live {
-                replace(&next)?;
+        let replace_live = restart && {
+            let mut owned = Self::recover_cleanup_lock(&self.rio_process, "rio process");
+            match owned.as_mut() {
+                Some(process) => !child_exited(&mut process.child)?,
+                None => false,
             }
+        };
+        if replace_live {
+            Self::validate_grok_profile(owner, &next)?;
+        }
+        if should_save {
+            next.save(owner)?;
+        }
+        if replace_live {
+            replace(&next)?;
         }
         Ok(if changed { next } else { previous })
     }
 
     pub fn restart_integration_rio(&self, owner: &ConfigurationOwner) -> Result<(), RuntimeError> {
         let _operation = self.lock_rio_operation()?;
-        self.replace_integration_rio_locked(&self.rio_preferences(owner)?)
+        let preferences = self.rio_preferences(owner)?;
+        Self::validate_grok_profile(owner, &preferences)?;
+        self.replace_integration_rio_locked(&preferences)
     }
 
     fn replace_integration_rio_locked(
@@ -431,14 +467,6 @@ impl ProcessManager {
     ) -> Result<(), RuntimeError> {
         self.require_supervised_integration_rio()?;
         self.stop_owned_child(Instant::now() + STOP_WAIT)?;
-        self.start_configured_foreground(preferences, true)
-    }
-
-    fn start_integration_rio_locked(
-        &self,
-        preferences: &RioPreferences,
-    ) -> Result<(), RuntimeError> {
-        self.require_supervised_integration_rio()?;
         self.start_configured_foreground(preferences, true)
     }
 
@@ -1811,6 +1839,60 @@ mod tests {
         manager
             .apply_preferences_with(&owner, prefs, true, no_replace)
             .unwrap();
+        manager.stop_rio().unwrap();
+    }
+
+    #[test]
+    fn grok_preflight_preserves_live_child_and_files() {
+        let profile = crate::configuration::test_fixture::storage_test_directory();
+        let root = profile.path();
+        let owner = ConfigurationOwner::open(root).unwrap();
+        let manager = ProcessManager::new(root.into(), NetworkConfig::default()).unwrap();
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        manager.select_integration_rio_path(IntegrationRioPath::Foreground);
+        let grok = RioPreferences {
+            provider: rio_voice::RioProvider::Grok,
+            ..RioPreferences::default()
+        };
+        grok.save(&owner).unwrap();
+        let path = root.join("config/settings.json");
+        owner
+            .change_settings(|settings| {
+                settings.xai.model = Some("invalid&model".into());
+                Ok(())
+            })
+            .unwrap();
+        #[cfg(any(target_os = "macos", all(windows, feature = "audio-hardware")))]
+        assert!(manager
+            .start_integration_rio(&owner)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid xAI model identifier"));
+        start_test_child(&manager).unwrap();
+        let pid = manager.get_status()[0].pid.unwrap();
+        for invalid in [r#"{"version":2}"#, "{"] {
+            std::fs::write(&path, invalid).unwrap();
+            let error = manager.restart_integration_rio(&owner).unwrap_err();
+            assert!(matches!(error, RuntimeError::Settings(_)));
+            if invalid.contains("version") {
+                assert!(error.to_string().contains("initialization of v3"));
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+            assert_eq!(manager.get_status()[0].pid, Some(pid));
+        }
+        RioPreferences {
+            provider: rio_voice::RioProvider::OpenAi,
+            ..grok.clone()
+        }
+        .save(&owner)
+        .unwrap();
+        let stored = owner.read_rio_preferences().unwrap();
+        assert!(matches!(
+            manager.apply_rio_preferences(&owner, grok, false),
+            Err(RuntimeError::Settings(_))
+        ));
+        assert_eq!(owner.read_rio_preferences().unwrap(), stored);
+        assert_eq!(manager.get_status()[0].pid, Some(pid));
         manager.stop_rio().unwrap();
     }
 

@@ -120,6 +120,49 @@ func newGrokFixtureWithOptions(t *testing.T, options grokOptions, configure func
 	return f
 }
 
+func TestDCSGrokSettingsAdmission(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "config")
+	if got, err := readDCSGrokOptions(root); err != nil || got != defaultGrokOptions() {
+		t.Fatalf("absent settings: %+v, %v", got, err)
+	}
+	if err := os.Mkdir(config, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(config, "settings.json")
+	for _, test := range []struct{ value, want string }{
+		{`{"version":1}`, "initialization of v3"},
+		{`{"version":2}`, "initialization of v3"},
+		{`{"xai":{"voice":"Ara"}}`, "initialization of v3"},
+		{`{"version":4}`, "expected v3"},
+		{`{"version":3`, "invalid settings.json"},
+		{`{"version":3,"xai":null}`, "invalid settings.json xai"},
+		{`{"version":3,"xai":{"voice":5}}`, "invalid xai.voice"},
+		{`{"version":3,"xai":{"model":[]}}`, "invalid xai.model"},
+		{`{"version":3,"xai":{"reasoning_effort":null}}`, "invalid xai.reasoning_effort"},
+	} {
+		if err := os.WriteFile(path, []byte(test.value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readDCSGrokOptions(root)
+		if err == nil || !strings.Contains(err.Error(), test.want) || got != (grokOptions{}) {
+			t.Fatalf("read %s: %+v, %v", test.value, got, err)
+		}
+	}
+	if err := os.Rename(path, filepath.Join(config, "settings.legacy-recovery.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readDCSGrokOptions(root); err == nil {
+		t.Fatal("ignored orphan recovery")
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readDCSGrokOptions(root); err == nil {
+		t.Fatal("ignored unreadable settings")
+	}
+}
+
 func TestSavedDCSGrokOptionsReachExplicitStart(t *testing.T) {
 	root := t.TempDir()
 	config := filepath.Join(root, "config")
@@ -133,11 +176,11 @@ func TestSavedDCSGrokOptionsReachExplicitStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(`{"xai":{"model":"grok-2-realtime","voice":" ","reasoning_effort":null}}`)
+	write(`{"version":3,"xai":{"model":"grok-2-realtime","voice":" "}}`)
 	if got, err := readDCSGrokOptions(root); err != nil || got != defaultGrokOptions() {
 		t.Fatalf("legacy defaults: %+v, %v", got, err)
 	}
-	write(`{"xai":{"reasoning_effort":"low"}}`)
+	write(`{"version":3,"xai":{"reasoning_effort":"low"}}`)
 	if _, err := readDCSGrokOptions(root); err == nil {
 		t.Fatal("invalid reasoning effort was accepted")
 	}
@@ -193,11 +236,11 @@ func TestSavedDCSGrokOptionsReachExplicitStart(t *testing.T) {
 			}
 		})
 	}
-	write(`{"xai":{"model":"grok-voice-3.0&override"}}`)
+	write(`{"version":3,"xai":{"model":"grok-voice-3.0&override"}}`)
 	if _, err := readDCSGrokOptions(root); err == nil {
 		t.Fatal("invalid model was accepted")
 	}
-	write(`{"xai":{"model":" grok-fixture-voice ","voice":" Ara ","reasoning_effort":"none"}}`)
+	write(`{"version":3,"xai":{"model":" grok-fixture-voice ","voice":" Ara ","reasoning_effort":"none"}}`)
 	saved := grokOptions{model: "grok-fixture-voice", voice: "Ara", reasoning: "none"}
 	for _, test := range []struct {
 		platform, marker string
