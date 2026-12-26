@@ -19,11 +19,10 @@ use std::io;
 /// `NetworkConfig::from_env(None)` so process-env overrides still apply
 /// while the `.env` layer is skipped.
 ///
-/// This is the one helper every entry point (desktop preflight, CLI
-/// handlers, headless `runtime::run` caller) uses to obtain a
-/// `NetworkConfig`. The resulting value is threaded into
-/// `RuntimeWiring::new` and `runtime::run` — no subsystem below the
-/// entry point re-resolves.
+/// The standalone CLI passes this function to `runtime::run`, which
+/// calls it after acquiring configuration ownership. Normal headless
+/// startup acquires ownership itself before calling this helper.
+/// Downstream subsystems share the resulting snapshot.
 pub fn resolve_network_config() -> NetworkConfig {
     resolve_network_config_with_reporter(AppPaths::resolve(), &|msg| log::warn!("{msg}"))
 }

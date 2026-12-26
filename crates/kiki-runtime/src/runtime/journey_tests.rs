@@ -4,7 +4,6 @@ use super::*;
 use futures_util::FutureExt;
 use kiki_api::world_model::ActiveTx;
 use kiki_core::context_v2::LuaSnapshot;
-use kiki_dcs::dcs_bios::DcsControlCatalog;
 use kiki_dcs::vaicom::protocol::VaicomCommand;
 use kiki_dcs::vaicom::{vaicom_state_to_snapshot, VaicomState};
 use std::panic::AssertUnwindSafe;
@@ -360,25 +359,17 @@ impl CommandHarness {
             model.update_from_associated_vaicom(&vaicom_state_to_snapshot(&fixture.vaicom));
             model.set_active_tx(ActiveTx::Radio(0));
         }
-        let (_state_tx, state_rx) = mpsc::channel(32);
-        let (_event_tx, event_rx) = mpsc::channel(32);
-        let (radio_tx, _radio_rx) = mpsc::channel(32);
         let (shutdown, shutdown_rx) = broadcast::channel(1);
         let client = Arc::new(
             VaicomClient::with_target(capture.local_addr().expect("capture address"))
                 .await
                 .expect("create isolated VAICOM client"),
         );
-        let stream = StreamBroadcaster::new(Box::new(DcsControlCatalog::new(HashMap::new())));
         let manager = tokio::spawn(run_vaicom_manager(VaicomManagerContext {
             catalog: runtime.catalog.clone(),
             vaicom_client: client,
             command_rx,
-            state_rx,
-            event_rx,
             world_model: world.clone(),
-            stream_broadcaster: stream,
-            radio_tx,
             shutdown: shutdown_rx,
         }));
         // Install the abort-on-drop guard before any fallible readiness checks.
