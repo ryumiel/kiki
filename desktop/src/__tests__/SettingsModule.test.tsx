@@ -809,6 +809,7 @@ it("releases a lease admitted after the pilot cancelled", async () => {
   );
   expect(await screen.findByText("Binding capture cancelled.")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Accept binding" })).toBeNull();
+  expect(f.adapter.update).not.toHaveBeenCalled();
 });
 
 it("shows retained cleanup health when controller discovery is unavailable", async () => {

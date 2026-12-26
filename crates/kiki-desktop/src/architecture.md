@@ -31,8 +31,8 @@ the startup outcome to the lifecycle owner.
 Tauri flight commands borrow the current ready generation through
 `RuntimeState`. Configuration commands use the retained configuration owner
 while startup is pending or has failed. Desktop-only preview and window helpers
-remain in Tauri. The desktop adapter forwards captured bindings and heartbeat
-events from the ready runtime. [Runtime architecture](../../kiki-runtime/architecture.md)
+remain in Tauri. The desktop adapter emits heartbeats while the runtime is
+ready. [Runtime architecture](../../kiki-runtime/architecture.md)
 owns the shared wiring stages.
 
 ## Key Design Decisions

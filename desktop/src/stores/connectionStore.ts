@@ -5,7 +5,7 @@ import type { FlightContextChangedPayload } from "../contracts/FlightContextChan
 import type { AudioHealthSnapshot, UnifiedState } from "../core/coreApi";
 import * as coreApi from "../core/coreApi";
 import * as processApi from "../core/processApi";
-import type { CapturedBinding, PttState } from "../core/pttApi";
+import type { PttState } from "../core/pttApi";
 import * as pttApi from "../core/pttApi";
 import * as statusApi from "../core/statusApi";
 import { useConnectivityStore } from "./connectivityStore";
@@ -627,13 +627,6 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         },
         event.payload,
       );
-    });
-
-    await subscribe<CapturedBinding>("ptt-binding-captured", (event) => {
-      if (!ownsSession()) {
-        return;
-      }
-      void useFlightStore.getState().persistCapturedBinding(event.payload);
     });
 
     generation++;

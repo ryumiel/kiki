@@ -1,9 +1,7 @@
 import { create } from "zustand";
 import type { CommsChangedPayload } from "../contracts/CommsChangedPayload";
 import type { FlightContextChangedPayload } from "../contracts/FlightContextChangedPayload";
-import type { CapturedBinding, PttState } from "../core/pttApi";
-import * as pttApi from "../core/pttApi";
-import { showToast } from "./toastStore";
+import type { PttState } from "../core/pttApi";
 import type { AudioHealthPayload } from "./types";
 
 export interface FlightState {
@@ -26,7 +24,6 @@ export interface FlightState {
   ) => void;
   applyPttStateEvent: (pttState: PttState, shouldApply: boolean) => void;
   applyAudioHealthEvent: (audioHealth: AudioHealthPayload) => void;
-  persistCapturedBinding: (capturedBinding: CapturedBinding) => Promise<void>;
   reset: () => void;
 }
 
@@ -80,20 +77,6 @@ export const useFlightStore = create<FlightState>((set) => ({
 
   applyAudioHealthEvent: (audioHealth) => {
     set({ audioHealth });
-  },
-
-  persistCapturedBinding: async ({ channel, binding }) => {
-    try {
-      await pttApi.setPttBinding(channel, binding);
-    } catch (e) {
-      console.error("Failed to persist captured PTT binding:", e);
-      showToast(
-        "error",
-        e instanceof Error
-          ? e.message
-          : "PTT configuration outcome unavailable",
-      );
-    }
   },
 
   reset: () => {
