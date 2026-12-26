@@ -33,7 +33,7 @@ func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 	}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: relay.binding}
+	s.activities.selection = activitySelection{ID: reservedCoreActivity, Core: relay.binding}
 	peer := &voiceAttachment{coreRelay: relay}
 	message := object{"type": coreRelayAlertObservation, "provider_id": relay.state.provider,
 		"publication_id": "00000000000000000000000000000001", "observation": alertFixture()}
@@ -78,7 +78,7 @@ func TestSharedNoteProjectionCarriesLandingObservation(t *testing.T) {
 	}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: relay.binding}
+	s.activities.selection = activitySelection{ID: reservedCoreActivity, Core: relay.binding}
 	peer := &voiceAttachment{coreRelay: relay}
 	observation := alertFixture()
 	observation["note_observation"] = object{
@@ -319,7 +319,7 @@ func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 	}
 	s := &voiceService{operation: op}
 	op.fixtureApplication().Store = coremodule.FlightNoteStore{Dir: t.TempDir()}
-	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: relay.binding}
+	s.activities.selection = activitySelection{ID: reservedCoreActivity, Core: relay.binding}
 	peer := &voiceAttachment{coreRelay: relay}
 	flight := object{"sortie_id": "sample", "elapsed_seconds": 10.0, "altitude_ft": nil, "fuel_lb": nil, "airborne": true, "landing": nil}
 	observation := alertFixture()

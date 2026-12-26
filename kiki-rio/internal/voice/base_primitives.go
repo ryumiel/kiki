@@ -74,7 +74,7 @@ func (s *voiceService) runConversationActivity(g *generation, args object, start
 	activity, _ := args["activity"].(string)
 	target, hasTarget := args["target_name"]
 	if !isCapabilityID(activity) || !fields(args, "activity", "target_name") ||
-		hasTarget && !(start && activity != LegacyTrainingActivity && activityText(target)) {
+		hasTarget && !(start && activity != ReservedTrainingActivity && activityText(target)) {
 		return object{"result": "invalid"}
 	}
 	if g.activityRevision != s.activities.selection.Revision {

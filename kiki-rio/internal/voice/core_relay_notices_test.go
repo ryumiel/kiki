@@ -384,7 +384,7 @@ func TestRelayNoticeScopeRetiresUnsentCallsAndLeavesWritingCallsToSettle(t *test
 	}}
 	s := &voiceService{operation: op, peers: map[*voiceAttachment]struct{}{p: {}}}
 	s.shared.Open()
-	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: relay.binding}
+	s.activities.selection = activitySelection{ID: reservedCoreActivity, Core: relay.binding}
 	s.syncCoreRelayNoticeScopes()
 	if len(out) != 1 || relay.noticeScope.id == "" {
 		t.Fatal(out)

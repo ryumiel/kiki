@@ -51,7 +51,7 @@ func TestWaitingPTTKeepsContextFromRequestUntilAdmission(t *testing.T) {
 	relay.state.publish("one", 0)
 	p.coreRelay = relay
 	s := &voiceService{operation: op, current: p, peers: map[*voiceAttachment]struct{}{p: {}}}
-	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: relay.binding}
+	s.activities.selection = activitySelection{ID: reservedCoreActivity, Core: relay.binding}
 	p.session = &s.state
 	p.admit = func(c command) bool { return s.admitInput(p, c) }
 	op.fixtureApplication()

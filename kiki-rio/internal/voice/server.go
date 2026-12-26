@@ -1847,7 +1847,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
 	if required := s.config.requiredActivity; required != "" &&
-		(!p.shared || !(required == LegacyTrainingActivity && s.trainingActive()) && (activityOwner == nil || activityOwner.definition.id != required)) {
+		(!p.shared || !(required == ReservedTrainingActivity && s.trainingActive()) && (activityOwner == nil || activityOwner.definition.id != required)) {
 		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
 	if p.shared && (s.config.mode == "general" || s.config.mode == "dcs") {
