@@ -12,7 +12,7 @@ pub async fn run_dcs_lua_client(
     world_model: std::sync::Arc<tokio::sync::RwLock<kiki_api::world_model::WorldModel>>,
     stream_broadcaster: std::sync::Arc<kiki_api::StreamBroadcaster>,
 ) {
-    let (event_tx, mut event_rx) = mpsc::channel::<DcsEvent>(32);
+    let (event_tx, event_rx) = mpsc::channel::<DcsEvent>(32);
 
     let fence = world_model.read().await.context.dispatch_fence.clone();
     let mut client = DcsLuaClient::new(event_tx).with_dispatch_fence(fence);
@@ -23,6 +23,23 @@ pub async fn run_dcs_lua_client(
         }
     });
 
+    run_lua_events(
+        client_task,
+        event_rx,
+        radio_tx,
+        world_model,
+        stream_broadcaster,
+    )
+    .await;
+}
+
+async fn run_lua_events(
+    client_task: tokio::task::JoinHandle<()>,
+    mut event_rx: mpsc::Receiver<DcsEvent>,
+    radio_tx: mpsc::Sender<RadioMessage>,
+    world_model: std::sync::Arc<tokio::sync::RwLock<kiki_api::world_model::WorldModel>>,
+    stream_broadcaster: std::sync::Arc<kiki_api::StreamBroadcaster>,
+) {
     while let Some(event) = event_rx.recv().await {
         match event {
             DcsEvent::Producer(event) => {
@@ -54,7 +71,13 @@ pub async fn run_dcs_lua_client(
         }
     }
 
-    let _ = client_task.await;
+    // Cleanup joins only the outer task. Preserve the client's original panic.
+    if let Err(error) = client_task.await {
+        if error.is_panic() {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        panic!("DCS Lua client task failed: {error}");
+    }
 }
 
 async fn handle_producer_event(
@@ -105,7 +128,7 @@ async fn handle_producer_event(
 }
 
 #[cfg(test)]
-mod radio_delivery_tests {
+mod tests {
     use super::*;
     use kiki_api::{world_model::WorldModel, StreamBroadcaster};
     use kiki_dcs::{
@@ -114,6 +137,34 @@ mod radio_delivery_tests {
     };
     use serde_json::json;
     use std::{collections::HashMap, sync::Arc, time::Duration};
+
+    #[tokio::test]
+    async fn lua_client_panic_reaches_outer_join_for_cleanup() {
+        let (world, stream, _, _) = fixture();
+        let (event_tx, event_rx) = mpsc::channel(2);
+        let (radio_tx, _radio_rx) = mpsc::channel(1);
+        let client = tokio::spawn(async move {
+            let _events = event_tx;
+            panic!("injected Lua client failure");
+        });
+        let outer = tokio::spawn(run_lua_events(client, event_rx, radio_tx, world, stream));
+        let error = outer.await.expect_err("cleanup must see the client panic");
+        assert!(error.is_panic());
+        assert_eq!(
+            error.into_panic().downcast_ref::<&str>(),
+            Some(&"injected Lua client failure")
+        );
+    }
+
+    #[tokio::test]
+    async fn lua_client_clean_exit_joins_successfully() {
+        let (world, stream, _, _) = fixture();
+        let (event_tx, event_rx) = mpsc::channel(2);
+        let (radio_tx, _radio_rx) = mpsc::channel(1);
+        let client = tokio::spawn(async move { drop(event_tx) });
+        let outer = tokio::spawn(run_lua_events(client, event_rx, radio_tx, world, stream));
+        outer.await.expect("clean client shutdown");
+    }
 
     #[tokio::test]
     async fn mission_wide_radio_ledger_and_live_records_survive_seat_change_without_readdressing() {
