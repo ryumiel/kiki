@@ -595,17 +595,15 @@ fn sse_response_internal(
     let parsed_last_event_id = last_event_id.and_then(|value| value.trim().parse::<u64>().ok());
     let replay_plan = broadcaster.replay_since(parsed_last_event_id);
 
-    let (replay_frames, replay_max_seq) = match replay_plan {
-        ReplayPlan::Replay(frames) => {
-            let replay_max_seq = frames.last().map(|frame| frame.seq);
-            (frames, replay_max_seq)
+    let (replay_frames, resync_event) = match replay_plan {
+        ReplayPlan::Replay(frames) => (frames, None),
+        ReplayPlan::ResyncRequired => {
+            let frame = broadcaster
+                .make_resync_frame("last-event-id is outside replay buffer; fetch /v1/state");
+            (Vec::new(), Some(frame_to_event_without_id(frame)))
         }
-        ReplayPlan::ResyncRequired => (
-            vec![broadcaster
-                .make_resync_frame("last-event-id is outside replay buffer; fetch /v1/state")],
-            None,
-        ),
     };
+    let replay_max_seq = replay_frames.last().map(|frame| frame.seq);
 
     let initial_event = if let Some(snapshot) = initial_context {
         let mut initial = broadcaster.new_frame("event", None, None, StreamSourceEpoch::default(), json!({
@@ -624,6 +622,7 @@ fn sse_response_internal(
     let replay_stream = stream::iter(
         initial_event
             .into_iter()
+            .chain(resync_event)
             .chain(
                 replay_frames
                     .into_iter()
@@ -652,7 +651,7 @@ fn sse_response_internal(
                         let frame =
                             broadcaster.make_resync_frame(format!("lagged by {} frames", skipped));
                         return Some((
-                            Ok(frame_to_event(frame)),
+                            Ok(frame_to_event_without_id(frame)),
                             (rx, broadcaster, guard, replay_max_seq),
                         ));
                     }
@@ -985,6 +984,65 @@ mod tests {
                 frame["seq"].to_string()
             );
         }
+    }
+
+    async fn assert_resync_then_live(
+        mut body: axum::body::BodyDataStream,
+        resync_seq: u64,
+        live_seq: u64,
+    ) {
+        let chunk = body.next().await.unwrap().unwrap();
+        let notice = std::str::from_utf8(&chunk).unwrap();
+        assert!(!notice.lines().any(|line| line.starts_with("id:")));
+        let frame: Value = serde_json::from_str(
+            notice
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(frame["payload"]["kind"], "resync_required");
+        assert_eq!(frame["seq"], resync_seq);
+
+        let chunk = body.next().await.unwrap().unwrap();
+        let live = std::str::from_utf8(&chunk).unwrap();
+        assert!(live.lines().any(|line| line == format!("id: {live_seq}")));
+    }
+
+    #[tokio::test]
+    async fn lag_resync_preserves_first_queued_id() {
+        use axum::response::IntoResponse;
+
+        let broadcaster = history_broadcaster();
+        let response = sse_response(broadcaster.clone(), None)
+            .unwrap()
+            .into_response();
+        for _ in 0..65 {
+            broadcaster.broadcast_frame(history_frame(&broadcaster, Value::Null));
+        }
+        assert_resync_then_live(response.into_body().into_data_stream(), 65, 1).await;
+    }
+
+    #[tokio::test]
+    async fn expired_cursor_resync_preserves_next_live_id() {
+        use axum::response::IntoResponse;
+
+        let broadcaster = history_broadcaster();
+        for _ in 0..=MAX_RING_BUFFER_EVENTS {
+            broadcaster.broadcast_frame(history_frame(&broadcaster, Value::Null));
+        }
+        let response = sse_response(broadcaster.clone(), Some("0"))
+            .unwrap()
+            .into_response();
+        let live = history_frame(&broadcaster, Value::Null);
+        let live_seq = live.seq;
+        broadcaster.broadcast_frame(live);
+        assert_resync_then_live(
+            response.into_body().into_data_stream(),
+            live_seq - 1,
+            live_seq,
+        )
+        .await;
     }
 
     fn history_broadcaster() -> Arc<StreamBroadcaster> {
