@@ -306,7 +306,6 @@ fn classify_settings(
         audio.insert("rio_volume".into(), v);
     }
     if version == 3 {
-        validate_raw_settings_numbers(&value, true)?;
         let (doc, _) = decode(&ConfigurationResource::RuntimeSettings, Some(bytes))?;
         return Ok((doc, false, false));
     }
@@ -1541,6 +1540,8 @@ fn decode(
                 .as_object_mut()
                 .ok_or_else(invalid)?
                 .remove("_kiki_configuration");
+            // Narrowing to f32 can round an out-of-range value back into range.
+            validate_raw_settings_numbers(&value, true)?;
             let settings: Settings =
                 serde_json::from_value(value.clone()).map_err(|_| invalid())?;
             if settings.version != 3 {
