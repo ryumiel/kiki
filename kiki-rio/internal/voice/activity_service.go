@@ -135,7 +135,7 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 		if selection.ID != "" {
 			return "already_selected"
 		}
-		if id == LegacyTrainingActivity {
+		if id == ReservedTrainingActivity {
 			if s.config.mode != "general" || !s.supportsClientActivityOwner() || s.memory == nil {
 				return "unavailable"
 			}
@@ -250,7 +250,7 @@ func activityStartStatus(r activityStartResult) string {
 }
 
 func (s *voiceService) activitySelectionChanged() {
-	if s.activities.selection.ID != LegacyTrainingActivity {
+	if s.activities.selection.ID != ReservedTrainingActivity {
 		s.endFallonActivity()
 	}
 	s.requestScopeChanged()
@@ -373,7 +373,7 @@ func (s *voiceService) activityView() object {
 		if selection.HasCore() {
 			selected = object{"activity": selection.ID, "core_ref": selection.Core.logicalID,
 				"availability": activityAvailability(coreAvailability(selection, candidates))}
-		} else if selection.ID == LegacyTrainingActivity && s.activities.client == nil {
+		} else if selection.ID == ReservedTrainingActivity && s.activities.client == nil {
 			selected = object{"activity": selection.ID}
 		}
 	}

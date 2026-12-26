@@ -13,7 +13,7 @@ func (s *voiceService) beginFallonActivity() bool {
 }
 
 func (s *voiceService) bindFallonActivity(l *trainingMaterials) bool {
-	if l == nil || l.ctx.Err() != nil || l.router != nil || s.activities.selection.ID != LegacyTrainingActivity || s.activities.client != nil {
+	if l == nil || l.ctx.Err() != nil || l.router != nil || s.activities.selection.ID != ReservedTrainingActivity || s.activities.client != nil {
 		return false
 	}
 	j := new(training.Job)
