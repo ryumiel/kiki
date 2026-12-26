@@ -3,56 +3,29 @@ import { listen } from "bun";
 const PORT = 44100;
 const HOST = "127.0.0.1";
 
-// Store telemetry intervals per socket
-const telemetryIntervals = new Map<object, NodeJS.Timeout>();
-// Track model time per socket
-const modelTimePerSocket = new Map<object, number>();
+interface Peer {
+  decoder: TextDecoder;
+  pending: string;
+  timer?: ReturnType<typeof setInterval>;
+}
 
 console.log(`[MockDCS] Starting server on ${HOST}:${PORT}...`);
 
-const server = listen({
+const server = listen<Peer>({
   hostname: HOST,
   port: PORT,
   socket: {
     open(socket) {
       console.log("[MockDCS] Client connected!");
 
-      // Send handshake
-      const handshake = {
-        type: "hello",
-        version: "1.2.0",
-        source: "dcs",
-      };
-      socket.write(`${JSON.stringify(handshake)}\n`);
-      console.log(`[MockDCS] Sent handshake: ${JSON.stringify(handshake)}`);
-
-      // Initialize model time for this socket
-      modelTimePerSocket.set(socket, 1234.5);
-
-      // Start telemetry timer (every 100ms)
-      const telemetryInterval = setInterval(() => {
-        const modelTime = modelTimePerSocket.get(socket) || 1234.5;
-        const telemetry = {
-          type: "telemetry",
-          payload: {
-            indicated_airspeed_kt: 293.0,
-            vertical_speed_fpm: -500.0,
-            mach_number: 0.82,
-            model_time_s: modelTime,
-          },
-        };
-        socket.write(`${JSON.stringify(telemetry)}\n`);
-        // Increment model time by 0.1 for next send
-        modelTimePerSocket.set(socket, modelTime + 0.1);
-      }, 100);
-
-      // Store interval for cleanup on close
-      telemetryIntervals.set(socket, telemetryInterval);
+      socket.data = { decoder: new TextDecoder(), pending: "" };
     },
 
     data(socket, data) {
-      const text = new TextDecoder().decode(data);
-      const lines = text.split("\n");
+      const peer = socket.data;
+      peer.pending += peer.decoder.decode(data, { stream: true });
+      const lines = peer.pending.split("\n");
+      peer.pending = lines.pop() ?? "";
 
       for (const line of lines) {
         const trimmed = line.trim();
@@ -64,7 +37,64 @@ const server = listen({
           // Log for verification
           console.log(`[MockDCS] Received: ${JSON.stringify(msg)}`);
 
-          if (msg.type === "comm_send") {
+          if (!peer.timer) {
+            if (
+              msg.protocol !== 1 ||
+              msg.role !== "core" ||
+              typeof msg.challenge !== "string" ||
+              !/^[0-9a-f]{32}$/.test(msg.challenge) ||
+              msg.producer_id !== null ||
+              msg.stream_id !== null
+            ) {
+              socket.end();
+              return;
+            }
+            const epoch = `mock-${msg.challenge}`;
+            const player_epoch = `${epoch}:pilot`;
+            const registration = {
+              producer_id: "kiki_export",
+              registration_id: `${epoch}:registration`,
+              stream_id: `${epoch}:export`,
+              epoch,
+              player_epoch,
+            };
+            const welcome = {
+              protocol: 1,
+              challenge: msg.challenge,
+              registration_id: `${epoch}:core`,
+              phase: "active",
+              epoch,
+              player_epoch,
+              lifecycle_sequence: 1,
+              owner_snapshot: {
+                owner_control_sequence: 0,
+                epoch,
+                player_epoch,
+                registrations: [registration],
+              },
+            };
+            socket.write(`${JSON.stringify(welcome)}\n`);
+            let sequence = 0;
+            peer.timer = setInterval(() => {
+              const elapsed_s = 1234.5 + sequence / 10;
+              sequence++;
+              const capture = {
+                protocol: 1,
+                ...registration,
+                sequence,
+                frame_id: `${registration.stream_id}:f:${sequence}`,
+                kind: "state",
+                game_time: { elapsed_s },
+                payload: {
+                  indicated_airspeed_kt: 293,
+                  vertical_speed_fpm: -500,
+                  mach_number: 0.82,
+                  model_time_s: elapsed_s,
+                },
+              };
+              socket.write(`${JSON.stringify(capture)}\n`);
+            }, 100);
+          } else if (msg.type === "comm_send") {
             const id = msg.id;
             console.log(`[MockDCS] Processing comm_send ID: ${id}`);
 
@@ -95,15 +125,7 @@ const server = listen({
     close(socket) {
       console.log("[MockDCS] Client disconnected");
 
-      // Clear telemetry interval
-      const interval = telemetryIntervals.get(socket);
-      if (interval) {
-        clearInterval(interval);
-        telemetryIntervals.delete(socket);
-      }
-
-      // Clean up model time tracking
-      modelTimePerSocket.delete(socket);
+      clearInterval(socket.data.timer);
     },
 
     error(_socket, error) {

@@ -13,8 +13,8 @@ Representative entry points are listed below; [the module exports](mod.rs) own t
 
 - `VaicomClient` for sending `mission.player.requestupdate`,
   `mission.player.aicomms`, and `mission.player.devicecontrol` traffic.
-- `VaicomStateListener` and `VaicomEventListener` for ingesting UDP state and
-  radio-event streams.
+- `VaicomStateListener` and `VaicomEventListener` for standalone UDP consumers.
+  Core receives panel state and radio events through the [producer bridge](../producer.rs).
 - `execute_comm_intent` and `send_intent_direct` for comm-intent execution.
 - `RecipientRegistry` and `VaicomRadioState` for runtime-facing normalized
   recipient and radio views.

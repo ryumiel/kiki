@@ -396,7 +396,6 @@ func (t *clientActivityTurn) bindCall(call *calls.Call) bool {
 	return ok
 }
 func (*clientActivityTurn) allowsFollowupRead(*calls.Call) bool { return false }
-func (*clientActivityTurn) hasOwnedRead(calls.Call) bool        { return false }
 func (*clientActivityTurn) isTurnLocalRead(*calls.Call) bool    { return true }
 func (t *clientActivityTurn) observationCurrent() bool {
 	return t.claim(func() bool { return true })

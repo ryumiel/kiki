@@ -287,14 +287,14 @@ catalog and authority before execution.
 
 | Entry point | Execution checks and dispatch tests |
 | --- | --- |
-| Realtime proposal and continuation | Match the offer, revision, response and call ID. Only an owned read may reuse a cached result. See `TestGenericInteractionDefinitionAcrossAdapters`, `TestLocalTimerReplayAcrossResponses` and `TestDCSGrokToolContinuation`. |
+| Realtime proposal and continuation | Match the offer, revision, response and call ID. Reject repeated call IDs within a generation. See `TestGenericInteractionDefinitionAcrossAdapters`, `TestLocalTimerReplayAcrossResponses` and `TestDCSGrokToolContinuation`. |
 | General status, Activity list, selection and end | Check speaker and author lifetime, primitive binding, Activity access and selection revision for changes. See `TestBaseDefinitionCapturesRevisionAcrossRealtimeAdapters` and `TestGeneralActivityMutationUsesInputGrantRevision`. |
 | Elapsed timers and device clock | Validate duration, operation ID ownership and the capturing device publication. See `TestGeneralContextualCancellationAcrossRealtimeAdapters`, `TestTimerDispatchChecksCurrentAuthorityAndTarget` and `TestGeneralClockRejectsPublicationReplacedWhileHeld`. |
 | End conversation and saved programs | Require the current terminal identity or a bound program offer with its required confirmation. See `TestPersonalSetupVoiceEndRetiresOnlyCurrentConversation` and `TestSavedProgramProtectedVoiceConfirmation`. |
-| Local conditions and notes | Apply the operation's domain policy against current observations. See `TestConditionalAlertVoicePath` and `TestFlightNoteQuietAtProviderBoundary`. |
+| Local conditions and notes | Apply the operation's domain policy against current observations. See `TestSharedConditionAuthorityAndRecovery` and `TestQuietLandingNoteIgnoresRetiredRelayPublication`. |
 | Memory search, list and read | Recheck source grants, match version, turn budget and delivery scope. See `TestMemoryRealtime`, `TestMemoryDuplicateCall` and `TestMemoryWithdrawalBeforeProviderDispatch`. |
 | Conversational Feedback | Bind the change to the admitted request and verified Primary. See `TestSharedMemoryRequests`, `TestRecordAndSyncPrimary` and `TestMixedMemoryFailure`. |
-| Core, Module and device forwarding | Match catalog, publication, target, action permission and observation scope. See `TestOwnedDCSUsesCoreCatalogAndCallsOnce`, `TestSharedRelayForwardsStructuredSelectors`, `TestPublishedDeviceReadAtRealtimeBoundary` and `TestSharedDCSFollowupRejectsUnpublishedToolsAndDeviceReads`. |
+| Core, Module and device forwarding | Match catalog, publication, target, action permission and observation scope. See `TestDCSNativeFixture`, `TestSharedRelayForwardsStructuredSelectors`, `TestPublishedDeviceReadAtRealtimeBoundary` and `TestSharedDCSFollowupRejectsUnpublishedToolsAndDeviceReads`. |
 | [Client Activity](../../kiki-rio/internal/voice/client_activity.go) and deterministic adapter | Require a scoped read, current owner, incarnation, arguments and writer claim. See `TestClientActivityRealtimeAdapters`, `TestClientActivityRevocationFencesQueuedCapabilityAtWriter` and `TestDeterministicActivityOwnsItsPendingInvocation`. |
 | Explicit private tasks | Keep owner requests on their own authority path. Bind module reads to the Activity and private model results to the requesting session. See `TestClientActivityPrivateDispatch` and `TestSessionPrivateTaskCancelAtDispatchClaim`. |
 

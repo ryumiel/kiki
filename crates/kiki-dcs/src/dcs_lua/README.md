@@ -5,7 +5,7 @@ The `dcs_lua` adapter provides a bidirectional TCP bridge between the DCS World 
 
 ## Public API / entry points
 - `DcsLuaClient`: TCP client that connects to the DCS-hosted Lua server (default: `127.0.0.1:44100`).
-- `TelemetryPayload`: The structured data received from the `KikiExport.lua` export script.
+- `TelemetryPayload`: The payload of a registered `kiki_export` state capture.
 
 ## Dependencies
 - `tokio`: For async TCP handling.
@@ -13,6 +13,8 @@ The `dcs_lua` adapter provides a bidirectional TCP bridge between the DCS World 
 
 ## Quickstart
 The adapter starts automatically with the `CoreRuntime`. Ensure `scripts/dcs/KikiExport.lua` is installed in your DCS `Scripts` directory.
+For an offline TCP source, `bun scripts/mock-dcs.ts` answers Core's `PeerHello`
+and sends registered state captures using the [producer protocol](../../../../contracts/dcs-producer.schema.json).
 
 Versioned fixed-reference captures use the shared producer admission path and
 [reference publication contract](../../../../contracts/dcs-producer.schema.json#/definitions/reference_publication),

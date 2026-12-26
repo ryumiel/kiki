@@ -13,9 +13,9 @@
 | Port | Owner When VAICOM App Running | Owner When Using Kiki |
 |------|-------------------------------|--------------------------------------|
 | 33491 | DCS (via Export.lua forward) | DCS (via Export.lua) |
-| 33492 | **VAICOM Pro App** | **Kiki runtime** |
+| 33492 | **VAICOM Pro App** | Standalone state diagnostics |
 | 33334 | DCS (RadioCommandDialogsPanel) | DCS (patched scripts) |
-| 44111 | **VAICOM Pro App** | **Kiki runtime** |
+| 44111 | **VAICOM Pro App** | Standalone event diagnostics |
 
 ## Communication Flow
 
@@ -35,11 +35,13 @@
          │         (33492)            │                           │
 ```
 
-When Kiki replaces the VAICOM Pro App, the flow simplifies:
+Standalone diagnostics can request and inspect the legacy UDP outputs directly.
+Core sends the same `RequestUpdate` command but takes state and radio captures
+only from the [producer bridge](#producer-bridge-transition).
 
 ```
 ┌──────────────────┐                                     ┌─────────────────┐
-│   Kiki runtime   │         UDP Direct                  │      DCS        │
+│ Kiki diagnostics │         UDP Direct                  │      DCS        │
 │                  │◄───────────────────────────────────►│  (Patched Lua)  │
 └────────┬─────────┘                                     └────────┬────────┘
          │                                                        │
@@ -303,8 +305,12 @@ Versioned captures travel panel → Export → Core on the existing TCP bridge.
 Export queues issuance/revocation before their data on the same Core connection,
 so UDP/control arrival races cannot create authority. Only exact issued session,
 registration, producer, stream and player tuples are admitted. Raw legacy UDP
-remains unassociated. Export sends the legacy telemetry view only when sending
-without a producer registration. Protocol-marked UDP is rejected by those legacy parsers.
+remains unassociated. Protocol-marked UDP is rejected by those legacy parsers.
+
+On TCP 44100, Export waits for a role-tagged `PeerHello` before sending a
+welcome. Only a Core peer receives registered `kiki_export` state captures
+during an active epoch. Core rejects the retired `type: hello` and
+`type: telemetry` frames. Update the installed Export script together with Core.
 
 The associated state producer preserves valid UTF-8 text byte-for-byte. DCS's
 native JSON codec can pass malformed string bytes through unchanged; each such

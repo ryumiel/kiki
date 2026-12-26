@@ -43,10 +43,6 @@ type attachment struct {
 	submit                        func(command, []byte) error
 	admit                         func(command) bool
 	admissionFailure              string
-	dcs                           coreRoute
-	dcsActions                    bool
-	coreStatus                    func() string
-	reportedCore                  string
 	outcomes                      func(command) object
 	stage                         func([]byte)
 	discard                       func()
@@ -93,10 +89,6 @@ func (a *attachment) sendStatus(reason string) error {
 		mode = "general"
 	}
 	m := object{"type": "status", "mode": mode, "core": "not_applicable", "provider": "unavailable", "operation_id": a.id(), "input_active": a.input != 0, "output_active": a.output != 0, "reason": reason}
-	if a.dcs != nil {
-		a.reportedCore = a.coreStatus()
-		m["core"] = a.reportedCore
-	}
 	if a.session.id != "" {
 		m["provider"] = "ready"
 		m["next_utterance_id"] = a.session.nextInput
@@ -341,7 +333,7 @@ func (a *attachment) completePlayback() error {
 }
 
 func (a *attachment) acceptsTurnContext(value any) bool {
-	if value == nil || a.dcs != nil {
+	if value == nil {
 		return true
 	}
 	if a.mode != "general" {

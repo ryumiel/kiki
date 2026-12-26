@@ -6,13 +6,7 @@ import (
 )
 
 func (t *dcsTurn) offersConditionAlerts() bool {
-	if t == nil || t.commonOnly {
-		return false
-	}
-	if t.catalog != nil {
-		return t.catalog.allowConditions
-	}
-	return t.core.AllowsQualifiedTools()
+	return t != nil && !t.commonOnly && t.catalog != nil && t.catalog.allowConditions
 }
 
 // A legacy publication mixes condition and record notices on one untyped

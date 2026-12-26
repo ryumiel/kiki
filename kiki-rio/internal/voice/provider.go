@@ -190,7 +190,6 @@ type realtimeTurnRoute interface {
 	discardResultHistory(calls.Call) bool
 	bindCall(*calls.Call) bool
 	allowsFollowupRead(*calls.Call) bool
-	hasOwnedRead(calls.Call) bool
 	isTurnLocalRead(*calls.Call) bool
 	observationCurrent() bool
 }

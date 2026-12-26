@@ -303,9 +303,9 @@ Windows loopback-delivery quirk or a host-network configuration mismatch.
 
 | Port | Protocol | Direction | Purpose |
 |------|----------|-----------|---------|
-| 33491 | UDP | Core → VAICOM | Commands (aicomms) |
-| 33492 | UDP | VAICOM → Core | State broadcast (chunks 1-11) |
-| 44111 | UDP | VAICOM → Core | Radio events |
+| 33491 | UDP | Core or diagnostic client → VAICOM | Commands including `RequestUpdate` |
+| 33492 | UDP | VAICOM → standalone diagnostics | State broadcast (chunks 1-11) |
+| 44111 | UDP | VAICOM → standalone diagnostics | Radio events |
 
 ---
 
@@ -427,12 +427,12 @@ When isolating the live probe, record whether a legacy state receiver owns
 port. An absent UDP receiver can affect a connected sender on Windows; compare
 the first diagnostic reason before attributing a reconnect to payload size or
 normal production behavior. Do not bind a second receiver over an existing
-Core/VAICOM listener or raise bridge limits to make a capture pass.
+diagnostic or VAICOM listener or raise bridge limits to make a capture pass.
 
 ### Native cases
 
 A versioned Core must connect to seed the observed session and receive typed
-producer events. Legacy Core/CLI UDP status alone cannot establish that path.
+producer events. Standalone CLI UDP status alone cannot establish that path.
 Verify owner welcome/control/capture parsing as well as legacy state recovery.
 
 On the Windows host running patched DCS, with the updated scripts loaded and the

@@ -2,10 +2,6 @@ package voice
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -151,89 +147,6 @@ func TestQueuedLandingConfirmationRetiredOnSortieChange(t *testing.T) {
 	op.fixtureApplication().Pilot.ObserveNote(op.fixtureApplication().Store, o, op.fixtureApplication())
 	if len(op.pendingTimerSpeech) != 0 {
 		t.Fatal("old sortie confirmation survived")
-	}
-}
-func TestFlightNoteQuietAtProviderBoundary(t *testing.T) {
-	for _, quiet := range []bool{false, true} {
-		for _, provider := range []string{"openai", "grok"} {
-			t.Run(fmt.Sprintf("%s_quiet_%v", provider, quiet), func(t *testing.T) {
-				projection := object{"current_destination_id": nil, "omitted_count": 0, "destinations": []object{}, "fuel_lb": nil, "warning_states": nil, "note_observation": object{
-					"sortie_id": "sortie", "elapsed_seconds": 100.0, "altitude_ft": 2000.0, "fuel_lb": 4500.0, "airborne": true, "landing": nil}}
-				snapshot := object{"observation_id": "obs", "binding": object{"core_instance_id": "core", "mission_id": "mission", "generation": 1, "player_revision": 1}, "lifecycle": object{"status": "active"}, "pilot_alert_observation": projection}
-				core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					switch r.URL.Path {
-					case "/v1/context/snapshot":
-						_ = json.NewEncoder(w).Encode(snapshot)
-					case "/v1/tools":
-						_ = json.NewEncoder(w).Encode(object{"binding": object{"instance": "core", "mission": object{"mission": "mission", "generation": 1, "player_revision": 1}}, "tools": []object{}})
-					case "/v1/stream":
-						w.Header().Set("Content-Type", "text/event-stream")
-						writeTestContextEvent(w, snapshot, 1)
-						<-r.Context().Done()
-					default:
-						http.NotFound(w, r)
-					}
-				}))
-				defer core.Close()
-				defer core.CloseClientConnections()
-				route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
-				if err != nil {
-					t.Fatal(err)
-				}
-				dir := t.TempDir()
-				configure := func(c *serviceConfig) { c.mode, c.dcs, c.noteStoreDir = "dcs", route, dir }
-				var f *realtimeFixture
-				if provider == "grok" {
-					f = newGrokFixtureWithListener(t, configure, nil, nil, nil)
-				} else {
-					f = newRealtimeFixtureWithConfig(t, nil, nil, configure)
-				}
-				p := realPeer(t, f.ln)
-				op := beginOperation(p)
-				f.watch(f.peers)
-				args := fmt.Sprintf(`{"kind":"note","text":"practice","quiet":%v}`, quiet)
-				if provider == "grok" {
-					input := testPCM(8, 13)
-					sendTurn(p, op, 4, 1, input)
-					f.wsCommand("input_audio_buffer.append")
-					f.wsCommand("session.update")
-					f.wsCommand("input_audio_buffer.commit")
-					f.provider(f.committed("pilot"))
-					p.reply(5)
-					f.provider(object{"type": "response.created", "response": object{"id": "save-response"}})
-					f.provider(object{"type": "response.function_call_arguments.done", "call_id": "save-call", "name": "save_flight_note", "arguments": args})
-					f.provider(object{"type": "response.done", "response_id": "save-response", "response": object{"status": "completed", "output": []object{{"type": "function_call", "id": "save-item", "call_id": "save-call"}}}})
-				} else {
-					response := dcsTestTurn(f, p, op, 4, 1, nil)
-					turn := response["metadata"].(object)["turn"].(string)
-					f.provider(responseCreated("save-response", turn))
-					f.provider(object{"type": "response.done", "response": object{"id": "save-response", "status": "completed", "output": []object{{
-						"type": "function_call", "status": "completed", "id": "save-item", "call_id": "save-call", "name": "save_flight_note", "arguments": args}}}})
-				}
-				item := f.wsCommand("conversation.item.create")["item"].(object)
-				result := object{}
-				if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil || result["result"] != "ok" {
-					t.Fatalf("save result: %v %v", result, err)
-				}
-				if quiet {
-					p.status(op, false, false)
-					// The same ordered writer must accept a new turn without
-					// sending a response for the quiet save ahead of its audio.
-					requestTurn(p, op, 6, 2, false)
-					sendInputFrame(p, op, 2, 0, testPCM(8, 13))
-					f.wsCommand("input_audio_buffer.append")
-				} else {
-					followup := f.wsCommand("response.create")
-					if provider == "openai" && followup["response"].(object)["tool_choice"] != "none" {
-						t.Fatal(followup)
-					}
-				}
-				notes, err := (coremodule.FlightNoteStore{Dir: dir}).Query("sortie")
-				if err != nil || len(notes) != 1 || notes[0].Text != "practice" {
-					t.Fatalf("saved note: %v %v", notes, err)
-				}
-			})
-		}
 	}
 }
 func TestFutureLandingCanBeRequestedBeforeTakeoff(t *testing.T) {

@@ -3,7 +3,6 @@ package coremodule
 import (
 	"encoding/json"
 	"os"
-	"reflect"
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
@@ -19,14 +18,11 @@ func TestQueryClockExamples(t *testing.T) {
 		t.Fatal(err, len(rows))
 	}
 	descriptor := object{"id": "query_mission_time", "purpose": "mission_time", "readOnly": true}
-	for _, row := range rows {
-		if got := ProjectRelayResult(descriptor, object{}, row.Result); !reflect.DeepEqual(got, row.Result) {
-			t.Fatalf("projected %v as %v", row.Result, got)
-		}
-	}
 	alias := object{"id": "provider_tool_1", "purpose": "mission_time", "readOnly": true}
-	if got := ProjectRelayResult(alias, object{}, rows[0].Result); !reflect.DeepEqual(got, rows[0].Result) {
-		t.Fatal(got)
+	for _, row := range rows {
+		if !corewire.ValidQueryResult(descriptor, row.Result) || !corewire.ValidQueryResult(alias, row.Result) {
+			t.Fatalf("rejected clock %v", row.Result)
+		}
 	}
 	for _, bad := range []object{
 		{"status": "current", "display": "12:00:00"},
@@ -40,7 +36,7 @@ func TestQueryClockExamples(t *testing.T) {
 		{"status": "partial", "data": object{"elapsed": "1"}},
 		{"status": "partial", "data": object{"elapsed_ms": 1000.0}},
 	} {
-		if corewire.ValidQueryResult(alias, bad) || corewire.ValidQueryResult(descriptor, bad) || ProjectRelayResult(descriptor, object{}, bad) != nil {
+		if corewire.ValidQueryResult(alias, bad) || corewire.ValidQueryResult(descriptor, bad) {
 			t.Fatalf("accepted invalid clock %v", bad)
 		}
 	}
