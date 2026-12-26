@@ -11,6 +11,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/voicetest"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,29 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	// The watcher coalesces transitions. Observe its latest intent without
+	// blocking the service lock or requiring a particular number of updates.
+	var desired atomic.Value
+	changed := make(chan struct{}, 1)
+	n.setLANDiscovery = func(address netip.AddrPort) {
+		desired.Store(address)
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	}
+	awaitDiscovery := func(want netip.AddrPort) {
+		t.Helper()
+		timeout := time.NewTimer(3 * time.Second)
+		defer timeout.Stop()
+		for desired.Load() != want {
+			select {
+			case <-changed:
+			case <-timeout.C:
+				t.Fatalf("LAN discovery intent = %v, want %v", desired.Load(), want)
+			}
+		}
+	}
 	start := func() func() {
 		serviceCtx, stop := context.WithCancel(ctx)
 		ready := make(chan string, 1)
@@ -234,7 +258,11 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 		t.Fatal("LAN cutoff lost the active conversation")
 	}
 	checkLAN("lanenable", bind, "enabled")
+	// Leave the invitation unclaimed so disabling LAN causes the withdrawal.
+	control(request{Type: "paircode"}, new(Invitation))
+	awaitDiscovery(netip.MustParseAddrPort(bind))
 	checkLAN("landisable", "", "disabled")
+	awaitDiscovery(netip.AddrPort{})
 	if err := localWriter.Encode(object{"type": "media_ready", "request_id": 2, "ready": true}); err != nil {
 		t.Fatal(err)
 	}
