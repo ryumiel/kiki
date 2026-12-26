@@ -101,7 +101,7 @@ func TestSharedRelayForwardsStructuredSelectors(t *testing.T) {
 	if reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
-	service.activities.selection = activitySelection{ID: legacyCoreActivity, Core: peer.coreRelay.binding}
+	service.activities.selection = activitySelection{ID: reservedCoreActivity, Core: peer.coreRelay.binding}
 	arguments := object{"select": object{"controls": []any{object{"id": "PLT_GEAR_LEVER", "output_index": float64(0)}}}}
 	if !service.invokeSelectedCore(peer.coreRelay, relayPublicationID(reply["publication_id"]), "query_cockpit", arguments, true, func(string, object) {}) {
 		t.Fatal("structured Core invocation rejected")
@@ -124,8 +124,8 @@ func TestNativeCoreCatalogAcceptedBySharedRelay(t *testing.T) {
 	if err := route.readJSON(context.Background(), "/v1/tools", nil, 65536, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Tools) != 15 {
-		t.Fatalf("expected all 15 Core tools, got %d", len(catalog.Tools))
+	if len(catalog.Tools) != 16 {
+		t.Fatalf("expected all 16 Core tools, got %d", len(catalog.Tools))
 	}
 	if _, ok := publicationDescriptors(catalog.Tools, true); !ok {
 		for _, item := range catalog.Tools {

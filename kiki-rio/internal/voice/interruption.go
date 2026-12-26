@@ -81,15 +81,11 @@ type waitingUtterance struct {
 	epoch             *deliveryEpoch
 	command           command
 	correction        *outputCorrection
-	dcsStart          *coreContext
 	sharedFlightStart *relayAdmission
 }
 
 func (s *voiceService) waitingInput(p *voiceAttachment, c command, correction *outputCorrection) *waitingUtterance {
 	w := &waitingUtterance{origin: p, epoch: p.epoch, command: c, correction: correction}
-	if current := s.operation.dcsCurrent; current != nil && current.Usable() {
-		w.dcsStart = current
-	}
 	if p.shared {
 		w.sharedFlightStart = s.selectedFlightBinding()
 	}
@@ -198,10 +194,10 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 			return true, nil
 		}
 		if routing, _ := c.data["context"].(map[string]any); routing != nil {
-			if routing["recipient_class"] != nil && (p.dcs != nil || p.mode == "general") {
+			if routing["recipient_class"] != nil && p.mode == "general" {
 				return true, p.reply(c, "busy", "media_active")
 			}
-			if p.dcs == nil && (p.mode != "general" || m["kind"] == "none" || !directTX4Context(routing)) {
+			if p.mode != "general" || m["kind"] == "none" || !directTX4Context(routing) {
 				return true, p.reply(c, "not_ready", "unsupported_turn")
 			}
 		}
@@ -711,24 +707,6 @@ func (s *voiceService) advanceInterruption() {
 	}
 	w := state.waiting
 	if w == nil {
-		return
-	}
-	if s.config.dcs != nil && s.current == w.origin && w.origin.ready && w.origin.epoch != w.epoch {
-		// Settle the original correction before retiring its waiting input.
-		// A probe already in flight cannot reply for that retired request.
-		if c := w.correction; c != nil && !c.resolved {
-			return
-		}
-		state.waiting = nil
-		if w.correction != nil {
-			w.correction.consumed = true
-		}
-		if state.probingRequest == w {
-			state.probe.cancel()
-		}
-		if err := w.origin.reply(w.command, "not_ready", "context_changed"); err != nil {
-			s.detach(w.origin)
-		}
 		return
 	}
 	if len(state.writes) != 0 || s.admissionBlocked() {

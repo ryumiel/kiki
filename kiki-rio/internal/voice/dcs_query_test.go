@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -13,16 +12,19 @@ import (
 )
 
 func TestOwnedDCSContinuationAdmitsReadsOnly(t *testing.T) {
-	turn := &dcsTurn{core: &fixtureDirectTurn{}, attachment: &integrationDCSConn{}, route: &DCSRoute{}}
-	fixtureCoreTurn(turn).Baseline.Store(&coreContext{})
-	fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Tools: []object{
+	descriptors := []object{
 		{"id": "query_navigation", "readOnly": true, "tool": dcsTool("query_navigation", "Read navigation", object{})},
 		{"id": "execute_comm", "readOnly": false, "tool": dcsTool("execute_comm", "Send command", object{})},
-	}})
+	}
+	turn := &dcsTurn{catalog: &publicationTurn{byName: make(map[string]*publishedTool)}}
+	for _, d := range descriptors {
+		turn.catalog.byName[d["id"].(string)] = &publishedTool{descriptor: d}
+		turn.relayTools = append(turn.relayTools, d["tool"].(object))
+	}
 	for _, tool := range turn.availableTools(true, true) {
 		name, _ := tool["name"].(string)
 		call := calls.Call{Name: name}
-		if !turn.bindCoreDescriptor(&call) || !turn.readOnly(call.Name) {
+		if !turn.bindCall(&call) || !turn.readOnly(call.Name) {
 			t.Fatalf("continuation offered action %s", name)
 		}
 	}
@@ -35,6 +37,9 @@ func TestOwnedDCSContinuationAdmitsReadsOnly(t *testing.T) {
 	}
 	if !provider.acceptDCSTool(create, settlement, seen, &providerFact{tool: &calls.Call{Name: "query_navigation", CallID: "read"}}) {
 		t.Fatal("continuation dropped a permitted read")
+	}
+	if provider.acceptDCSTool(create, &realtimeDCSSettlement{}, seen, &providerFact{response: "later", tool: &calls.Call{Name: "query_navigation", CallID: "read"}}) {
+		t.Fatal("continuation reused a spent read call ID")
 	}
 	if create.matchesReadSequence(map[string]string{"dcs_read_sequence": "1"}) {
 		t.Fatal("stale provider response matched the current read round")
@@ -92,20 +97,20 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(object{"data": object{"status": "partial", "data": data}, "observation": object{"binding": snapshot.Binding, "scopes": map[string]string{kind: "1"}}})
 	}))
 	defer core.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	route, err := newModuleHTTP(core.URL, fixtureToken)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	newTurn := func() *dcsTurn {
-		turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route, ctx: ctx, attachment: &integrationDCSConn{}}
-		fixtureCoreTurn(turn).Baseline.Store(&snapshot)
+	newTurn := func() *moduleFixture {
+		turn := &moduleFixture{route: route, ctx: ctx}
+		turn.core.Baseline.Store(&snapshot)
 		catalog := &ownedCoreCatalog{Binding: object{"instance": "fixture", "mission": object{"mission": "fixture-mission", "generation": float64(3), "player_revision": float64(2)}}}
 		for _, name := range []string{"query_cockpit", "query_navigation", "query_radio_history", "query_mission"} {
 			catalog.Tools = append(catalog.Tools, object{"id": name, "readOnly": true, "tool": dcsTool(name, "Read Core data", object{})})
 		}
-		fixtureCoreTurn(turn).Catalog.Store(catalog)
+		turn.core.Catalog.Store(catalog)
 		return turn
 	}
 	for _, tt := range []struct{ name, args, kind string }{

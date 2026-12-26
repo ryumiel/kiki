@@ -51,7 +51,7 @@ func TestActivitySelectionCorePreference(t *testing.T) {
 			}
 			want := activitySelection{}
 			if tt.result == activityStarted {
-				want = activitySelection{ID: legacyCoreActivity, Core: tt.binding, Revision: 1}
+				want = activitySelection{ID: reservedCoreActivity, Core: tt.binding, Revision: 1}
 			}
 			if selection != want {
 				t.Fatalf("selection = %+v, want %+v", selection, want)
@@ -64,16 +64,16 @@ func TestActivitySelectionExclusiveStartAndExplicitEnd(t *testing.T) {
 	core := activityCoreCandidate{binding: activityCoreBinding{make(chan struct{}), "Core"}, ready: true}
 	candidates := []activityCoreCandidate{core}
 	var selection activitySelection
-	if startSelection(&selection, LegacyTrainingActivity, activityCoreBinding{}) != activityStarted || selectTestCore(&selection, "", [16]byte{}, candidates) != activityAlreadySelected {
+	if startSelection(&selection, ReservedTrainingActivity, activityCoreBinding{}) != activityStarted || selectTestCore(&selection, "", [16]byte{}, candidates) != activityAlreadySelected {
 		t.Fatal("a DCS Start replaced Flight Training")
 	}
-	if selection.End(legacyCoreActivity) || selection.ID != LegacyTrainingActivity {
+	if selection.End(reservedCoreActivity) || selection.ID != ReservedTrainingActivity {
 		t.Fatal("End DCS changed Flight Training")
 	}
-	if !selection.End(LegacyTrainingActivity) || selectTestCore(&selection, "", [16]byte{}, candidates) != activityStarted {
+	if !selection.End(ReservedTrainingActivity) || selectTestCore(&selection, "", [16]byte{}, candidates) != activityStarted {
 		t.Fatal("explicit End did not allow a separate DCS Start")
 	}
-	if startSelection(&selection, LegacyTrainingActivity, activityCoreBinding{}) != activityAlreadySelected || selectTestCore(&selection, "", [16]byte{}, candidates) != activityAlreadySelected {
+	if startSelection(&selection, ReservedTrainingActivity, activityCoreBinding{}) != activityAlreadySelected || selectTestCore(&selection, "", [16]byte{}, candidates) != activityAlreadySelected {
 		t.Fatal("a second Start changed a selected DCS activity")
 	}
 }
@@ -92,7 +92,7 @@ func TestActivitySelectionRecoveryAndOfflineEnd(t *testing.T) {
 	}
 	check([]activityCoreCandidate{core}, activityCoreAvailability{ready: true})
 	check(nil, activityCoreAvailability{})
-	if selection.ID != legacyCoreActivity {
+	if selection.ID != reservedCoreActivity {
 		t.Fatal("Core loss cleared the selection")
 	}
 	core.missionReady = true
@@ -104,7 +104,7 @@ func TestActivitySelectionRecoveryAndOfflineEnd(t *testing.T) {
 	check([]activityCoreCandidate{core, core}, activityCoreAvailability{})
 	check([]activityCoreCandidate{core}, activityCoreAvailability{ready: true, missionReady: true})
 	check(nil, activityCoreAvailability{})
-	if !selection.End(legacyCoreActivity) {
+	if !selection.End(reservedCoreActivity) {
 		t.Fatal("End DCS failed while the Core was offline")
 	}
 	check([]activityCoreCandidate{core}, activityCoreAvailability{})
@@ -147,7 +147,7 @@ func selectTestCore(selection *activitySelection, target string, device [16]byte
 	if result != activityStarted {
 		return result
 	}
-	return startSelection(selection, legacyCoreActivity, core)
+	return startSelection(selection, reservedCoreActivity, core)
 }
 
 func startSelection(s *activitySelection, id string, b activityCoreBinding) activityStartResult {

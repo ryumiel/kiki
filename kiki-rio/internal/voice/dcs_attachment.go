@@ -7,15 +7,10 @@ import (
 	"net"
 	"net/http"
 	"sync"
-	"time"
 )
-
-const dcsCorePeerTimeout = time.Second
 
 type integrationDCSConn struct {
 	net.Conn
-	token    string
-	client   *http.Client
 	ctx      context.Context
 	cancel   context.CancelFunc
 	mu       sync.Mutex

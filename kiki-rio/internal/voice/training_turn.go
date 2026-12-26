@@ -45,7 +45,7 @@ func (s *voiceService) beginTrainingTurn(r *trainingRouter, final string) *train
 	t := &trainingTurn{router: r, generation: g, final: final}
 	t.definition.Instructions = trainingIntent
 	m := g.memory
-	enabled := m != nil && m.scope.activity == LegacyTrainingActivity && m.scope.valid() && (m.lookup.Available() || m.syncRegistry != nil)
+	enabled := m != nil && m.scope.activity == ReservedTrainingActivity && m.scope.valid() && (m.lookup.Available() || m.syncRegistry != nil)
 	m.memoryOffers(&t.definition, false, enabled, true, false)
 	if !enabled {
 		t.definition.Instructions += memoryUnavailable
@@ -56,7 +56,7 @@ func (s *voiceService) beginTrainingTurn(r *trainingRouter, final string) *train
 func (s *voiceService) liveTraining(g *generation) bool {
 	return g != nil && s.generation == g && !g.retired && !g.progress.terminal &&
 		s.current != nil && g.origin == s.current && g.epoch != nil && g.epoch == s.current.epoch && !g.epoch.revoked.Load() &&
-		s.operation != nil && s.operation.ctx.Err() == nil && s.activities.selection.ID == LegacyTrainingActivity && g.clientTurn == nil
+		s.operation != nil && s.operation.ctx.Err() == nil && s.activities.selection.ID == ReservedTrainingActivity && g.clientTurn == nil
 }
 
 // Test both orders because a word in the answer may also occur in the request.

@@ -67,8 +67,8 @@ func TestSelectionSnapshotOnlyProjectsRioTrainingWithoutCore(t *testing.T) {
 		t.Fatal("bare generic selection is not a native snapshot")
 	}
 	s.activities.client = nil
-	s.activities.selection.ID = LegacyTrainingActivity
-	if s.activityView()["selection"].(object)["activity"] != LegacyTrainingActivity {
+	s.activities.selection.ID = ReservedTrainingActivity
+	if s.activityView()["selection"].(object)["activity"] != ReservedTrainingActivity {
 		t.Fatal("missing Training selection")
 	}
 }
@@ -1616,7 +1616,7 @@ func testActivityRelayReceipt(t *testing.T, supervised bool) {
 		return reply["publication_id"].(string)
 	}
 	p1 := publish("original", "")
-	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: p.coreRelay.binding}
+	s.activities.selection = activitySelection{ID: reservedCoreActivity, Core: p.coreRelay.binding}
 	var outcomes []string
 	finish := func(result string, _ object) { outcomes = append(outcomes, result) }
 	if s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "fixture_read", object{}, false, func(string, object) { t.Fatal("mismatched invocation settled") }) {

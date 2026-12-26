@@ -16,8 +16,7 @@
     PROTOCOL:
     - Listens on 127.0.0.1:44100 (Kiki Core DCS Lua adapter connects to this server)
     - Role-tagged Core/panel PeerHello receives the observed session welcome.
-    - Legacy greeting/telemetry remains unassociated compatibility traffic.
-    - Core telemetry every ~100ms (10Hz): {"type":"telemetry","payload":{...}}
+    - Registered Export state captures every ~100ms (10Hz) during an active epoch.
     - Frames <=65536 bytes including newline; unsent queue <=256 KiB per peer.
     
     TELEMETRY FIELDS (always sent):
@@ -462,13 +461,6 @@ local function flushPeer(peer)
 end
 
 local function welcome(peer, hello)
-    -- A slow compatibility peer may have queued telemetry before its hello.
-    -- Keep only a partially transmitted frame (never truncate JSON); discard
-    -- other unassociated backlog so the snapshot precedes subsequent data.
-    local current = peer.queue[1]
-    if current and peer.offset > 1 then
-        peer.queue, peer.pending = {current}, #current - peer.offset + 1
-    else peer.queue, peer.pending, peer.offset = {}, 0, 1 end
     if hello.role == 'core' then
         -- The production Core supplies an existing UUID. Other well-shaped
         -- correlation values still handshake, but cannot seed an active ID.
@@ -483,9 +475,6 @@ local function welcome(peer, hello)
         if kiki.corePeer and kiki.corePeer ~= peer then closePeer(kiki.corePeer) end
         kiki.corePeer, kiki.client, kiki.connected = peer, peer.socket, true
     else
-        if kiki.corePeer == peer then
-            kiki.corePeer, kiki.client, kiki.connected = nil, nil, false
-        end
         for _, old in ipairs(peers) do
             if old ~= peer and old.role == 'radio_panel' and old.producer == hello.producer_id then closePeer(old) end
         end
@@ -933,14 +922,11 @@ local function probeNavigation()
 end
 
 function kiki.sendTelemetry()
-    local registration, captureSequence, frameId
-    if kiki.corePeer and kiki.corePeer.role == 'core' and session.epoch then
-        registration = exporterRegistration()
-        if not registration or session.exportSequence >= 9007199254740991 then return false, 'Capture unavailable' end
-        session.exportSequence = session.exportSequence + 1
-        captureSequence = session.exportSequence
-        frameId = registration.stream_id .. ':f:' .. string.format('%.0f', captureSequence)
-    end
+    local registration = exporterRegistration()
+    if not registration or session.exportSequence >= 9007199254740991 then return false, 'Capture unavailable' end
+    session.exportSequence = session.exportSequence + 1
+    local captureSequence = session.exportSequence
+    local frameId = registration.stream_id .. ':f:' .. string.format('%.0f', captureSequence)
     local ias_ms = LoGetIndicatedAirSpeed()
     local vs_ms = LoGetVerticalVelocity()
     local mach = LoGetMachNumber()
@@ -1059,31 +1045,28 @@ function kiki.sendTelemetry()
         end
     end
 
-    if registration then
-        if registration.player_epoch and lastSeatStatus == 'available' then
-            payload.seat_index = lastSeat
-        end
-        local aircraft = type(payload.aircraft_type) == 'string' and payload.aircraft_type:lower()
-        if aircraft == 'f-14b' or aircraft == 'f-14a-135-gr' or aircraft == 'f-14a-135-gr-early' then
-            if payload.seat_index == 0 then
-                local okAz, az = pcall(captureAzimuth)
-                if okAz then payload.f14_azimuth = az end
-            end
-            local okTid, tidRaw = pcall(list_indication, 4)
-            local tidTime = readSeconds(LoGetModelTime)
-            payload.f14_tid = captureF14Tid(okTid, tidRaw)
-            payload.f14_nav_displays = captureF14NavigationDisplays(okTid, tidRaw, tidTime)
-        end
-        if session.registrations[registration.registration_id] ~= registration then return false, 'Capture revoked' end
-        local ok, err = kiki.send({protocol = 1, producer_id = registration.producer_id,
-            registration_id = registration.registration_id, epoch = registration.epoch,
-            stream_id = registration.stream_id, sequence = captureSequence,
-            player_epoch = registration.player_epoch, frame_id = frameId, kind = 'state', game_time = gameTime, payload = payload})
-        if not ok then return false, err end
-        publishRouteAvailability(registration)
-        return true
+    if registration.player_epoch and lastSeatStatus == 'available' then
+        payload.seat_index = lastSeat
     end
-    return kiki.send({ type = "telemetry", payload = payload })
+    local aircraft = type(payload.aircraft_type) == 'string' and payload.aircraft_type:lower()
+    if aircraft == 'f-14b' or aircraft == 'f-14a-135-gr' or aircraft == 'f-14a-135-gr-early' then
+        if payload.seat_index == 0 then
+            local okAz, az = pcall(captureAzimuth)
+            if okAz then payload.f14_azimuth = az end
+        end
+        local okTid, tidRaw = pcall(list_indication, 4)
+        local tidTime = readSeconds(LoGetModelTime)
+        payload.f14_tid = captureF14Tid(okTid, tidRaw)
+        payload.f14_nav_displays = captureF14NavigationDisplays(okTid, tidRaw, tidTime)
+    end
+    if session.registrations[registration.registration_id] ~= registration then return false, 'Capture revoked' end
+    local ok, err = kiki.send({protocol = 1, producer_id = registration.producer_id,
+        registration_id = registration.registration_id, epoch = registration.epoch,
+        stream_id = registration.stream_id, sequence = captureSequence,
+        player_epoch = registration.player_epoch, frame_id = frameId, kind = 'state', game_time = gameTime, payload = payload})
+    if not ok then return false, err end
+    publishRouteAvailability(registration)
+    return true
 end
 
 -- Chain with any previously-registered export hooks (e.g. DCS-BIOS, Tacview)
@@ -1161,9 +1144,6 @@ local function afterNextFrame()
                     peerOrdinal = peerOrdinal + 1
                     local peer = {socket = newclient, queue = {}, offset = 1, pending = 0, partial = '', traceId = peerOrdinal}
                     peers[#peers + 1] = peer
-                    -- Compatibility preface is unassociated. A panel must skip
-                    -- this greeting and require its challenged v1 welcome.
-                    kiki.enqueue(peer, '{"type":"hello","version":"1.0.0","source":"dcs_export"}\n')
                 end
             end
         end
@@ -1180,18 +1160,7 @@ local function afterNextFrame()
         end
     end
     for i = #peers, 1, -1 do if peers[i].closed then table.remove(peers, i) end end
-    if not kiki.corePeer then
-        -- Older Core builds never send PeerHello. Their compatibility stream
-        -- remains unassociated and cannot install any owner/producer authority.
-        for _, peer in ipairs(peers) do
-            if not peer.role then
-                kiki.corePeer, kiki.client, kiki.connected = peer, peer.socket, true
-                break
-            end
-        end
-    end
-
-    if kiki.connected then
+    if kiki.connected and session.epoch then
         local now = socket.gettime()
         if now - last_send_time >= SEND_INTERVAL_S then
             last_send_time = now

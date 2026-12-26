@@ -91,7 +91,6 @@ pub enum DcsEvent {
     /// Validated owner-channel output, never accepted through legacy JSON.
     #[serde(skip_deserializing)]
     Producer(Box<crate::producer::ProducerEvent>),
-    Hello(HelloPayload),
     MissionChange {
         payload: MissionChangePayload,
     },
@@ -101,17 +100,7 @@ pub enum DcsEvent {
     Message {
         payload: MessagePayload,
     },
-    Telemetry {
-        payload: Box<TelemetryPayload>,
-    },
     Response(DcsResponse),
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct HelloPayload {
-    pub version: String,
-    #[serde(default, alias = "role")]
-    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -239,16 +228,32 @@ pub struct TelemetryPayload {
 #[serde(untagged)]
 pub enum IncomingMessage {
     Event(Box<DcsEvent>),
-    Response(DcsResponse),
+    Response(#[serde(deserialize_with = "deserialize_response_fallback")] DcsResponse),
+}
+
+fn deserialize_response_fallback<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<DcsResponse, D::Error> {
+    #[derive(Deserialize)]
+    struct Fallback {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        #[serde(flatten)]
+        response: DcsResponse,
+    }
+
+    // Retired events must never acknowledge a pending command, even if they
+    // also contain the fields required by an untagged response.
+    let fallback = Fallback::deserialize(deserializer)?;
+    if matches!(fallback.kind.as_deref(), Some("hello" | "telemetry")) {
+        return Err(serde::de::Error::custom("retired Export event"));
+    }
+    Ok(fallback.response)
 }
 
 impl IncomingMessage {
     pub fn parse(json: &str) -> Result<Self, serde_json::Error> {
-        if let Ok(event) = serde_json::from_str::<DcsEvent>(json) {
-            return Ok(IncomingMessage::Event(Box::new(event)));
-        }
-        let response = serde_json::from_str::<DcsResponse>(json)?;
-        Ok(IncomingMessage::Response(response))
+        serde_json::from_str(json)
     }
 }
 
@@ -319,17 +324,27 @@ mod tests {
     }
 
     #[test]
-    fn deserialize_hello_event() {
-        let json = r#"{"type":"hello","version":"1.0.0","source":"dcs"}"#;
-        let event: DcsEvent = serde_json::from_str(json).unwrap();
-
-        match event {
-            DcsEvent::Hello(payload) => {
-                assert_eq!(payload.version, "1.0.0");
-                assert_eq!(payload.source.as_deref(), Some("dcs"));
-            }
-            _ => panic!("Expected Hello event"),
+    fn reject_retired_export_frames() {
+        for json in [
+            r#"{"type":"hello","version":"1.0.0","source":"dcs"}"#,
+            r#"{"type":"telemetry","payload":{"mach_number":0.82}}"#,
+            r#"{"type":"hello","version":"1.0.0","id":"cmd_001","success":true}"#,
+            r#"{"type":"telemetry","payload":{"mach_number":0.82},"id":"cmd_001","success":true}"#,
+        ] {
+            assert!(IncomingMessage::parse(json).is_err());
         }
+    }
+
+    #[test]
+    fn tagged_and_untagged_command_responses_still_deliver() {
+        assert!(matches!(
+            IncomingMessage::parse(r#"{"id":"cmd_001","success":true}"#),
+            Ok(IncomingMessage::Response(response)) if response.id == "cmd_001" && response.success
+        ));
+        assert!(matches!(
+            IncomingMessage::parse(r#"{"type":"response","id":"cmd_002","success":true}"#),
+            Ok(IncomingMessage::Event(event)) if matches!(*event, DcsEvent::Response(_))
+        ));
     }
 
     #[test]
@@ -434,34 +449,22 @@ mod tests {
 
     #[test]
     fn deserialize_telemetry() {
-        let json = r#"{"type":"telemetry","payload":{"indicated_airspeed_kt":293.0,"vertical_speed_fpm":-500.0,"mach_number":0.82,"model_time_s":3456.7}}"#;
-        let event: DcsEvent = serde_json::from_str(json).unwrap();
-
-        match event {
-            DcsEvent::Telemetry { payload } => {
-                assert_eq!(payload.indicated_airspeed_kt, Some(293.0));
-                assert_eq!(payload.vertical_speed_fpm, Some(-500.0));
-                assert_eq!(payload.mach_number, Some(0.82));
-                assert_eq!(payload.model_time_s, Some(3456.7));
-            }
-            _ => panic!("Expected Telemetry event"),
-        }
+        let json = r#"{"indicated_airspeed_kt":293.0,"vertical_speed_fpm":-500.0,"mach_number":0.82,"model_time_s":3456.7}"#;
+        let payload: TelemetryPayload = serde_json::from_str(json).unwrap();
+        assert_eq!(payload.indicated_airspeed_kt, Some(293.0));
+        assert_eq!(payload.vertical_speed_fpm, Some(-500.0));
+        assert_eq!(payload.mach_number, Some(0.82));
+        assert_eq!(payload.model_time_s, Some(3456.7));
     }
 
     #[test]
     fn deserialize_telemetry_partial() {
-        let json = r#"{"type":"telemetry","payload":{"indicated_airspeed_kt":250.0,"vertical_speed_fpm":100.0}}"#;
-        let event: DcsEvent = serde_json::from_str(json).unwrap();
-
-        match event {
-            DcsEvent::Telemetry { payload } => {
-                assert_eq!(payload.indicated_airspeed_kt, Some(250.0));
-                assert_eq!(payload.vertical_speed_fpm, Some(100.0));
-                assert_eq!(payload.mach_number, None);
-                assert_eq!(payload.model_time_s, None);
-            }
-            _ => panic!("Expected Telemetry event"),
-        }
+        let json = r#"{"indicated_airspeed_kt":250.0,"vertical_speed_fpm":100.0}"#;
+        let payload: TelemetryPayload = serde_json::from_str(json).unwrap();
+        assert_eq!(payload.indicated_airspeed_kt, Some(250.0));
+        assert_eq!(payload.vertical_speed_fpm, Some(100.0));
+        assert_eq!(payload.mach_number, None);
+        assert_eq!(payload.model_time_s, None);
     }
 
     #[test]
@@ -528,11 +531,6 @@ mod tests {
 
     #[test]
     fn deserialize_existing_events_no_regression() {
-        // Verify Hello still works
-        let hello_json = r#"{"type":"hello","version":"1.0.0","source":"dcs"}"#;
-        let hello_event: DcsEvent = serde_json::from_str(hello_json).unwrap();
-        assert!(matches!(hello_event, DcsEvent::Hello(_)));
-
         // Verify MissionChange still works
         let mission_json = r#"{"type":"mission_change","payload":{"mission_name":"Test"}}"#;
         let mission_event: DcsEvent = serde_json::from_str(mission_json).unwrap();
