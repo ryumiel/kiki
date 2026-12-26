@@ -56,13 +56,6 @@ export async function stopAudioCapture(): Promise<void> {
   await queueCaptureOperation(() => invoke("stop_audio_capture"));
 }
 
-export async function playVoiceSample(
-  voiceId: string,
-  deviceName: string | null,
-): Promise<void> {
-  await invoke("play_voice_sample", { voiceId, deviceName });
-}
-
 let outputSelection: Promise<unknown> = Promise.resolve();
 
 export async function setOutputDevice(deviceName: string): Promise<void> {
