@@ -23,6 +23,38 @@ func freshPrimaryFixture(t *testing.T) *memory.Source {
 	return p
 }
 
+func TestGeneralHistoryRetainsDocumentOnce(t *testing.T) {
+	g := newGitRequests(t)
+	src := stationFiles(t, "station", "red bench")
+	gitDirectory(t, src)
+	r := g.openSources(memoryConfig(t, src), map[string]string{src.ID: noticePin})
+	g.search(src.Root, noticePin, true, gitDocument{"guide.md", strings.Repeat("1", 40), "red bench"})
+	scope := primarySearch(t, r, "bench", 1).scope
+	s := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
+	s.shared.Open()
+	op := &voiceOperation{origin: &voiceAttachment{attachment: &attachment{shared: true}}, sharedID: s.shared.ID()}
+	s.operation = op
+	const rounds = 4
+	g.Expect(src.Root, rounds, "commit\n", "cat-file", "-t", noticePin)
+	for i := 1; i <= rounds; i++ {
+		s.recordExchange(object{"type": "transcript", "final": true, "speaker": "rio", "text": "answer"}, s.completedMemory(scope), uint64(i))
+		op.start.memoryPins = r.Snapshot(t.Context(), "")
+		h := s.workingHistory(op)
+		if strings.Count(h.text, "answer") != i || h.scope == nil || h.scope.documents.Load() == nil {
+			t.Fatalf("round %d: incomplete history: %s", i, h.text)
+		}
+		if docs := *h.scope.documents.Load(); len(docs) != 1 || docs[0] != (instructionKey{src.ID, "guide.md"}) {
+			t.Errorf("round %d: restored documents %v", i, docs)
+		}
+		op.generalMemory = h.scope
+		next := s.admitMemory(&inputLease{utterance: 1, memoryPins: op.start.memoryPins})
+		if next == nil {
+			t.Fatalf("round %d: memory admission failed", i)
+		}
+		scope = next.scope
+	}
+}
+
 func primarySearch(t *testing.T, r *memory.Registry, query string, want int) *memoryTurn {
 	t.Helper()
 	r.Limits.Millis = 60000

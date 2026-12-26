@@ -198,6 +198,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 	var lines []json.RawMessage
 	var references []memory.Reference
 	var documents []instructionKey
+	seenDocuments := make(map[instructionKey]bool)
 	var targets *[]memory.Hit
 	remaining := (16 << 10) - 1 // Include the enclosing JSON array and separators.
 	for i := len(events) - 1; i >= 0; i-- {
@@ -245,7 +246,12 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 				history.scope = e.memory
 			}
 			if docs := e.memory.documents.Load(); docs != nil {
-				documents = append(documents, (*docs)...)
+				for _, key := range *docs {
+					if !seenDocuments[key] {
+						seenDocuments[key] = true
+						documents = append(documents, key)
+					}
+				}
 			}
 			if refs := e.memory.references.Load(); refs != nil {
 				references = append(references, (*refs)...)
