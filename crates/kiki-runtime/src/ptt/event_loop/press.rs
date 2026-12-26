@@ -21,6 +21,16 @@ pub(crate) async fn handle_pressed(
     state: &mut PttMutableState,
     admission: Option<&HeadlessAdmission>,
 ) {
+    handle_pressed_at(ctx, channel, state, admission, None).await;
+}
+
+pub(super) async fn handle_pressed_at(
+    ctx: &PttEventLoopContext,
+    channel: PttTxSlot,
+    state: &mut PttMutableState,
+    admission: Option<&HeadlessAdmission>,
+    pressed_ms: Option<u64>,
+) {
     if !ctx.audio_capture.allows_capture()
         || state.capture_only.is_some()
         || (state.active_session.is_some() && ctx.speech_handle.is_session_active())
@@ -121,7 +131,7 @@ pub(crate) async fn handle_pressed(
         }
         return;
     }
-    let ptt_start_ms = utc_timestamp_epoch_ms();
+    let ptt_start_ms = pressed_ms.unwrap_or_else(utc_timestamp_epoch_ms);
 
     crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, true);
 

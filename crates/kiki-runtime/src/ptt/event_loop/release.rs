@@ -110,8 +110,13 @@ impl ReleaseTiming {
         }
     }
 
-    pub(super) fn mark_drained(&mut self) -> Duration {
-        *self.drained.get_or_insert_with(|| self.start.elapsed())
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(super) async fn finalize(
+        mut self,
+        recognition: impl std::future::Future<Output = RecognitionResult>,
+    ) -> (RecognitionResult, Self) {
+        self.drained = Some(self.start.elapsed());
+        (recognition.await, self)
     }
 }
 
@@ -129,12 +134,12 @@ pub(super) async fn handle_released_at(
     dispatcher: &PttDispatcher,
     channel: PttTxSlot,
     state: &mut PttMutableState,
-    mut timing: ReleaseTiming,
-) {
+    timing: ReleaseTiming,
+) -> Option<u128> {
     let release_start = timing.start;
 
     if state.claimed_channel().is_some_and(|slot| slot != channel) {
-        return;
+        return None;
     }
     state.headless_press_admitted = false;
     let capture_only = state.capture_only.take();
@@ -160,7 +165,7 @@ pub(super) async fn handle_released_at(
     }
 
     // Tagged input already drained its audio before requesting recognition.
-    let t0 = timing.mark_drained();
+    let t0 = timing.drained.unwrap_or_else(|| release_start.elapsed());
 
     if state.active_session.is_none() {
         log::warn!(
@@ -184,7 +189,7 @@ pub(super) async fn handle_released_at(
                 ActiveTx::None
             );
         }
-        return;
+        return None;
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -213,7 +218,7 @@ pub(super) async fn handle_released_at(
     }
 
     let mut release_had_error = false;
-    let total_release_ms = if let Some((radio_ctx, flight_units)) = release_ctx {
+    let (total_release_ms, finalize_ms) = if let Some((radio_ctx, flight_units)) = release_ctx {
         let active_session_id = state
             .active_session
             .as_ref()
@@ -329,9 +334,9 @@ pub(super) async fn handle_released_at(
             );
         }
 
-        Some(total_ms)
+        (Some(total_ms), Some(vosk_ms))
     } else {
-        None
+        (None, None)
     };
 
     if let Some(ref session) = state.active_session {
@@ -362,6 +367,7 @@ pub(super) async fn handle_released_at(
     }
 
     log::info!("[{}] PTT capture stopped", utc_timestamp_ms());
+    finalize_ms
 }
 
 pub(super) fn emit_session_end(
@@ -558,21 +564,29 @@ mod tests {
         setup_comms_for_jester(&ctx).await;
         let dispatcher = make_dispatcher(&ctx);
         let mut state = PttMutableState::default();
-        handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
-
         let mut timing = ReleaseTiming::now();
         timing.ptt_end_ms = 12345;
+        // Both edges arrived before the held radio press was admitted.
+        super::super::press::handle_pressed_at(&ctx, PttTxSlot::TX1, &mut state, None, Some(12300))
+            .await;
         tokio::time::advance(Duration::from_millis(15)).await;
-        timing.mark_drained();
-        tokio::time::advance(Duration::from_millis(190)).await;
-        state.tagged_release = Some((RecognitionResult::Fallback, false));
-        handle_released_at(&ctx, &dispatcher, PttTxSlot::TX1, &mut state, timing).await;
+        let (result, timing) = timing
+            .finalize(async {
+                tokio::time::advance(Duration::from_millis(190)).await;
+                RecognitionResult::Fallback
+            })
+            .await;
+        state.tagged_release = Some((result, false));
+        let finalize_ms =
+            handle_released_at(&ctx, &dispatcher, PttTxSlot::TX1, &mut state, timing).await;
 
-        assert_eq!(
-            timing.start.elapsed() - timing.mark_drained(),
-            Duration::from_millis(190)
-        );
+        assert_eq!(finalize_ms, Some(190));
         let events = handles.event_sink.events();
+        let (_, begin) = events
+            .iter()
+            .find(|(_, payload)| payload["kind"] == "ptt_session_begin")
+            .unwrap();
+        assert_eq!(begin["ptt_start_ms"], 12300);
         let (_, end) = events
             .iter()
             .find(|(_, payload)| payload["kind"] == "ptt_session_end")

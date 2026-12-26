@@ -381,9 +381,10 @@ async fn run_selected(
                 } else if active.capture.tagged.ready() && drained {
                     active.release_requested = true;
                     let speech = ctx.speech_handle.clone();
-                    let mut timing = active.capture.tagged.released.expect("ready radio release");
-                    timing.mark_drained();
-                    radio_release = Some(Box::pin(async move { (speech.release().await, timing) }));
+                    let timing = active.capture.tagged.released.expect("ready radio release");
+                    radio_release = Some(Box::pin(
+                        timing.finalize(async move { speech.release().await }),
+                    ));
                 }
             }
         }
@@ -401,7 +402,7 @@ async fn run_selected(
                         .and_then(|peer| peer.radio_route(held.press.id));
                     radio = begin_tagged_radio(
                         ctx,
-                        dispatcher,
+                        held.pressed_ms,
                         state,
                         &input.capture,
                         &input.epochs,
@@ -834,15 +835,17 @@ async fn run_selected(
                     }
                 } else if local_capture_allowed && !input.epochs.faulted(edge.id) {
                     if edge.slot != PttTxSlot::TX4 {
+                        let pressed_ms = super::utc_timestamp_epoch_ms();
                         let access = radio_access(&edge);
                         if access == RadioAccess::Withdrawn {
                             input.epochs.publish_retirement(edge.id);
                         } else if radio.is_none() && access == RadioAccess::Current(()) {
                             let route = peer.as_ref().and_then(|peer| peer.radio_route(edge.id));
-                            radio = begin_tagged_radio(ctx, dispatcher, state, &input.capture, &input.epochs, route, edge).await;
+                            radio = begin_tagged_radio(ctx, pressed_ms, state, &input.capture, &input.epochs, route, edge).await;
                         } else if held_radio.is_none() {
                             held_radio = Some(HeldRadio {
                                 press: edge,
+                                pressed_ms,
                                 released: None,
                                 packets: VecDeque::new(),
                             });
@@ -1379,6 +1382,7 @@ impl RadioCapture {
 
 struct HeldRadio {
     press: DirectEdge,
+    pressed_ms: u64,
     released: Option<ReleaseTiming>,
     packets: VecDeque<Packet>,
 }
@@ -1437,7 +1441,7 @@ async fn rejected_tx4_fault_cannot_retire_test_capture() {
 
 async fn begin_tagged_radio(
     ctx: &PttEventLoopContext,
-    dispatcher: &PttDispatcher,
+    pressed_ms: u64,
     state: &mut PttMutableState,
     capture: &AudioCapture,
     epochs: &Arc<Epochs>,
@@ -1452,7 +1456,7 @@ async fn begin_tagged_radio(
     let channel = radio.channel_context.clone();
     state.tagged_radio = Some(radio);
     state.partial_epoch = Some((epochs.clone(), edge.id));
-    dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
+    super::press::handle_pressed_at(ctx, edge.slot, state, None, Some(pressed_ms)).await;
     state.partial_epoch = None;
     let Some(session) = &state.active_session else {
         state.tagged_radio = None;
