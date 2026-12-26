@@ -79,14 +79,19 @@ impl AudioResampler {
     }
 
     pub fn process_samples(&mut self, input: &[f32]) -> Vec<i16> {
+        self.process_with_consumption(input).0
+    }
+
+    /// Return PCM and the number of complete source frames consumed.
+    fn process_with_consumption(&mut self, input: &[f32]) -> (Vec<i16>, usize) {
         if input.is_empty() {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
 
         let channels = self.source_channels as usize;
         let frames = input.len() / channels;
         if frames == 0 {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
 
         if let Some(resampler) = self.resampler.as_mut() {
@@ -107,18 +112,15 @@ impl AudioResampler {
                     } else if channel.len() > expected_out {
                         channel.truncate(expected_out);
                     }
-                    output.extend(channel.iter().copied());
+                    output.extend(channel.iter().copied().map(pcm16));
                 }
                 offset += CHUNK_SAMPLES;
             }
 
-            output
+            (output, offset)
         } else {
-            return mono_samples(input, channels).map(pcm16).collect();
+            (mono_samples(input, channels).map(pcm16).collect(), frames)
         }
-        .into_iter()
-        .map(pcm16)
-        .collect()
     }
 }
 
@@ -293,11 +295,11 @@ impl DrainPipeline {
 
         // --- 24 kHz path ---
         self.leftover_24k.extend_from_slice(raw);
-        let resampled = self.resampler_24k.process_samples(&self.leftover_24k);
-        let consumed_frames_24k =
-            (self.leftover_24k.len() / self.channels) / CHUNK_SAMPLES * CHUNK_SAMPLES;
-        let consumed_samples_24k = consumed_frames_24k * self.channels;
-        self.leftover_24k.drain(..consumed_samples_24k);
+        let (resampled, consumed_frames_24k) = self
+            .resampler_24k
+            .process_with_consumption(&self.leftover_24k);
+        self.leftover_24k
+            .drain(..consumed_frames_24k * self.channels);
 
         // Preroll always receives resampled output (move, not clone).
         output.preroll_samples = resampled;
@@ -317,11 +319,11 @@ impl DrainPipeline {
 
         // --- 16 kHz path ---
         self.leftover_16k.extend_from_slice(raw);
-        let resampled_16k = self.resampler_16k.process_samples(&self.leftover_16k);
-        let consumed_frames_16k =
-            (self.leftover_16k.len() / self.channels) / CHUNK_SAMPLES * CHUNK_SAMPLES;
-        let consumed_samples_16k = consumed_frames_16k * self.channels;
-        self.leftover_16k.drain(..consumed_samples_16k);
+        let (resampled_16k, consumed_frames_16k) = self
+            .resampler_16k
+            .process_with_consumption(&self.leftover_16k);
+        self.leftover_16k
+            .drain(..consumed_frames_16k * self.channels);
 
         if ptt_active {
             for &sample in &resampled_16k {
@@ -987,10 +989,19 @@ mod tagged_producer_tests {
         gap.push(TaggedBatch::Samples(7, 1, vec![0.5; CHUNK_SAMPLES]));
         assert!(gap.push(TaggedBatch::Finished(7, true, 1)).is_none());
 
-        let mut tail = TaggedDrain::new(8, 24_000, 1);
+        let mut tail = TaggedDrain::new(8, 24_000, 2);
         tail.push(TaggedBatch::Boundary(8));
-        tail.push(TaggedBatch::Samples(8, 0, vec![0.5; CHUNK_SAMPLES + 1]));
+        tail.push(TaggedBatch::Samples(8, 0, vec![0.5; CHUNK_SAMPLES * 2 + 1]));
         assert!(tail.push(TaggedBatch::Finished(8, true, 1)).is_none());
+    }
+
+    #[test]
+    fn drain_finishes_complete_native_frames_beyond_chunk_boundary() {
+        let mut drain = TaggedDrain::new(8, 24_000, 1);
+        drain.push(TaggedBatch::Boundary(8));
+        drain.push(TaggedBatch::Samples(8, 0, vec![0.5; CHUNK_SAMPLES + 1]));
+        let pcm = drain.push(TaggedBatch::Finished(8, true, 1)).unwrap();
+        assert_eq!(pcm, vec![pcm16(0.5); CHUNK_SAMPLES + 1]);
     }
 
     #[test]
@@ -3304,15 +3315,6 @@ mod tests {
     /// Create a DrainPipeline with identity resamplers (24 kHz → 24 kHz, 16 kHz → 16 kHz).
     /// No actual resampling occurs — input passes through with mono downmix + i16 quantization only.
     /// This isolates carry-over, accumulation, and PTT gating from resampler math.
-    ///
-    /// # Important constraint (C1)
-    /// The identity (bypass) path in `AudioResampler::process_samples()` consumes ALL
-    /// input frames, while the carry-over logic in `process_raw()` only drains
-    /// `CHUNK_SAMPLES`-multiples. With non-chunk-aligned inputs, tail frames would be
-    /// double-processed. **Only use chunk-aligned sample counts with this helper**
-    /// (e.g., multiples of `CHUNK_SAMPLES` mono samples, or `CHUNK_SAMPLES * channels`).
-    /// For non-aligned inputs, use `stereo_48k_pipeline()` which goes through rubato
-    /// and naturally agrees on consumed frame counts.
     fn identity_pipeline(channels: usize) -> DrainPipeline {
         let r24 =
             AudioResampler::new(TARGET_SAMPLE_RATE, channels as u16, TARGET_SAMPLE_RATE).unwrap();
@@ -3535,7 +3537,6 @@ mod tests {
         let mut pipe = identity_pipeline(1);
 
         // CHUNK_SAMPLES mono samples → identity resampler produces CHUNK_SAMPLES output
-        // Note: using chunk-aligned input (480) per identity_pipeline constraint (C1).
         let raw = vec![0.5f32; CHUNK_SAMPLES];
         let out = pipe.process_raw(&raw, true);
 
@@ -3552,6 +3553,52 @@ mod tests {
         assert_eq!(out.chunks_16k[0].len(), CHUNK_SAMPLES_16K);
         let (_, a16) = pipe.acc_lens();
         assert_eq!(a16, 160, "480 - 320 = 160 leftover in 16k accumulator");
+    }
+
+    #[test]
+    fn drain_pipeline_native_split_matches_single_batch() {
+        let raw: Vec<_> = (0..480).map(|i| i as f32 / 480.0).collect();
+        for (rate, pending) in [(24_000, (0, 240)), (16_000, (240, 0))] {
+            let pipeline = || {
+                DrainPipeline::new(
+                    AudioResampler::new(rate, 1, TARGET_SAMPLE_RATE).unwrap(),
+                    AudioResampler::new(rate, 1, 16_000).unwrap(),
+                    1,
+                )
+            };
+            let mut once = pipeline();
+            let expected = once.process_raw(&raw, true);
+
+            let mut split = pipeline();
+            let first = split.process_raw(&raw[..240], true);
+            assert_eq!(split.leftover_lens(), pending);
+            assert!(first.chunks_24k.is_empty() && first.chunks_16k.is_empty());
+            let second = split.process_raw(&raw[240..], true);
+            assert_eq!(
+                [first.preroll_samples, second.preroll_samples].concat(),
+                expected.preroll_samples
+            );
+            assert_eq!(second.chunks_24k, expected.chunks_24k);
+            assert_eq!(second.chunks_16k, expected.chunks_16k);
+            assert_eq!(split.acc_16k_snapshot(), once.acc_16k_snapshot());
+            assert_eq!(split.acc_24k_snapshot(), once.acc_24k_snapshot());
+            assert_eq!(split.leftover_lens(), (0, 0));
+        }
+    }
+
+    #[test]
+    fn drain_pipeline_native_keeps_only_incomplete_stereo_frame_across_ptt_press() {
+        let mut pipe = identity_pipeline(2);
+        let idle = pipe.process_raw(&[-0.5, -0.5, 0.25], false);
+        assert_eq!(idle.preroll_samples, [pcm16(-0.5)]);
+        assert_eq!(pipe.leftover_lens(), (1, 1));
+        assert_eq!(pipe.acc_lens(), (0, 0));
+
+        let active = pipe.process_raw(&[0.75], true);
+        assert_eq!(active.preroll_samples, [pcm16(0.5)]);
+        assert_eq!(pipe.acc_24k_snapshot(), &[pcm16(0.5)]);
+        assert_eq!(pipe.acc_16k_snapshot(), &[pcm16(0.5)]);
+        assert_eq!(pipe.leftover_lens(), (0, 0));
     }
 
     #[test]
