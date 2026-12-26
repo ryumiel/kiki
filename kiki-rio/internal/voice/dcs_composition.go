@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
@@ -63,40 +64,73 @@ func dcsGrokOptions(platform string, lookup func(string) string) (grokOptions, e
 func readDCSGrokOptions(root string) (grokOptions, error) {
 	options := defaultGrokOptions()
 	if !filepath.IsAbs(root) {
-		return options, nil
+		return grokOptions{}, errors.New("Grok profile requires an absolute KIKI_DATA_DIR")
 	}
-	data, err := os.ReadFile(filepath.Join(root, "config", "settings.json"))
-	var settings struct {
-		XAI json.RawMessage `json:"xai"`
+	config := filepath.Join(root, "config")
+	path := filepath.Join(config, "settings.json")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(config, "settings.legacy-recovery.json")); errors.Is(err, os.ErrNotExist) {
+			return options, nil
+		} else if err != nil {
+			return grokOptions{}, fmt.Errorf("check settings recovery: %w", err)
+		}
+		return grokOptions{}, errors.New("settings.json missing: preserve the recovery file and repair settings")
 	}
-	if err != nil || json.Unmarshal(data, &settings) != nil {
+	if err != nil {
+		return grokOptions{}, fmt.Errorf("check settings.json: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return grokOptions{}, errors.New("settings.json must be a regular file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return grokOptions{}, fmt.Errorf("read settings.json: %w", err)
+	}
+	// Integration validates the complete document. Read only the version and
+	// provider options here, failing closed if the file changed after preflight.
+	var settings map[string]json.RawMessage
+	if !utf8.Valid(data) || json.Unmarshal(data, &settings) != nil || settings == nil {
+		return grokOptions{}, errors.New("invalid settings.json")
+	}
+	switch string(settings["version"]) {
+	case "", "1", "2":
+		return grokOptions{}, errors.New("support for v1, v2 and unversioned settings has ended; initialization of v3 settings is required")
+	case "3":
+	default:
+		return grokOptions{}, errors.New("invalid settings.json version: expected v3")
+	}
+	raw, present := settings["xai"]
+	if !present {
 		return options, nil
 	}
 	var xai map[string]json.RawMessage
-	if json.Unmarshal(settings.XAI, &xai) != nil {
-		return options, nil
+	if json.Unmarshal(raw, &xai) != nil || xai == nil {
+		return grokOptions{}, errors.New("invalid settings.json xai options")
 	}
 	var model, voice string
-	if json.Unmarshal(xai["model"], &model) == nil {
-		model = strings.TrimSpace(model)
-		if model != "" && model != "grok-2-realtime" {
-			if !grokModelIdentifier.MatchString(model) {
-				return grokOptions{}, errors.New("invalid xAI model identifier")
-			}
-			options.model = model
-		}
+	if value, present := xai["model"]; present && json.Unmarshal(value, &model) != nil {
+		return grokOptions{}, errors.New("invalid xai.model")
 	}
-	if json.Unmarshal(xai["voice"], &voice) == nil && strings.TrimSpace(voice) != "" {
+	model = strings.TrimSpace(model)
+	if model != "" && model != "grok-2-realtime" {
+		if !grokModelIdentifier.MatchString(model) {
+			return grokOptions{}, errors.New("invalid xAI model identifier")
+		}
+		options.model = model
+	}
+	if value, present := xai["voice"]; present && json.Unmarshal(value, &voice) != nil {
+		return grokOptions{}, errors.New("invalid xai.voice")
+	}
+	if strings.TrimSpace(voice) != "" {
 		options.voice = strings.TrimSpace(voice)
 	}
 	if value, present := xai["reasoning_effort"]; present {
-		var reasoning *string
-		if json.Unmarshal(value, &reasoning) != nil || (reasoning != nil && *reasoning != "high" && *reasoning != "none") {
+		var reasoning string
+		if json.Unmarshal(value, &reasoning) != nil || (reasoning != "high" && reasoning != "none") {
 			return grokOptions{}, errors.New("invalid xai.reasoning_effort: expected high or none")
 		}
-		if reasoning != nil {
-			options.reasoning = *reasoning
-		}
+		options.reasoning = reasoning
 	}
 	return options, nil
 }
