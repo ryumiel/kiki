@@ -37,11 +37,9 @@ environment explicitly.
    temporary actions remain disabled until isolated leases are bound.
 
 5. **Tauri commands follow the `State<'_, T>` access pattern.**
-   All Tauri commands that access shared state use `State<'_, T>` parameters. Commands are
-   registered in `tauri::generate_handler![]` at `crates/kiki-desktop/src/main.rs`. The
-   `VrOverlayHandle` (for VR preview) is stored in Tauri managed state so the
-   `update_vr_preview` command in `crates/kiki-desktop/src/commands/vr.rs` can reach it without
-   a Core HTTP roundtrip.
+   [Desktop runtime commands](desktop_app.rs) use `tauri::generate_handler![]`.
+   [Settings VR previews](../../../docs/arch/vr-system.md#9-vr-preview-and-config)
+   use temporary settings sessions for unsaved drafts.
 
 6. **Process supervision uses Windows Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.**
    `crates/kiki-runtime/src/supervisor/process.rs` implements `ProcessManager`, re-exported to the

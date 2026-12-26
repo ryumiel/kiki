@@ -101,38 +101,6 @@ pub fn stop_preview(state: State<'_, PreviewProcess>) -> Result<(), DesktopComma
     Ok(())
 }
 
-#[cfg(windows)]
-#[tauri::command]
-pub fn update_vr_preview(
-    state: crate::RuntimeState,
-    settings: kiki_vr::VrSettings,
-) -> Result<(), DesktopCommandError> {
-    state
-        .wiring
-        .with_application_vr(|vr| {
-            vr.send(kiki_vr::handle::VrCommand::UpdateSettings(settings))
-                .map_err(|error| {
-                    DesktopCommandError::state(
-                        DesktopErrorCode::SendVrSettings,
-                        format!("Failed to send VR settings: {error}"),
-                    )
-                })
-        })
-        .ok_or_else(|| {
-            DesktopCommandError::state(DesktopErrorCode::SendVrSettings, "VR is retiring")
-        })?
-}
-
-#[cfg(not(windows))]
-#[tauri::command]
-pub fn update_vr_preview(settings: kiki_vr::VrSettings) -> Result<(), DesktopCommandError> {
-    let _ = settings;
-    Err(DesktopCommandError::platform(
-        DesktopErrorCode::VrOverlayNotSupported,
-        "VR overlay is only supported on Windows",
-    ))
-}
-
 // ── Profile commands ────────────────────────────────────────────
 
 /// List all available VR overlay profiles.

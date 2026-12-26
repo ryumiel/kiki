@@ -664,7 +664,6 @@ fn run_product_with_runtime(
                 settings::configuration_credential_remove,
                 commands::vr::launch_preview,
                 commands::vr::stop_preview,
-                commands::vr::update_vr_preview,
                 commands::vr::list_vr_profiles,
                 commands::vr::get_active_vr_profile,
                 commands::vr::apply_vr_profile,

@@ -2428,7 +2428,6 @@ mod tests {
             "set_ptt_binding",
             "set_output_device",
             "set_lane_volume",
-            "update_vr_preview",
             "get_core_state",
             "start_audio_capture",
             "simulate_ptt",

@@ -57,10 +57,6 @@ export interface VrSettings {
 
 // ── Commands ───────────────────────────────────────────────────────────────
 
-export async function updateVrPreview(settings: VrSettings): Promise<void> {
-  await invoke("update_vr_preview", { settings });
-}
-
 export async function launchPreview(): Promise<void> {
   await invoke("launch_preview");
 }
