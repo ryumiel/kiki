@@ -7,7 +7,8 @@ use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
 use kiki_speech::ptt_dispatcher::PttDispatcher;
 use kiki_speech::{ptt_dispatcher::DispatchOutcome, RecognitionResult};
 
-use std::time::Instant;
+use std::time::Duration;
+use tokio::time::Instant;
 
 use super::context::resolve_release_radio_context;
 use super::session::{
@@ -93,13 +94,44 @@ fn emit_voice_session_channel_events(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ReleaseTiming {
+    pub(super) start: Instant,
+    ptt_end_ms: u64,
+    drained: Option<Duration>,
+}
+
+impl ReleaseTiming {
+    pub(super) fn now() -> Self {
+        Self {
+            start: Instant::now(),
+            ptt_end_ms: utc_timestamp_epoch_ms(),
+            drained: None,
+        }
+    }
+
+    pub(super) fn mark_drained(&mut self) -> Duration {
+        *self.drained.get_or_insert_with(|| self.start.elapsed())
+    }
+}
+
 pub(crate) async fn handle_released(
     ctx: &PttEventLoopContext,
     dispatcher: &PttDispatcher,
     channel: PttTxSlot,
     state: &mut PttMutableState,
 ) {
-    let release_start = Instant::now();
+    handle_released_at(ctx, dispatcher, channel, state, ReleaseTiming::now()).await;
+}
+
+pub(super) async fn handle_released_at(
+    ctx: &PttEventLoopContext,
+    dispatcher: &PttDispatcher,
+    channel: PttTxSlot,
+    state: &mut PttMutableState,
+    mut timing: ReleaseTiming,
+) {
+    let release_start = timing.start;
 
     if state.claimed_channel().is_some_and(|slot| slot != channel) {
         return;
@@ -110,7 +142,7 @@ pub(crate) async fn handle_released(
         abort_all_session_tasks(session);
     }
 
-    let ptt_end_ms = utc_timestamp_epoch_ms();
+    let ptt_end_ms = timing.ptt_end_ms;
     log::info!(
         "[{}] PTT Released: begin channel={:?}",
         utc_timestamp_ms(),
@@ -127,7 +159,8 @@ pub(crate) async fn handle_released(
         }
     }
 
-    let t0 = release_start.elapsed();
+    // Tagged input already drained its audio before requesting recognition.
+    let t0 = timing.mark_drained();
 
     if state.active_session.is_none() {
         log::warn!(
@@ -516,6 +549,37 @@ mod tests {
         let events = handles.event_sink.events();
         assert_eq!(events.len(), 7);
         assert_eq!(events[6].1["kind"], "recognition_final");
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    #[tokio::test(start_paused = true)]
+    async fn tagged_release_counts_drain_and_finalization_once() {
+        let (ctx, handles) = make_test_context();
+        setup_comms_for_jester(&ctx).await;
+        let dispatcher = make_dispatcher(&ctx);
+        let mut state = PttMutableState::default();
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
+
+        let mut timing = ReleaseTiming::now();
+        timing.ptt_end_ms = 12345;
+        tokio::time::advance(Duration::from_millis(15)).await;
+        timing.mark_drained();
+        tokio::time::advance(Duration::from_millis(190)).await;
+        state.tagged_release = Some((RecognitionResult::Fallback, false));
+        handle_released_at(&ctx, &dispatcher, PttTxSlot::TX1, &mut state, timing).await;
+
+        assert_eq!(
+            timing.start.elapsed() - timing.mark_drained(),
+            Duration::from_millis(190)
+        );
+        let events = handles.event_sink.events();
+        let (_, end) = events
+            .iter()
+            .find(|(_, payload)| payload["kind"] == "ptt_session_end")
+            .unwrap();
+        assert_eq!(end["ptt_end_ms"], 12345);
+        assert_eq!(end["release_to_completion_ms"], 205);
+        assert_eq!(end["latency_budget_exceeded"], true);
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -42,7 +42,7 @@ use kiki_speech::{FallbackRequest, RecipientClass, RecognitionResult};
 use super::super::handler::{DirectEdge, PttHandler};
 use super::feedback::emit_press_error_feedback;
 use super::local_start::{LocalStartRecognizer, StartAssessment};
-use super::release::emit_session_end;
+use super::release::{emit_session_end, handle_released_at, ReleaseTiming};
 use super::session::{abort_all_session_tasks, mark_released, try_mark_timeout};
 use super::{
     dispatch_event, PttDispatcher, PttEvent, PttEventLoopContext, PttMutableState, PttTxSlot,
@@ -368,11 +368,9 @@ async fn run_selected(
                 let drained = input.capture.local_audio_queue_is_empty();
                 if active.capture.tagged.timed_out()
                     || (!drained
-                        && active
-                            .capture
-                            .tagged
-                            .released
-                            .is_some_and(|released| released.elapsed() >= Duration::from_secs(2)))
+                        && active.capture.tagged.released.is_some_and(|released| {
+                            released.start.elapsed() >= Duration::from_secs(2)
+                        }))
                 {
                     input.epochs.publish_retirement(epoch);
                 }
@@ -383,7 +381,9 @@ async fn run_selected(
                 } else if active.capture.tagged.ready() && drained {
                     active.release_requested = true;
                     let speech = ctx.speech_handle.clone();
-                    radio_release = Some(Box::pin(async move { speech.release().await }));
+                    let mut timing = active.capture.tagged.released.expect("ready radio release");
+                    timing.mark_drained();
+                    radio_release = Some(Box::pin(async move { (speech.release().await, timing) }));
                 }
             }
         }
@@ -757,8 +757,9 @@ async fn run_selected(
                         }
                     }
                 } else if edge.release || edge.forced {
+                    let timing = ReleaseTiming::now();
                     if let Some(capture) = idle_capture.as_mut().filter(|capture| capture.tagged.epoch == edge.id) {
-                        capture.tagged.released = Some(tokio::time::Instant::now());
+                        capture.tagged.released = Some(timing);
                         #[cfg(windows)]
                         if let Some(trace) = peer.as_mut().and_then(Peer::voice_trace) {
                             trace.idle_capture("release", capture.trace_frames.unwrap_or(0), &capture.pcm);
@@ -771,7 +772,7 @@ async fn run_selected(
                         pending.release = Some(edge.clone());
                     }
                     if let Some(held) = held_radio.as_mut().filter(|held| held.press.id == edge.id) {
-                        held.released = Some(tokio::time::Instant::now());
+                        held.released.get_or_insert(timing);
                     }
                     if radio.as_ref().is_some_and(|radio| radio.capture.tagged.epoch == edge.id) {
                         if radio_release.is_none() && (edge.forced || input.epochs.faulted(edge.id)) {
@@ -782,7 +783,7 @@ async fn run_selected(
                             if let Some(session) = &state.active_session {
                                 abort_all_session_tasks(session);
                             }
-                            active.capture.tagged.released = Some(tokio::time::Instant::now());
+                            active.capture.tagged.released.get_or_insert(timing);
                         }
                     }
                     if local == Some(edge.id) {
@@ -929,7 +930,7 @@ async fn run_selected(
                     input.fallback = None;
                 }
             }
-            result = async { radio_release.as_mut().expect("radio release").await }, if radio_release.is_some() => {
+            (result, timing) = async { radio_release.as_mut().expect("radio release").await }, if radio_release.is_some() => {
                 radio_release = None;
                 let mut released = radio.take().expect("releasing radio capture");
                 let timed_out = speech_terminal.borrow().as_ref().is_some_and(|terminal| {
@@ -954,7 +955,7 @@ async fn run_selected(
                     && released.route.is_some()
                     && released.route == peer.as_ref().and_then(|peer| peer.radio_route(epoch));
                 state.tagged_release = Some((result, fallback));
-                dispatch_event(ctx, dispatcher, PttEvent::Released(released.slot), state, None).await;
+                handle_released_at(ctx, dispatcher, released.slot, state, timing).await;
                 if fallback && ctx.ptt_handler.latest_direct_epoch() == epoch {
                     let offered = match (released.route, released.fallback_class, peer.as_mut()) {
                         (Some((generation, operation)), Some(class), Some(peer)) => {
@@ -1215,7 +1216,7 @@ struct Capture {
 struct TaggedCapture {
     epoch: u64,
     producer: u64,
-    released: Option<tokio::time::Instant>,
+    released: Option<ReleaseTiming>,
     finished: bool,
     drain: Option<Pcm>,
 }
@@ -1239,7 +1240,7 @@ impl TaggedCapture {
         !self.finished
             && self
                 .released
-                .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
+                .is_some_and(|t| t.start.elapsed() >= Duration::from_secs(1))
     }
 
     fn consume(
@@ -1378,7 +1379,7 @@ impl RadioCapture {
 
 struct HeldRadio {
     press: DirectEdge,
-    released: Option<tokio::time::Instant>,
+    released: Option<ReleaseTiming>,
     packets: VecDeque<Packet>,
 }
 
@@ -1506,7 +1507,7 @@ fn associate_fallback(
 }
 
 type PendingStartRecognition = Pin<Box<dyn Future<Output = (u64, u64, StartAssessment)> + Send>>;
-type PendingRadioRelease = Pin<Box<dyn Future<Output = RecognitionResult> + Send>>;
+type PendingRadioRelease = Pin<Box<dyn Future<Output = (RecognitionResult, ReleaseTiming)> + Send>>;
 struct Pcm {
     sequence: u64,
     resampler: TaggedAudioResampler,
@@ -2412,7 +2413,7 @@ impl Peer {
             .filter(|c| c.press.edge == edge.id && c.tagged.released.is_none())
         {
             crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, false);
-            capture.tagged.released = Some(tokio::time::Instant::now());
+            capture.tagged.released = Some(ReleaseTiming::now());
         }
         self.finish();
     }
