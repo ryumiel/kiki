@@ -161,7 +161,6 @@ pub struct VerifiedCoreRelay {
     local: Box<LocalSource>,
     projector: activity::Projector,
     gate: CoreRelayWriteGate<PinnedWriter>,
-    publish_activity_definition: bool,
     world_enabled: bool,
     rio_timers: bool,
     world: Option<world_model::Publisher>,
@@ -279,37 +278,17 @@ impl VerifiedCoreRelay {
         hello: &Value,
         store: impl FnOnce() -> Option<FlightNoteStore>,
     ) {
-        self.publish_activity_definition =
+        let negotiated = |id: &str| {
             hello["optional_features"]
                 .as_array()
-                .is_some_and(|features| {
-                    features.iter().any(|feature| feature == ACTIVITY_FEATURE)
-                        && features.iter().any(|feature| {
-                            feature == kiki_desktop_contracts::activity::MODULE_FEATURE
-                        })
-                });
-        self.world_enabled = self.publish_activity_definition
-            && hello["optional_features"]
-                .as_array()
-                .is_some_and(|features| features.iter().any(|v| v == FEATURE))
-            && hello["optional_features"]
-                .as_array()
-                .is_some_and(|features| features.iter().any(|v| v == WORLD_FEATURE));
-        self.rio_timers = self.world_enabled
-            && hello["optional_features"]
-                .as_array()
-                .is_some_and(|features| features.iter().any(|v| v == TIMER_FEATURE));
+                .is_some_and(|features| features.iter().any(|v| v == id))
+        };
+        self.world_enabled = negotiated(WORLD_FEATURE);
+        self.rio_timers = self.world_enabled && negotiated(TIMER_FEATURE);
         self.world = None;
-        if self.publish_activity_definition
-            && hello["optional_features"]
-                .as_array()
-                .is_some_and(|features| features.iter().any(|feature| feature == NOTICE_FEATURE))
-        {
+        if negotiated(NOTICE_FEATURE) {
             let mut delivery = RecordDelivery::default();
-            if hello["optional_features"]
-                .as_array()
-                .is_some_and(|features| features.iter().any(|feature| feature == RECORDS_FEATURE))
-            {
+            if negotiated(RECORDS_FEATURE) {
                 delivery.enable_records(records::Records::new(store()));
             }
             self.record_delivery = Some(delivery);
@@ -404,7 +383,6 @@ impl VerifiedCoreRelay {
             local: Box::new(local),
             projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
-            publish_activity_definition: false,
             world_enabled: false,
             rio_timers: false,
             world: None,
@@ -698,12 +676,9 @@ impl VerifiedCoreRelay {
             &local.observation.mission,
             &local.observation.validity,
         )?;
-        let mut frame = self.projector.publication(
-            stamp,
-            &local.observation.mission,
-            &local.capabilities,
-            self.publish_activity_definition,
-        );
+        let mut frame =
+            self.projector
+                .publication(stamp, &local.observation.mission, &local.capabilities);
         if let Some(raw) = std::env::var_os("KIKI_DCS_INSTRUCTION_REFS") {
             attach_instruction_refs(&mut frame, &raw)?;
         }
@@ -1295,7 +1270,6 @@ mod tests {
         let world = Arc::new(RwLock::new(model));
         let runtime = Arc::new(RwLock::new(core));
         let mut relay = VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
-        relay.publish_activity_definition = true;
         relay.world_enabled = true;
         let first = relay.refresh("conversation", || Some(1)).unwrap().unwrap();
         assert_eq!(first["world_model"]["player"], "unavailable");
@@ -1838,7 +1812,6 @@ mod tests {
         let world = Arc::new(RwLock::new(model));
         let runtime = Arc::new(RwLock::new(core));
         let mut relay = VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
-        relay.publish_activity_definition = true;
         relay.world_enabled = true;
         relay.refresh("conversation", || Some(1)).unwrap().unwrap();
 
@@ -2031,7 +2004,6 @@ mod tests {
         let observed = source.clone();
         let mut relay =
             VerifiedCoreRelay::from_source(move || Some(observed.lock().unwrap().clone()));
-        relay.publish_activity_definition = true;
         relay.record_delivery = Some(RecordDelivery::default());
         relay
             .record_delivery
@@ -2461,7 +2433,6 @@ mod tests {
         let observed = source.clone();
         let mut relay =
             VerifiedCoreRelay::from_source(move || Some(observed.lock().unwrap().clone()));
-        relay.publish_activity_definition = true;
         relay.record_delivery = Some(RecordDelivery::default());
         relay.world_enabled = condition || timer;
         relay.rio_timers = timer;
@@ -2580,19 +2551,6 @@ mod tests {
         let receipt = store.import(&file).unwrap();
         store.activate(&receipt).unwrap();
         store
-    }
-
-    #[test]
-    fn old_rio_keeps_legacy_core_publication_even_with_client_activities() {
-        let mut relay = relay_fixture("original", Arc::new(std::sync::atomic::AtomicUsize::new(0)));
-        relay.negotiate_activity_definition(&json!({"optional_features": [
-            FEATURE, kiki_desktop_contracts::activity::MODULE_FEATURE
-        ]}));
-        let publication = relay
-            .refresh("0123456789abcdef0123456789abcdef", || Some(1))
-            .unwrap()
-            .unwrap();
-        assert!(publication.get("activity_definition").is_none());
     }
 
     #[test]

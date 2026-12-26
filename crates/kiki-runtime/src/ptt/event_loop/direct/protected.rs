@@ -1930,11 +1930,23 @@ mod tests {
             writes.clone(),
         )))));
         assert!(peer.offers_core_relay());
-        let old = json!({"optional_features":[FEATURE, MODULE_FEATURE, ACTIVITY_FEATURE, NOTICE_FEATURE]});
-        assert_eq!(
-            peer.confirm_core_relay(&old).unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
+        for missing in [
+            MODULE_FEATURE,
+            ACTIVITY_FEATURE,
+            NOTICE_FEATURE,
+            RECORDS_FEATURE,
+        ] {
+            let mut incomplete = hello.clone();
+            incomplete["optional_features"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|feature| feature != missing);
+            assert_eq!(
+                peer.confirm_core_relay(&incomplete).unwrap_err().kind(),
+                io::ErrorKind::Unsupported,
+                "missing {missing}"
+            );
+        }
         peer.confirm_core_relay(&hello).unwrap();
         assert!(peer.refresh_core_relay(true, || Some(4)).unwrap().is_none());
         const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";

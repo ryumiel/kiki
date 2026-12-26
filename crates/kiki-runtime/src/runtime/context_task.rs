@@ -1142,7 +1142,14 @@ mod tests {
             serde_json::from_str(include_str!("../../../../test-data/core-clock-replay.json"))
                 .unwrap();
         // Keep runtime-generated identities, including all repeated references.
+        assert_ne!(
+            first["activity_definition"]["definition_revision"],
+            ended["activity_definition"]["definition_revision"]
+        );
         for (key, frame) in [("publication", &first), ("ended", &ended)] {
+            let revision = &frame["activity_definition"]["definition_revision"];
+            uuid::Uuid::parse_str(revision.as_str().unwrap()).unwrap();
+            expected[key]["activity_definition"]["definition_revision"] = revision.clone();
             expected[key]["source_instance_id"] = frame["source_instance_id"].clone();
             expected[key]["context_scope_id"] = frame["context_scope_id"].clone();
             assert!(frame["observation_revision"].is_string());

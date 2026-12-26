@@ -661,9 +661,10 @@ uses the accepted native contract. Desktop behavior and joined physical
 qualification remain separately owned requirements. The normal DCS
 composition remains available; no DCS implementation relocation is required.
 
-Protected peers negotiate device publication (`device-capabilities/2`),
-Core relay (`scoped-relay/1`) and activity selection (`activity-selection/2`)
-independently. The Core envelope name `core_relay_publish_v2` identifies
+Protected peers can negotiate activity selection (`activity-selection/2`)
+independently of Core relay (`scoped-relay/1`). A realtime relay also requires
+device publication (`device-capabilities/2`) and the Core activity profile.
+The Core envelope name `core_relay_publish_v2` identifies
 the message shape. A provider can implement a new tool and publish its complete catalog on the
 existing connection. Rio accepts the tools and their context together. New
 tool names and arguments within the negotiated schema require no Rio rebuild

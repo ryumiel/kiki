@@ -267,24 +267,21 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	case coreRelayAlertObservation, coreRelayTimerElapsed:
 		return errWire
 	case coreRelayPublish:
-		definition, hasDefinition := m["activity_definition"].(object)
+		raw, _ := m["activity_definition"].(object)
+		definition, valid := decodeDefinition(raw, 8192)
 		moduleTools, hasModuleTools := m["module_capabilities"].([]any)
-		activity := relay.payload.DefaultActivity
-		if hasDefinition {
-			activity, _ = definition["activity_id"].(string)
-		}
+		activity := definition.id
 		selected := s.activities.selection
-		if c.invalidCapabilityBody || activity == "" || legacyConditionPublication(m) ||
+		if c.invalidCapabilityBody || !valid || legacyConditionPublication(m) ||
 			c.world != nil && !slices.Contains(p.activityFeatures, worldFeature) ||
 			selected.HasCore() && selected.Core == relay.binding && selected.ID != activity ||
 			hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
-			hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) ||
+			!slices.Contains(p.activityFeatures, coreActivityFeature) ||
 			hasModuleToolMetadata(moduleTools) && !relay.ownsFlightRecords {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
 		}
 		if selected.HasCore() && selected.Core == relay.binding {
-			proposed, _ := decodeDefinition(definition, 8192)
-			if !s.sameInstructions(proposed.refs) {
+			if !s.sameInstructions(definition.refs) {
 				return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
 			}
 		}
@@ -311,13 +308,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.clockMapping = nil
 			relay.conditionDefinition = nil
 			relay.receipt = nil
-			if !hasDefinition {
-				relay.definition.id = relay.payload.DefaultActivity
-			} else {
-				relay.definition, _ = decodeDefinition(definition, 8192)
-				if err := s.memory.DesignateFor(p.designationOwner(), relay.definition.id, relay.definition.refs); err != nil {
-					return err
-				}
+			relay.definition = definition
+			if err := s.memory.DesignateFor(p.designationOwner(), definition.id, definition.refs); err != nil {
+				return err
 			}
 			relay.context, _ = m["context"].(object)
 			relay.capabilities, _ = relay.payload.descriptors(m["capabilities"].([]any), true)
@@ -335,7 +328,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 				if s.config.mapMissionClock != nil {
 					relay.clockMapping = s.config.mapMissionClock(scope)
 				}
-				if activity == "dcs" && hasDefinition && supportsConditions(c.world) {
+				if activity == "dcs" && supportsConditions(c.world) {
 					relay.conditionDefinition = c.world
 				}
 			}

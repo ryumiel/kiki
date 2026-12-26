@@ -86,12 +86,12 @@ func TestSharedRelayForwardsStructuredSelectors(t *testing.T) {
 		return nil
 	}}
 	service.peers[peer] = struct{}{}
-	service.admitCoreRelay(peer)
+	negotiateFixtureRelay(t, service, peer)
 	peer.hello = true
 	tools := coremodule.ReadToolDescriptors[1:]
 	descriptors := []any{object{"id": "query_cockpit", "readOnly": true, "tool": tools[0]}}
 	message := object{
-		"type": coreRelayPublish, "context": object{}, "request_id": 1, "core_instance_id": "fixture",
+		"type": coreRelayPublish, "activity_definition": fixtureRelayDefinition(), "context": object{}, "request_id": 1, "core_instance_id": "fixture",
 		"capabilities": descriptors, "mission_state": object{"status": "current", "binding": object{
 			"core_instance_id": "fixture", "mission_id": "mission", "generation": float64(1), "player_revision": float64(1),
 		}},

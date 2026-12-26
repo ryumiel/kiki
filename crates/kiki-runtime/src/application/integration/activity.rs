@@ -84,7 +84,6 @@ impl Projector {
         mut stamp: Value,
         observation: &MissionObservation,
         catalog: &Value,
-        registered: bool,
     ) -> Value {
         let binding = observation.binding();
         stamp["source_instance_id"] = json!(self.source);
@@ -102,26 +101,23 @@ impl Projector {
         } else {
             json!([])
         };
-        let mut publication = stamp;
-        if registered {
-            let policy = CORE_INTERACTION.trim_end().replace("\r\n", "\n");
-            let mut instructions = format!(
-                "{policy}\nUse the simulator clock for mission or unspecified time. Use qualified ownship state for flight or unspecified status when offered. If a source is unavailable, say the readings are unavailable."
-            );
-            let preferences = &self.preferences;
-            if !preferences.user_profile.is_empty() || !preferences.ai_persona.is_empty() {
-                instructions.push_str("\nUser profile (data): ");
-                instructions.push_str(&preferences.user_profile);
-                instructions.push_str("\nAssistant persona (style only): ");
-                instructions.push_str(&preferences.ai_persona);
-            }
-            publication["activity_definition"] = json!({
-                "activity_id": "dcs", "execution_profile":"scoped-relay/1",
-                "definition_revision": uuid::Uuid::new_v4().simple().to_string(),
-                "instructions": instructions
-            });
+        let policy = CORE_INTERACTION.trim_end().replace("\r\n", "\n");
+        let mut instructions = format!(
+            "{policy}\nUse the simulator clock for mission or unspecified time. Use qualified ownship state for flight or unspecified status when offered. If a source is unavailable, say the readings are unavailable."
+        );
+        let preferences = &self.preferences;
+        if !preferences.user_profile.is_empty() || !preferences.ai_persona.is_empty() {
+            instructions.push_str("\nUser profile (data): ");
+            instructions.push_str(&preferences.user_profile);
+            instructions.push_str("\nAssistant persona (style only): ");
+            instructions.push_str(&preferences.ai_persona);
         }
-        publication
+        stamp["activity_definition"] = json!({
+            "activity_id": "dcs", "execution_profile":"scoped-relay/1",
+            "definition_revision": uuid::Uuid::new_v4().simple().to_string(),
+            "instructions": instructions
+        });
+        stamp
     }
 }
 
@@ -138,9 +134,9 @@ mod tests {
             ai_persona: "b".repeat(2048),
         });
         let stamp = projector.accept("source", &state, &json!({})).unwrap();
-        let first = projector.publication(stamp.clone(), &state, &json!([]), true);
+        let first = projector.publication(stamp.clone(), &state, &json!([]));
         projector.set_preferences(Default::default());
-        let second = projector.publication(stamp, &state, &json!([]), true);
+        let second = projector.publication(stamp, &state, &json!([]));
         let text = first["activity_definition"]["instructions"]
             .as_str()
             .unwrap();
@@ -173,7 +169,7 @@ mod tests {
             .accept("owner", &MissionObservation::NoMission, &json!({}))
             .unwrap();
         assert_eq!(
-            projector.publication(initial, &MissionObservation::NoMission, &json!([]), true)
+            projector.publication(initial, &MissionObservation::NoMission, &json!([]))
                 ["availability"],
             "unavailable"
         );
