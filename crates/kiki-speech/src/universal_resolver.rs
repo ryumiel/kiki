@@ -122,28 +122,28 @@ impl UniversalResolver {
         let resolved_class = if group {
             cmd.audience = Some(kiki_core::routing::CommAudience::OwnFlight);
             RecipientClass::Flight
-        } else {
-            let numbered_class =
-                if let (Some(base), Some(number)) = (token, cmd.recipient_suffix.as_ref()) {
-                    let mut matches = cfg.session_contacts.iter().filter_map(|(name, category)| {
-                        let contact = crate::callsign::normalize_callsign(name);
-                        if contact.base_token == base && contact.suffix.as_ref() == Some(number) {
-                            RecipientClass::from_category(category)
-                        } else {
-                            None
-                        }
-                    });
-                    let first = matches.next();
-                    if matches.any(|class| Some(class) != first) {
-                        return UniversalResolveResult::NoMatch;
-                    }
-                    first
-                } else {
-                    None
-                };
-            numbered_class
-                .or_else(|| token.and_then(|tok| self.recipient_resolver.resolve(tok)))
+        } else if let Some(base) = token {
+            let mut matches = cfg.session_contacts.iter().filter_map(|(name, category)| {
+                let contact = crate::callsign::normalize_callsign(name);
+                if contact.base_token != base {
+                    return None;
+                }
+                let class = RecipientClass::from_category(category)?;
+                match &cmd.recipient_suffix {
+                    Some(number) => (contact.suffix.as_ref() == Some(number)).then_some(class),
+                    // Ground crew use injected role tokens in the session grammar.
+                    None => (class != RecipientClass::GroundCrew).then_some(class),
+                }
+            });
+            let first = matches.next();
+            if matches.any(|class| Some(class) != first) {
+                return UniversalResolveResult::NoMatch;
+            }
+            first
+                .or_else(|| self.recipient_resolver.resolve(base))
                 .unwrap_or(fallback_class)
+        } else {
+            fallback_class
         };
 
         if !valid_sender(resolved_class, &cmd, player.as_ref()) {

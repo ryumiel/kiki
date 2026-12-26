@@ -426,6 +426,77 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_tanker_base_and_number_resolve_against_the_session_grammar() {
+        use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+
+        let catalog = Arc::new(IntentCatalog::load_default().unwrap());
+        let gm = GrammarManager::new(catalog.clone());
+        let resolver = UniversalResolver::new(test_resolver(), catalog);
+        let recipients = resolver.recipient_resolver();
+        assert_eq!(recipients.resolve("kestrel"), None);
+        let mut ctx = RadioContext {
+            recipient: None,
+            recipient_category: None,
+            recipients_on_frequency: vec![
+                ("Magic11".into(), "AWACS".into()),
+                ("Kestrel21".into(), "Tanker".into()),
+            ],
+            ..parked_f14_atc_context()
+        };
+        let session = |ctx: &RadioContext| {
+            build_radio_session_start_config(ctx, &gm, &recipients.all_tokens(), recipients)
+                .unwrap()
+        };
+        let resolve = |config: &RadioSessionStartConfig, phrase: &str| {
+            resolver.resolve(
+                phrase,
+                config.fallback_class,
+                Some(config.parser_config.clone()),
+                &gm,
+                config.require_explicit_recipient,
+            )
+        };
+        let config = session(&ctx);
+        assert_eq!(config.fallback_class, RecipientClass::AWACS);
+        for phrase in ["kestrel abort refuel", "kestrel two one abort refuel"] {
+            assert!(
+                config.grammar_phrases.iter().any(|p| p == phrase),
+                "{phrase}"
+            );
+            let result = resolve(&config, phrase);
+            assert!(
+                matches!(
+                    &result,
+                    UniversalResolveResult::Resolved {
+                        intent_id,
+                        resolved_class: RecipientClass::Tanker,
+                        ..
+                    } if intent_id == "COMMS.TANKER_ABORT_REFUEL"
+                ),
+                "{phrase}: {result:?}"
+            );
+        }
+
+        // A shared base needs a distinguishing number regardless of roster order.
+        ctx.recipients_on_frequency[0].0 = "Kestrel11".into();
+        for _ in 0..2 {
+            let config = session(&ctx);
+            assert_eq!(
+                resolve(&config, "kestrel abort refuel"),
+                UniversalResolveResult::NoMatch
+            );
+            assert!(matches!(
+                resolve(&config, "kestrel two one abort refuel"),
+                UniversalResolveResult::Resolved {
+                    resolved_class: RecipientClass::Tanker,
+                    ..
+                }
+            ));
+            ctx.recipients_on_frequency.reverse();
+        }
+    }
+
+    #[test]
     fn shared_tanker_and_player_callsign_routes_by_message() {
         use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
         let catalog = Arc::new(IntentCatalog::load_default().unwrap());
