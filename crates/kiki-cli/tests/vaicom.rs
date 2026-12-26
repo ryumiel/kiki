@@ -26,6 +26,7 @@ fn standalone_commands_report_core_conflict() {
                     Err(err) => panic!("health listener failed: {err}"),
                 }
             };
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
