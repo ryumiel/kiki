@@ -123,7 +123,7 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 		cfg.fixtureMemory = r
 		cfg.clientPolicy = true
 		if standalone {
-			cfg.requiredActivity = LegacyTrainingActivity
+			cfg.requiredActivity = ReservedTrainingActivity
 		}
 		speech := activityOwnerFixtureConfig().activitySpeech
 		cfg.activitySpeech = func(ctx context.Context, text string, slow bool) ([]byte, error) {
@@ -274,8 +274,8 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 	if !standalone {
 		a = attachOwnerFixture(t, f.ln, false)
 	}
-	a.answer(a.request("register", object{"activity_id": LegacyTrainingActivity, "driven": true, "instructions": "invalid owner", "capability_ids": []string{}, "publication_id": a.publication}), "unavailable")
-	a.send(object{"type": activityRequest, "request_id": 20, "op": "start", "activity": LegacyTrainingActivity, "conversation_id": a.conversation, "activity_revision": "0"})
+	a.answer(a.request("register", object{"activity_id": ReservedTrainingActivity, "driven": true, "instructions": "invalid owner", "capability_ids": []string{}, "publication_id": a.publication}), "unavailable")
+	a.send(object{"type": activityRequest, "request_id": 20, "op": "start", "activity": ReservedTrainingActivity, "conversation_id": a.conversation, "activity_revision": "0"})
 	if reply := a.until("activity_reply", nil); reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
@@ -352,7 +352,7 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 	if public.Load() != 24 || saves.Load() != 2 {
 		t.Fatal(public.Load(), saves.Load())
 	}
-	p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+	p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": ReservedTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 	if reply := p.until("activity_reply", nil); reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
@@ -484,7 +484,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(cfg *serviceConfig) {
 		if standalone {
-			cfg.requiredActivity = LegacyTrainingActivity
+			cfg.requiredActivity = ReservedTrainingActivity
 		}
 		if intent == "mixed-read" || intent == "withdraw" || intent == "handoff" {
 			cfg.beforeActivityPCM = func() {
@@ -955,7 +955,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 	}, realtimeTestTransport{eventDriven: true})
 	p := attachOwnerFixture(t, f.ln, false)
-	p.send(object{"type": activityRequest, "request_id": 20, "op": "start", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "0"})
+	p.send(object{"type": activityRequest, "request_id": 20, "op": "start", "activity": ReservedTrainingActivity, "conversation_id": p.conversation, "activity_revision": "0"})
 	p.until("activity_reply", object{"result": "ok"})
 	p.send(object{"type": "media_ready", "request_id": 100, "ready": true})
 	p.until("reply", object{"request_id": float64(100), "result": "ok"})
@@ -1004,7 +1004,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		send(3, "review")
 		waitForFrontendSignal(t, queued, "review explanation")
 		for i, action := range []string{"end", "start"} {
-			p.send(object{"type": activityRequest, "request_id": 180 + i, "op": action, "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": strconv.Itoa(1 + i)})
+			p.send(object{"type": activityRequest, "request_id": 180 + i, "op": action, "activity": ReservedTrainingActivity, "conversation_id": p.conversation, "activity_revision": strconv.Itoa(1 + i)})
 			p.untilWithout("activity_reply", object{"result": "ok"}, "output_audio")
 		}
 		close(release)
@@ -1025,7 +1025,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		waitForFrontendSignal(t, queued, "missing replay open")
 		switch intent {
 		case "open-cancel":
-			p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+			p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": ReservedTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 			p.untilWithout("activity_reply", object{"result": "ok"}, "output_audio")
 			close(release)
 			return
@@ -1104,7 +1104,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			play()
 		}
 		for i, action := range []string{"end", "start"} {
-			p.send(object{"type": activityRequest, "request_id": 120 + i, "op": action, "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": strconv.Itoa(1 + i)})
+			p.send(object{"type": activityRequest, "request_id": 120 + i, "op": action, "activity": ReservedTrainingActivity, "conversation_id": p.conversation, "activity_revision": strconv.Itoa(1 + i)})
 			p.until("activity_reply", object{"result": "ok"})
 		}
 		send(9, "brief")
@@ -1170,7 +1170,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			t.Fatal("missing withdrawal point")
 		}
 		if intent == "mixed-cancel" {
-			p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+			p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": ReservedTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 			p.untilWithout("activity_reply", object{"result": "ok"}, "output_audio")
 			close(release)
 			if lessonCalls.Load() != 0 {
@@ -1193,7 +1193,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 		close(release)
 		if intent == "mixed-worker-cancel" {
-			p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+			p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": ReservedTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 			p.untilWithout("activity_reply", object{"result": "ok"}, "output_audio")
 			if lessonCalls.Load() != 0 {
 				t.Fatal("cancelled answer submitted")
@@ -1295,7 +1295,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			return
 		}
 		checkPublishedHistory(t, f.ln, p.conversation, "nickname", "Your nickname is Indigo.")
-		p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+		p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": ReservedTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
 		p.until("activity_reply", object{"result": "ok"})
 		memoryWrite(t, reg.Path(), "{}")
 		if err := p.c.Close(); err != nil {
@@ -1579,7 +1579,7 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 				t.Fatal(err)
 			}
 			selectLesson := func(action string, revision int) {
-				p.send(object{"type": activityRequest, "request_id": 20 + revision, "op": action, "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": strconv.Itoa(revision)})
+				p.send(object{"type": activityRequest, "request_id": 20 + revision, "op": action, "activity": ReservedTrainingActivity, "conversation_id": p.conversation, "activity_revision": strconv.Itoa(revision)})
 				p.until("activity_reply", object{"result": "ok"})
 			}
 			inputs := []string{"First General", "brief", "Second General", "brief"}

@@ -39,7 +39,7 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 	p.conn = left
 	t.Cleanup(func() { left.Close(); right.Close() })
 	s.activities.selection.End("dcs")
-	s.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{})
+	s.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{})
 	s.events = make(chan any, 16)
 	s.fences = make(map[*deliveryEpoch]*voiceAttachment)
 	bindLessonDrain(s, p)
@@ -401,7 +401,7 @@ func TestRioTrainingEnd(t *testing.T) {
 			p := f.current
 			switch end {
 			case "explicit":
-				if f.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity}) != "ok" {
+				if f.applyActivity(nil, object{"op": "end", "activity": ReservedTrainingActivity}) != "ok" {
 					t.Fatal("end")
 				}
 			case "restart":
@@ -639,11 +639,11 @@ func TestRioTrainingReviewLifetime(t *testing.T) {
 				f.cancelRequest()
 				f.finishGeneration()
 			case "end", "replace":
-				if f.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity}) != "ok" {
+				if f.applyActivity(nil, object{"op": "end", "activity": ReservedTrainingActivity}) != "ok" {
 					t.Fatal("end")
 				}
 				if mode == "replace" {
-					f.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{})
+					f.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{})
 					ctx, cancel := context.WithCancelCause(f.ctx)
 					defer cancel(context.Canceled)
 					l := &trainingMaterials{ctx: ctx, cancel: cancel, snapshot: training.Snapshot{Revision: "B"}}
