@@ -370,6 +370,18 @@ impl VrBridge {
         self.demo.is_none()
     }
 
+    /// Commit a single empty frame for both ordinary content and any demo.
+    #[cfg(windows)]
+    pub(crate) fn retire_worker(&mut self) -> bool {
+        self.subtitle_zone.widgets.clear();
+        self.comms_zone.widgets.clear();
+        self.checklist_zone.widgets.clear();
+        if self.demo.is_some() {
+            return self.retire_headset_demo();
+        }
+        self.last_publication_time.is_none() || self.full_render()
+    }
+
     pub fn update_settings(&mut self, settings: &VrSettings) {
         let start = std::time::Instant::now();
 

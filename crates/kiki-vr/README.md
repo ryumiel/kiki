@@ -38,9 +38,10 @@ VR Thread
 
 **Shutdown**: `request_stop()` closes the command channel. `join()` waits for
 the worker to exit and reports a worker panic. Both gated and legacy workers
-discard queued work after retirement. A published headset demo retains its
-removal obligation until an ordinary-only frame commits, retrying failed writes
-before the worker exits. `Drop` disconnects before joining as a fallback.
+discard queued work after retirement. If the worker published content, it
+retries until an empty frame commits. This removes any headset demo and
+clears the HUD for consumers that keep the mapping open after the worker
+exits. `Drop` disconnects before joining as a fallback.
 
 **Health**: The handle records completed worker observations with a five-second monotonic expiry.
 Payload receipt and coherent publication are historical observations; they do not prove a consumer
