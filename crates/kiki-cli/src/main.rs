@@ -206,9 +206,8 @@ async fn main() -> anyhow::Result<()> {
     //     not resolve at all. Eager resolution here would emit a
     //     spurious AppPaths-fallback warn on the Trace/Replay/Config
     //     paths that never consume a snapshot.
-    //   - No subcommand: one resolve, threaded directly into
-    //     `runtime::run` so every subsystem below observes the same
-    //     snapshot.
+    //   - No subcommand: `runtime::run` calls the resolver once after
+    //     acquiring configuration ownership.
     //   - Core-client subcommands: resolve only if either option is missing.
     let result: anyhow::Result<()> = match args.command {
         Some(Commands::Doctor) => {
@@ -233,7 +232,7 @@ async fn main() -> anyhow::Result<()> {
             .map_err(Into::into),
 
         None => {
-            if let Err(error) = kiki_runtime::runtime::run(resolve_network_config()).await {
+            if let Err(error) = kiki_runtime::runtime::run(resolve_network_config).await {
                 // Dropping Tokio can wait indefinitely for a task that missed
                 // the Core shutdown deadline.
                 eprintln!("Error: {error}");

@@ -5,8 +5,9 @@ transcript, briefing, and monitoring also supports standalone diagnostics,
 trace, replay and configuration. Run `cargo run -p kiki-cli -- --help` for
 the command list.
 
-Without a subcommand, `kiki-cli` calls `kiki_runtime::runtime::run(network)`.
-It resolves the network configuration once at the process boundary, as defined
+Without a subcommand, `kiki-cli` passes the network resolver to
+`kiki_runtime::runtime::run`. Startup acquires configuration ownership before
+resolving the network once for all Core listeners, as defined
 in [ADR-016](../../docs/adr/network-configuration-resolution.md).
 After `Ready`, if the control WebSocket or HTTP listener stops unexpectedly,
 the CLI initiates shutdown, names the failed listener and exits with a nonzero
