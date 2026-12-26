@@ -282,10 +282,7 @@ pub(crate) fn start_lifecycle_driver(
             app.exit(0);
             return;
         }
-        on_main_thread(&app, |app| {
-            assert!(commands::process::set_main_visibility(app, false));
-        })
-        .await;
+        commands::process::hide_window(app.clone()).await.unwrap();
         assert!(!native_status(&app).await.visible);
         app.exit(0);
         wait_for_status(&app, ShutdownStatus::Incomplete).await;

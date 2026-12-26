@@ -27,11 +27,10 @@ import {
 
 const openSettings = vi.hoisted(() => vi.fn());
 const settingsAction = vi.hoisted(() => vi.fn());
+const hideWindow = vi.hoisted(() => vi.fn());
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    hide: vi.fn(),
-    minimize: vi.fn(),
     listen: async () => () => {},
   }),
 }));
@@ -39,6 +38,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
   invoke: async (command: string, args: unknown) => {
+    if (command === "hide_window") return hideWindow();
     if (command === "get_settings_presentation_visibility")
       return { visible: true, revision: 0 };
     if (command === "open_settings_session") return openSettings();
@@ -276,6 +276,24 @@ describe("LaunchReadinessView — rendering", () => {
     render(<LaunchReadinessView />);
     expect(screen.getByText("Ready with advisories")).toBeDefined();
     expect(screen.getByText(/Go Fly/)).toBeDefined();
+  });
+
+  it("reports a managed hide failure and lets the pilot retry Go Fly", async () => {
+    setReadyChecks({ capture_active: true, rms_level: 0.42 }, false);
+    hideWindow.mockRejectedValueOnce({
+      message: "The window is still visible.",
+    });
+    render(<LaunchReadinessView />);
+    const button = screen.getByRole("button", { name: /Go Fly/ });
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /window is still visible.*try Go Fly again/i,
+    );
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(hideWindow).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("shows failure count when checks fail", () => {

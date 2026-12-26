@@ -291,7 +291,10 @@ requires operator coordination.
 
 ### Window Management
 - `show_window()` — Restore and focus
-- `hide_window()` — Hide and retire the temporary settings view, preserving runtime
+- `hide_window()` — Hide and retire the temporary settings view, preserving runtime.
+  **Go Fly** awaits confirmation that the main window is hidden. If scheduling
+  fails or the hide cannot be confirmed, Launch Readiness shows the error and
+  lets the pilot retry when the required checks pass.
 
 Windows Integration exposes Show/Hide/Quit through both its native window menu
 and tray, using one menu-event handler. Tray creation failure shows the existing

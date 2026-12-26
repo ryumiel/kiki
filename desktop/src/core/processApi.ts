@@ -19,6 +19,10 @@ export interface ProcessStatus {
 
 // ── Commands ───────────────────────────────────────────────────────────────
 
+export async function hideWindow(): Promise<void> {
+  await invoke("hide_window");
+}
+
 export async function getProcessStatus(): Promise<ProcessStatus[]> {
   return invoke<ProcessStatus[]>("get_process_status");
 }
