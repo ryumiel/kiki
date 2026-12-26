@@ -51,6 +51,13 @@ pub enum HeadlessStartupError {
     CoreUnavailable,
 }
 
+impl HeadlessStartupError {
+    fn configuration(error: crate::configuration::ConfigurationError) -> Self {
+        let diagnostic = crate::configuration::settings_diagnostic(&error.code);
+        Self::Configuration(diagnostic.map(String::from).unwrap_or(error.code))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum HeadlessStartup {
     Ready,
@@ -958,7 +965,25 @@ async fn acquire(
     let fixture_ipc_token_dir = startup.fixture_ipc_token_dir(&configuration);
 
     let (mut network, model_input) = match startup {
-        StartupConfiguration::Supplied(network) => (network, None),
+        StartupConfiguration::Supplied(network) => {
+            let owner = configuration.clone();
+            let validation = tokio::task::spawn_blocking(move || {
+                owner
+                    .read(crate::configuration::ConfigurationResource::RuntimeSettings)
+                    .map_err(HeadlessStartupError::configuration)
+            })
+            .await
+            .unwrap_or(Err(HeadlessStartupError::Worker));
+            if let Err(error) = validation {
+                return Acquired {
+                    resources: HeadlessResources::default(),
+                    wiring: None,
+                    critical: None,
+                    result: Err(error),
+                };
+            }
+            (network, None)
+        }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         _ => {
             let owner = configuration.clone();
@@ -1828,6 +1853,98 @@ mod tests {
                     .await
                     .expect("launcher restart and retirement deadline");
             });
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[tokio::test]
+    async fn headless_and_integration_check_settings_before_binding() {
+        let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = crate::configuration::test_fixture::storage_test_directory();
+        let config = root.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        let authority = config.join("settings.json");
+        let recovery = config.join("settings.legacy-recovery.json");
+        let owner = Arc::new(ConfigurationOwner::open(root.path()).unwrap());
+        let current = serde_json::to_vec(&crate::settings::Settings {
+            version: 3,
+            ..Default::default()
+        })
+        .unwrap();
+        let legacy = br#"{"version":2,"audio":{"input_volume":0.6,"output_volume":0.8},"ptt":{"enabled":true},"dcs":{"auto_detect":false},"services":{"auto_start":true,"start_on_boot":false}}"#;
+        for (input, retained, failure) in [
+            (None, false, None),
+            (Some(current.as_slice()), false, None),
+            (
+                Some(br#"{"version":1}"#.as_slice()),
+                false,
+                Some("initialization"),
+            ),
+            (Some(legacy.as_slice()), false, Some("initialization")),
+            (Some(b"{}".as_slice()), false, Some("initialization")),
+            (Some(b"{broken".as_slice()), false, Some("invalid_request")),
+            (None, true, Some("recovery_required")),
+            (Some(legacy.as_slice()), true, Some("initialization")),
+            (Some(current.as_slice()), true, None),
+        ] {
+            if let Some(bytes) = input {
+                std::fs::write(&authority, bytes).unwrap();
+            } else if authority.exists() {
+                std::fs::remove_file(&authority).unwrap();
+            }
+            if retained && !recovery.exists() {
+                std::fs::write(&recovery, legacy).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&recovery, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                }
+            }
+            let inspected = crate::configuration::read_persisted_settings(root.path());
+            assert_eq!(inspected.is_err(), failure.is_some(), "{inspected:?}");
+            if let Ok((_, defaults)) = inspected {
+                assert_eq!(defaults, input.is_none());
+            }
+            let validated = integration::validate_resources(&owner);
+            let application = HeadlessApplication::start(
+                owner.clone(),
+                NetworkConfig {
+                    bind_host: "127.0.0.1".into(),
+                    ws_port: 0,
+                    http_port: occupied.local_addr().unwrap().port(),
+                    ..NetworkConfig::default()
+                },
+            );
+            let HeadlessStartup::Failed(error) = application.startup().await else {
+                panic!("occupied HTTP port must prevent readiness")
+            };
+            if let Some(message) = failure {
+                for diagnostic in [validated.unwrap_err().to_string(), error.to_string()] {
+                    assert!(diagnostic.contains(message), "{diagnostic}");
+                    if message == "initialization" {
+                        assert!(diagnostic.contains("has ended"));
+                    }
+                }
+            } else {
+                validated.unwrap();
+                assert!(matches!(
+                    error.as_ref(),
+                    HeadlessStartupError::Bind {
+                        endpoint: "HTTP",
+                        ..
+                    }
+                ));
+            }
+            assert_eq!(
+                application.quit().wait().await,
+                HeadlessRetirement::Complete
+            );
+            assert_eq!(std::fs::read(&authority).ok().as_deref(), input);
+            assert_eq!(
+                std::fs::read(&recovery).ok().as_deref(),
+                retained.then_some(legacy.as_slice())
+            );
         }
     }
 

@@ -10,14 +10,16 @@ cargo run --bin kiki-cli -- config get audio.input-volume
 
 You can run either command while Integration holds writer custody. The output
 describes persisted settings, which may differ from the values currently in
-use. Inspection of supported legacy settings leaves the files as found.
+use. Inspection leaves the files as found.
 
-When the settings file is absent, the CLI labels the settings values as defaults.
-When the file is corrupt, unsupported, or unsafe to read, settings are
-unavailable. The list can still show independently readable environment
-entries. Secret entries show presence only.
+The CLI labels defaults only when both `config/settings.json` and its recovery
+file are absent. Verify that `config get` returns the expected v3 value.
+Corrupt, unsupported or unsafe settings and pending recovery block settings
+edits and Core startup. `config list` reports the error and can still show
+independently readable environment entries. Secret entries show presence only.
 
-For repair and migration, see
+Support for v1, v2 and unversioned settings has ended. For v3 initialization
+and repair, see
 [settings implementation and recovery](../specs/application-roles-and-lifecycle.md#settings-implementation-and-recovery).
 
 ## Check the Core client destination

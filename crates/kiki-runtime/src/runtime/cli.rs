@@ -57,12 +57,10 @@ async fn start_cli(
     tasks: &mut Vec<JoinHandle<()>>,
 ) -> Result<RequiredTasks, Box<dyn std::error::Error>> {
     info!(target: LOG_TARGET, "Starting Naval Aviation Core...");
-    let settings = crate::settings::get_settings().ok();
+    let settings = crate::settings::get_settings()?;
     let dcs_bios_dir = kiki_dcs::resolve_dcs_bios_dir(
-        settings
-            .as_ref()
-            .and_then(|s| s.dcs.saved_games_path.as_deref()),
-        settings.as_ref().is_none_or(|s| s.dcs.auto_detect),
+        settings.dcs.saved_games_path.as_deref(),
+        settings.dcs.auto_detect,
     );
 
     let (control, http) = crate::application::bind_core_listeners(&network).await?;
@@ -72,7 +70,7 @@ async fn start_cli(
             session_dir: None,
             data_dir: None,
             dcs_bios_dir,
-            dcs_install_dir: settings.and_then(|s| s.dcs.install_path).map(Into::into),
+            dcs_install_dir: settings.dcs.install_path.map(Into::into),
             network,
         },
         shutdown_rx,

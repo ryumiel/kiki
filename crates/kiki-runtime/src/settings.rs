@@ -1,5 +1,6 @@
 #[cfg(test)]
 use kiki_core::paths::AppPaths;
+#[cfg(test)]
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -27,6 +28,7 @@ pub fn resolve_speech_session_timeout_secs(settings: &Settings) -> u64 {
     settings.speech_session_timeout_secs
 }
 
+#[cfg(test)]
 /// Clamp all ranged fields in `settings` to their FieldSpec bounds.
 ///
 /// Iterates every Settings-file descriptor that has a Float, Int, or Enum range.
@@ -177,110 +179,26 @@ pub(crate) fn get_settings_path() -> PathBuf {
     }
 }
 
-fn migrate_settings_to_v2(settings: &mut Settings) {
-    if settings.version >= 2 {
-        return;
-    }
-
-    settings.version = 2;
-    settings.ptt.bindings = HashMap::new();
-}
-
-fn migrate_settings_to_v3(settings: &mut Settings) {
-    if settings.version >= 3 {
-        return;
-    }
-
-    settings.version = 3;
-    // v2 bindings used PttChannel keys (Radio1/Radio2/Ics/KikiDirect/ReservedMp)
-    // which are incompatible with v3 PttTxSlot keys (TX1-TX4). Clear them.
-    settings.ptt.bindings = HashMap::new();
-}
-
-/// Loads settings from an explicit file path.
-///
-/// If the file does not exist, default v3 settings are returned.
-/// Neither this reader nor [`get_settings`] migrates legacy file paths.
+/// Read v3 settings from an explicit path. Standard app paths use guarded inspection.
 pub fn get_settings_from(path: &Path) -> Result<Settings, SettingsError> {
-    let content = match fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Settings {
-                version: 3,
-                ..Default::default()
-            });
-        }
+    if path.ends_with("config/settings.json") {
+        let root = path
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| Path::new("."));
+        return Ok(crate::configuration::read_persisted_settings(root)?.0);
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(source) => {
             return Err(SettingsError::Io {
-                path: path.to_path_buf(),
+                path: path.to_owned(),
                 source,
-            });
+            })
         }
     };
-
-    let mut json_value: serde_json::Value =
-        serde_json::from_str(&content).map_err(|source| SettingsError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })?;
-
-    if let Some(object) = json_value.as_object_mut() {
-        object.remove("_kiki_configuration");
-    }
-
-    let version = json_value
-        .get("version")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(1) as u32;
-
-    let mut settings = if version == 1 {
-        let mut s: Settings =
-            serde_json::from_value(json_value).map_err(|source| SettingsError::Deserialize {
-                path: path.to_path_buf(),
-                version: 1,
-                source,
-            })?;
-        s.version = 1;
-        s.ptt = PttSettings {
-            enabled: s.ptt.enabled,
-            bindings: HashMap::new(),
-        };
-        s
-    } else if version < 3 {
-        // v2 bindings use old PttChannel keys (Radio1/Ics/etc.) that can't
-        // deserialize into PttTxSlot. Clear them before deserializing so the
-        // v3 migration succeeds.
-        let mut json_mut = json_value;
-        if let Some(ptt) = json_mut.get_mut("ptt") {
-            // as_object_mut returns None for malformed ptt values (null/string);
-            // valid v2 JSON always has ptt as an object so this is safe to skip.
-            if let Some(obj) = ptt.as_object_mut() {
-                obj.insert("bindings".to_string(), serde_json::json!({}));
-            }
-        }
-        serde_json::from_value(json_mut).map_err(|source| SettingsError::Deserialize {
-            path: path.to_path_buf(),
-            version,
-            source,
-        })?
-    } else {
-        serde_json::from_value(json_value).map_err(|source| SettingsError::Deserialize {
-            path: path.to_path_buf(),
-            version,
-            source,
-        })?
-    };
-
-    migrate_settings_to_v2(&mut settings);
-    migrate_settings_to_v3(&mut settings);
-
-    // Clamp volume fields that may be out-of-range in hand-edited settings files.
-    settings.vr.earcons.clamp_volume();
-
-    // Clamp all ranged fields to their FieldSpec bounds.
-    clamp_settings_to_spec(&mut settings);
-
-    Ok(settings)
+    Ok(crate::configuration::decode_settings(bytes.as_deref())?)
 }
 
 pub fn get_settings() -> Result<Settings, SettingsError> {
@@ -382,38 +300,6 @@ mod tests {
         );
     }
 
-    // ── v1 → v2 Migration Tests ──
-
-    #[test]
-    fn test_v1_to_v2_migration_drops_keyboard_binding() {
-        let v1_json = r#"{
-            "version": 1,
-            "settings_folder": null,
-            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "rio_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
-            "ptt": {"enabled": true, "binding": {"binding_type": "keyboard", "key": "F1"}},
-            "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
-            "services": {"auto_start": true, "start_on_boot": false}
-        }"#;
-
-        let json_value: serde_json::Value = serde_json::from_str(v1_json).unwrap();
-        let mut settings: Settings = serde_json::from_value(json_value).unwrap();
-        settings.version = 1;
-        settings.ptt = PttSettings {
-            enabled: settings.ptt.enabled,
-            bindings: HashMap::new(),
-        };
-
-        assert_eq!(settings.version, 1);
-
-        migrate_settings_to_v2(&mut settings);
-
-        assert_eq!(settings.version, 2);
-        assert!(
-            settings.ptt.bindings.is_empty(),
-            "v1 keyboard binding should be dropped"
-        );
-    }
-
     #[test]
     fn test_v3_fresh_install_has_empty_bindings() {
         let settings = Settings {
@@ -482,54 +368,6 @@ mod tests {
         assert_eq!(parsed.ptt.bindings.len(), 2);
         assert!(parsed.ptt.bindings.contains_key(&PttTxSlot::TX1));
         assert!(parsed.ptt.bindings.contains_key(&PttTxSlot::TX2));
-    }
-
-    #[test]
-    fn test_v2_to_v3_migration_clears_bindings() {
-        let mut settings = Settings {
-            version: 2,
-            ..Default::default()
-        };
-
-        migrate_settings_to_v3(&mut settings);
-
-        assert_eq!(settings.version, 3);
-        assert!(
-            settings.ptt.bindings.is_empty(),
-            "v2 bindings should be cleared during v3 migration"
-        );
-    }
-
-    #[test]
-    fn test_v3_migration_is_idempotent() {
-        let mut bindings = HashMap::new();
-        bindings.insert(
-            PttTxSlot::TX1,
-            PttBindingConfig {
-                device_uuid: Some("uuid-1".to_string()),
-                device_name: "Warthog".to_string(),
-                button_code: 0,
-                display_name: "Warthog Button 0".to_string(),
-            },
-        );
-
-        let mut settings = Settings {
-            version: 3,
-            ptt: PttSettings {
-                enabled: true,
-                bindings,
-            },
-            ..Default::default()
-        };
-
-        migrate_settings_to_v3(&mut settings);
-
-        assert_eq!(settings.version, 3);
-        assert_eq!(
-            settings.ptt.bindings.len(),
-            1,
-            "v3 bindings should not be cleared"
-        );
     }
 
     #[test]

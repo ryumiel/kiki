@@ -2,8 +2,7 @@
 //!
 //! Maps dot-notation config keys (e.g. `"audio.input-volume"`) to typed
 //! `fn`-pointer accessors on [`Settings`], providing a single source of truth
-//! for field access used by [`crate::settings_accessor`] and
-//! [`crate::settings::clamp_settings_to_spec`].
+//! for field access used by [`crate::settings_accessor`] and fixture validation.
 
 use crate::settings::Settings;
 use kiki_desktop_contracts::settings::AudioDeviceSelection;
