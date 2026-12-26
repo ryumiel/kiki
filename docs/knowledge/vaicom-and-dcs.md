@@ -48,16 +48,10 @@ Additionally, the player must be in-cockpit (not in the briefing or mission menu
 
 ### 4. Mission Lifecycle: Legacy VAICOM and Observed Producer Sessions
 
-In [legacy ingestion](../../crates/kiki-runtime/src/runtime/vaicom_task.rs), an explicit
-`MissionStart` suppresses duplicate start inference on the next snapshot. Otherwise,
-[`detect_new_mission`](../../crates/kiki-dcs/src/vaicom/state.rs) infers a start when
-there is no previous identity or when `id`, `playerunitid`, `missiontitle`, or `easycomms`
-changes. `MissionEnd` clears the stored identity. For Core dispatch requirements,
-see the [VAICOM comms model](../arch/vaicom-comms-model.md#mission-lifecycle-beacons).
-
-With producer context enabled, Core suppresses publication of both explicit and inferred
-legacy mission boundaries. Core assigns a mission UUID to each
+Core assigns a mission UUID to each
 [observed producer session](../ipc/core-rio.md#observed-mission-context).
+Legacy UDP beacons and snapshot identity changes have no effect on Core.
+See the [VAICOM comms model](../arch/vaicom-comms-model.md#mission-lifecycle-beacons).
 
 ### 5. Recipient Registry: HashMap of HashMaps, Not Arrays
 
@@ -167,8 +161,8 @@ also accepts `PLT_MASTER_CAUTION` alongside `PLT_WARN_` controls.
 Core tracks four DCS-related channels independently:
 
 - `dcs_bios` — cockpit gauges, gear, warnings, weight-on-wheels (UDP multicast 239.255.50.10:5010)
-- `vaicom_state` — comms world (recipients, mission, player, radios) via UDP 33492
-- `vaicom_events` — mission lifecycle events (start/end, radio messages) via UDP 44111
+- `vaicom_state` — associated panel state (recipients, mission, player, radios)
+- `vaicom_events` — radio messages admitted through the producer bridge
 - `dcs_lua` — flight actuals (IAS, VS, mach, engine, armament) via TCP 44100
 
 If the cockpit shows airspeed but `lua.ias_kts` is missing, check the Lua
@@ -214,9 +208,7 @@ were current.
   causes complete protocol mismatch. If the official VAICOM app works but Kiki does not, the
   issue is almost certainly in the JSON field names or type string values, not the infrastructure.
 
-- **Same-title re-entry**: In legacy mode, check whether `MissionEnd` arrived. Clearing
-  the identity lets the next snapshot infer a start even if all fields match, unless an
-  explicit start already arrived. With producer context, compare mission UUIDs: a stop
+- **Same-title re-entry**: Compare mission UUIDs: a stop
   and restart under the same title gets a new UUID; a duplicate observation of the same
   verified active session keeps its UUID.
 

@@ -21,8 +21,8 @@ This companion document owns the VAICOM-specific comms lane and normalization ru
 ## VAICOM transport
 
 - Commands: UDP `33491`
-- State chunks: UDP `33492`
-- Events: UDP `44111`
+- Core state and radio messages: [TCP producer bridge](../ipc/vaicom-dcs-udp.md#producer-bridge-transition)
+- Legacy diagnostic outputs: UDP `33492` (state chunks) and `44111` (events)
 
 ## State chunks (1-11)
 
@@ -45,8 +45,8 @@ events delivered by `kiki-dcs::producer`. The legacy beacons and
 confirmed occurrence. The [Core–Rio lifecycle protocol](../ipc/core-rio.md#observed-mission-context)
 defines mission/player fences and current publication.
 
-After bridge authority is established, unassociated legacy state/event callbacks
-cannot refill the qualified current view. Associated panel state refreshes player
+Core ignores legacy UDP state and events even before a bridge connects.
+Associated panel state refreshes player
 radios and recipients. Core requires a current producer/player context and fresh
 associated panel state for communications, Jester commands and device actions.
 The manager preserves caller bindings and binds unbound actions to the current
@@ -97,11 +97,9 @@ VAICOM also emits plain-text beacons on the state channel:
 - `missiondata.update.beacon.lock` (mission start)
 - `missiondata.update.beacon.unlock` (mission end)
 
-The listener queues complete legacy snapshots and mission beacons in arrival
-order. A beacon discards any partial snapshot. An explicit boundary
-retires the legacy roster observation. If a snapshot reveals a new mission
-without an explicit start, the manager publishes the start immediately before
-the snapshot. A qualified producer retains ownership across legacy beacons.
+Standalone listeners discard partial snapshots at a beacon. Core derives
+mission boundaries from the observed Export session and never infers a new
+mission from a change in snapshot fields.
 
 ## Events (radio messages)
 

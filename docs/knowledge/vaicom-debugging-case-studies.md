@@ -136,14 +136,17 @@ See `scripts/inject-vaicom-debug.ps1` for the injection script.
 
 ### Port Binding Reference
 
-When working correctly, `netstat` should show:
+The following bindings describe the historical Core version in this case.
+Current Core receives panel state and events through the
+[producer bridge](../ipc/vaicom-dcs-udp.md#producer-bridge-transition).
+Only standalone diagnostics need the legacy UDP outputs.
 
 | Port | Process | Purpose |
 |------|---------|---------|
 | 33491 | DCS.exe | Export.lua receives client commands |
 | 33334 | DCS.exe | RadioCommandDialogsPanel receives forwarded commands |
-| 33492 | kiki-core | We listen for state chunks |
-| 44111 | kiki-core | We listen for event broadcasts |
+| 33492 | kiki-core | Received state chunks |
+| 44111 | kiki-core | Received event broadcasts |
 
 ### Testing Commands
 

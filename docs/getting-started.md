@@ -249,10 +249,11 @@ Kiki integrates with DCS World via [VAICOM PRO](https://www.vaicompro.com/) (ver
 ### Port Configuration
 VAICOM PRO uses three UDP ports:
 - **33491 (Command)**: Send commands to VAICOM
-- **33492 (State)**: Receive mission state updates
-- **44111 (Events)**: Receive radio/message events
+- **33492 (State)**: Legacy state output for standalone diagnostics
+- **44111 (Events)**: Legacy radio output for standalone diagnostics
 
-Ensure these ports are available and not blocked by firewall.
+Core receives state and radio messages through the
+[producer bridge](ipc/vaicom-dcs-udp.md#producer-bridge-transition).
 
 ### Configuration
 1. Install VAICOM PRO in DCS
