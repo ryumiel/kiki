@@ -215,8 +215,10 @@ impl CoreRuntime {
             true if guarded_fixture => {
                 start_fixture_vaicom(command_rx, shutdown_rx.resubscribe(), handles)
             }
-            true => match installed_vaicom.await {
-                Ok(client) => {
+            true => {
+                if let Some((client, command_rx)) =
+                    vaicom_executor(installed_vaicom.await, command_rx)
+                {
                     let vaicom_client = Arc::new(client);
                     runtime
                         .write()
@@ -240,18 +242,10 @@ impl CoreRuntime {
                         world_model: vaicom_world_model,
                         shutdown: vaicom_shutdown,
                     })));
-
-                    let (_, rx) = mpsc::channel(1);
-                    rx
                 }
-                Err(e) => {
-                    log::error!(target: LOG_TARGET,
-                        "VAICOM initialization failed: {}. Running without VAICOM manager.",
-                        e
-                    );
-                    command_rx
-                }
-            },
+                // Lua still supplies telemetry, but never executes VAICOM actions.
+                mpsc::channel(1).1
+            }
         };
 
         if start_external_adapters {
@@ -463,6 +457,22 @@ impl CoreRuntime {
     }
 }
 
+fn vaicom_executor(
+    client: Result<VaicomClient, kiki_dcs::DcsError>,
+    commands: mpsc::Receiver<DcsCommand>,
+) -> Option<(VaicomClient, mpsc::Receiver<DcsCommand>)> {
+    match client {
+        Ok(client) => Some((client, commands)),
+        Err(e) => {
+            log::error!(target: LOG_TARGET,
+                "VAICOM initialization failed: {}. Closing the action queue.", e
+            );
+            drop(commands);
+            None
+        }
+    }
+}
+
 #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
 fn start_fixture_vaicom(
     mut commands: mpsc::Receiver<DcsCommand>,
@@ -487,13 +497,54 @@ fn start_fixture_vaicom(
     lua_commands
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
+    #[test]
+    fn vaicom_initialization_failure_blocks_valid_actions() {
+        use kiki_api::world_model::ActiveTx;
+        use kiki_core::contracts::{ToolOutcome, ToolRequest};
+
+        let (tx, mut rx) = mpsc::channel(1);
+        let (overlay, _) = broadcast::channel(16);
+        let mut runtime = CoreRuntime::new(tx, true, overlay, None, None, None);
+        let mut world = WorldModel::default();
+        world.context.active("E1", Some("pilot"));
+        world.set_active_tx(ActiveTx::Radio(0));
+        let mut ctx = world.validation_context();
+        ctx.recipients_on_active_freq = vec![("Enfield12".into(), "Flight".into())];
+        let request = ToolRequest {
+            expected_context: None,
+            version: "1".into(),
+            intent: "COMMS.FLIGHT_RADIO_CHECK".into(),
+            payload: None,
+            context_id: "vaicom-startup".into(),
+            trace_id: None,
+            timestamp: None,
+        };
+        let accepted = runtime.process_tool_request(&ctx, request.clone());
+        assert!(matches!(accepted.outcome, Some(ToolOutcome::Queued)));
+        rx.try_recv().expect("valid radio check");
+
+        let failure = kiki_dcs::DcsError::VaicomBind {
+            addr: "0.0.0.0:0".into(),
+            source: std::io::ErrorKind::AddrInUse.into(),
+        };
+        assert!(vaicom_executor(Err(failure), rx).is_none());
+        let rejected = runtime.process_tool_request(&ctx, request);
+        assert!(matches!(rejected.outcome, Some(ToolOutcome::Blocked)));
+        assert!(!rejected.executed);
+        assert_eq!(
+            rejected.blocked_reason.as_deref(),
+            Some("COMMAND_QUEUE_CLOSED")
+        );
+    }
+
+    #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fixture_vaicom_drains_each_queue_and_stops_with_its_owner() {
+        use std::time::Duration;
         async fn send_commands(tx: &mpsc::Sender<DcsCommand>) {
             for id in ["first", "second"] {
                 tx.send(DcsCommand::Ping { id: id.into() }).await.unwrap();
