@@ -9,6 +9,26 @@ cargo test -p kiki-runtime ptt::event_loop
 cargo check -p kiki-runtime --no-default-features
 ```
 
+## Windows Rio listener checks
+
+The default tests bind only loopback listeners. They query the Windows TCP
+table for both address families and use Windows row fixtures for wildcard
+matching and IPv6 scope checks.
+
+```powershell
+cargo test --locked -p kiki-runtime --lib supervisor::process::windows_rio_peer
+```
+
+Run the separate platform check only on a Windows host where opening an
+ephemeral TCP listener on **all IPv4 interfaces** is permitted. It checks that
+`GetExtendedTcpTable` reports the wildcard address, port and owning PID, then
+checks that the listener conflicts with the same port on loopback. Record its
+result separately. The default run lists this check as ignored.
+
+```powershell
+cargo test --locked -p kiki-runtime --lib supervisor::process::windows_rio_peer::tests::windows_reports_ipv4_wildcard_listener -- --ignored --exact
+```
+
 ## Guarded Windows Integration Voice Lifecycle
 
 The guarded fixtures start and retire real Core with per-fixture IPC tokens.

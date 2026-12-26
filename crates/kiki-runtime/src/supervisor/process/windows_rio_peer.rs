@@ -2,7 +2,7 @@ use kiki_core::config_registry::NetworkConfig;
 use std::{
     io,
     mem::{offset_of, size_of},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     os::windows::io::{AsRawHandle, BorrowedHandle},
 };
 use windows::Win32::{
@@ -31,42 +31,56 @@ pub(super) fn local_rio_port_conflict(
             let table = table(AF_INET.0.into(), TCP_TABLE_OWNER_PID_LISTENER)?;
             let rows =
                 rows::<MIB_TCPROW_OWNER_PID>(&table, offset_of!(MIB_TCPTABLE_OWNER_PID, table))?;
-            let mut listeners = rows.iter().filter_map(|row| {
-                let ip = Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes());
-                (port(row.dwLocalPort) == address.port()
-                    && (ip == *address.ip() || ip.is_unspecified()))
-                .then_some((ip, row.dwOwningPid))
-            });
-            listeners.next().map(|(listener, owner)| {
-                let core_audio = network.is_some_and(|network| {
-                    owner == std::process::id()
-                        && address.port() == network.audio_ws_port
-                        && address.port() != network.ws_port
-                        && address.port() != network.http_port
-                        && network.bind_host.parse::<Ipv4Addr>().ok() == Some(listener)
-                });
-                if core_audio && listeners.next().is_none() {
-                    LocalRioPortConflict::CoreAudio
-                } else {
-                    LocalRioPortConflict::AddressInUse
-                }
-            })
+            ipv4_listener_conflict(address, network, rows)
         }
         SocketAddr::V6(address) => {
             let table = table(AF_INET6.0.into(), TCP_TABLE_OWNER_PID_LISTENER)?;
             let rows =
                 rows::<MIB_TCP6ROW_OWNER_PID>(&table, offset_of!(MIB_TCP6TABLE_OWNER_PID, table))?;
-            rows.iter()
-                .any(|row| {
-                    let ip = Ipv6Addr::from(row.ucLocalAddr);
-                    port(row.dwLocalPort) == address.port()
-                        && (ip.is_unspecified()
-                            || (ip == *address.ip() && row.dwLocalScopeId == address.scope_id()))
-                })
-                .then_some(LocalRioPortConflict::AddressInUse)
+            ipv6_listener_conflict(address, rows)
         }
     };
     Ok(conflict)
+}
+
+fn ipv4_listener_conflict(
+    address: SocketAddrV4,
+    network: Option<&NetworkConfig>,
+    rows: &[MIB_TCPROW_OWNER_PID],
+) -> Option<LocalRioPortConflict> {
+    let mut listeners = rows.iter().filter_map(|row| {
+        let ip = Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes());
+        (port(row.dwLocalPort) == address.port() && (ip == *address.ip() || ip.is_unspecified()))
+            .then_some((ip, row.dwOwningPid))
+    });
+    listeners.next().map(|(listener, owner)| {
+        let core_audio = network.is_some_and(|network| {
+            owner == std::process::id()
+                && address.port() == network.audio_ws_port
+                && address.port() != network.ws_port
+                && address.port() != network.http_port
+                && network.bind_host.parse::<Ipv4Addr>().ok() == Some(listener)
+        });
+        if core_audio && listeners.next().is_none() {
+            LocalRioPortConflict::CoreAudio
+        } else {
+            LocalRioPortConflict::AddressInUse
+        }
+    })
+}
+
+fn ipv6_listener_conflict(
+    address: SocketAddrV6,
+    rows: &[MIB_TCP6ROW_OWNER_PID],
+) -> Option<LocalRioPortConflict> {
+    rows.iter()
+        .any(|row| {
+            let ip = Ipv6Addr::from(row.ucLocalAddr);
+            port(row.dwLocalPort) == address.port()
+                && (ip.is_unspecified()
+                    || (ip == *address.ip() && row.dwLocalScopeId == address.scope_id()))
+        })
+        .then_some(LocalRioPortConflict::AddressInUse)
 }
 
 /// Verify the connected local Rio voice stream against the process retained by
@@ -245,13 +259,120 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_ipv4_wildcard_and_ipv6_loopback_listeners() -> io::Result<()> {
+    fn only_a_single_matching_core_audio_row_gets_the_exception() {
+        use LocalRioPortConflict::{AddressInUse, CoreAudio};
+
+        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 12345);
+        let mut network = NetworkConfig {
+            audio_ws_port: address.port(),
+            ..NetworkConfig::default()
+        };
+        let exact = MIB_TCPROW_OWNER_PID {
+            dwLocalAddr: u32::from_ne_bytes(address.ip().octets()),
+            dwLocalPort: address.port().to_be().into(),
+            dwOwningPid: std::process::id(),
+            ..Default::default()
+        };
+        let wildcard = MIB_TCPROW_OWNER_PID {
+            dwLocalAddr: 0,
+            ..exact
+        };
+        let other_port = MIB_TCPROW_OWNER_PID {
+            dwLocalPort: (address.port() + 1).to_be().into(),
+            ..wildcard
+        };
+        let other_address = MIB_TCPROW_OWNER_PID {
+            dwLocalAddr: u32::from_ne_bytes([127, 0, 0, 2]),
+            ..exact
+        };
+        let other_owner = MIB_TCPROW_OWNER_PID {
+            dwOwningPid: exact.dwOwningPid ^ 1,
+            ..exact
+        };
+        let conflict =
+            |rows: &[MIB_TCPROW_OWNER_PID]| ipv4_listener_conflict(address, Some(&network), rows);
+        assert_eq!(conflict(&[other_port, other_address]), None);
+        assert_eq!(
+            conflict(&[other_address, exact, other_port]),
+            Some(CoreAudio)
+        );
+        assert_eq!(conflict(&[wildcard]), Some(AddressInUse));
+        assert_eq!(conflict(&[other_owner]), Some(AddressInUse));
+        assert_eq!(conflict(&[exact, wildcard]), Some(AddressInUse));
+        assert_eq!(conflict(&[exact, exact]), Some(AddressInUse));
+
+        network.ws_port = address.port();
+        assert_eq!(
+            ipv4_listener_conflict(address, Some(&network), &[exact]),
+            Some(AddressInUse)
+        );
+        network.ws_port = NetworkConfig::default().ws_port;
+        network.http_port = address.port();
+        assert_eq!(
+            ipv4_listener_conflict(address, Some(&network), &[exact]),
+            Some(AddressInUse)
+        );
+    }
+
+    #[test]
+    fn ipv6_listener_requires_matching_scope_unless_wildcard() {
+        let address = SocketAddrV6::new("fe80::1".parse().unwrap(), 12345, 0, 7);
+        let exact = MIB_TCP6ROW_OWNER_PID {
+            ucLocalAddr: address.ip().octets(),
+            dwLocalScopeId: address.scope_id(),
+            dwLocalPort: address.port().to_be().into(),
+            ..Default::default()
+        };
+        let wildcard = MIB_TCP6ROW_OWNER_PID {
+            ucLocalAddr: Ipv6Addr::UNSPECIFIED.octets(),
+            dwLocalScopeId: 0,
+            ..exact
+        };
+        let conflict = |row| ipv6_listener_conflict(address, &[row]);
+        assert_eq!(conflict(exact), Some(LocalRioPortConflict::AddressInUse));
+        assert_eq!(conflict(wildcard), Some(LocalRioPortConflict::AddressInUse));
+        assert_eq!(
+            conflict(MIB_TCP6ROW_OWNER_PID {
+                dwLocalScopeId: 8,
+                ..exact
+            }),
+            None
+        );
+        assert_eq!(
+            conflict(MIB_TCP6ROW_OWNER_PID {
+                ucLocalAddr: Ipv6Addr::LOCALHOST.octets(),
+                ..exact
+            }),
+            None
+        );
+        assert_eq!(
+            conflict(MIB_TCP6ROW_OWNER_PID {
+                dwLocalPort: (address.port() + 1).to_be().into(),
+                ..wildcard
+            }),
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "opens a listener on all IPv4 interfaces; see kiki-runtime/tests/README.md"]
+    fn windows_reports_ipv4_wildcard_listener() -> io::Result<()> {
         let wildcard = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         let local = SocketAddr::from((Ipv4Addr::LOCALHOST, wildcard.local_addr()?.port()));
+        let table = table(AF_INET.0.into(), TCP_TABLE_OWNER_PID_LISTENER)?;
+        let rows = rows::<MIB_TCPROW_OWNER_PID>(&table, offset_of!(MIB_TCPTABLE_OWNER_PID, table))?;
+        assert!(rows.iter().any(|row| row.dwLocalAddr == 0
+            && port(row.dwLocalPort) == local.port()
+            && row.dwOwningPid == std::process::id()));
         assert_eq!(
             local_rio_port_conflict(local, None)?,
             Some(LocalRioPortConflict::AddressInUse)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_ipv6_loopback_listener() -> io::Result<()> {
         let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, 0))?;
         assert_eq!(
             local_rio_port_conflict(v6.local_addr()?, None)?,
