@@ -101,18 +101,12 @@ pub(crate) async fn handle_released(
 ) {
     let release_start = Instant::now();
 
-    if state
-        .capture_only
-        .as_ref()
-        .is_some_and(|claim| claim.channel != channel)
-    {
+    if state.claimed_channel().is_some_and(|slot| slot != channel) {
         return;
     }
+    state.headless_press_admitted = false;
     let capture_only = state.capture_only.take();
     if let Some(ref session) = state.active_session {
-        if session.claim.channel != channel {
-            return;
-        }
         abort_all_session_tasks(session);
     }
 

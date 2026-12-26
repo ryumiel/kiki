@@ -32,6 +32,14 @@ pub(crate) struct PttMutableState {
 }
 
 impl PttMutableState {
+    pub(super) fn claimed_channel(&self) -> Option<PttTxSlot> {
+        self.active_session
+            .as_ref()
+            .map(|session| &session.claim)
+            .or(self.capture_only.as_ref())
+            .map(|claim| claim.channel)
+    }
+
     pub(super) fn retire_session(&mut self, session: PttSession) {
         abort_all_session_tasks(&session);
         if let Some(tasks) = &mut self.retiring_tasks {

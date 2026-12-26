@@ -217,6 +217,42 @@ async fn single_begin_emission_per_press_sequence() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn coalesced_slot_switch_releases_the_held_session_and_allows_reacquisition() {
+    let (ctx, _handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let handler = ctx.ptt_handler.clone();
+    let owner = ctx.session_owner.clone();
+    let speech = ctx.speech_handle.clone();
+    let ptt = tokio::spawn(run_ptt_event_loop(ctx));
+    let wait_for = async |expected: SessionOwner| {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while *owner.lock() != expected
+                || speech.is_session_active() != (expected != SessionOwner::Idle)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+
+    handler.simulate_press(PttTxSlot::TX1).unwrap();
+    wait_for(SessionOwner::Ptt(PttTxSlot::TX1)).await;
+    // No yield: the current-thread loop receives all three edges together.
+    handler.simulate_release(PttTxSlot::TX1);
+    handler.simulate_press(PttTxSlot::TX2).unwrap();
+    handler.simulate_release(PttTxSlot::TX2);
+    wait_for(SessionOwner::Idle).await;
+    handler.simulate_press(PttTxSlot::TX1).unwrap();
+    wait_for(SessionOwner::Ptt(PttTxSlot::TX1)).await;
+    handler.simulate_release(PttTxSlot::TX1);
+    wait_for(SessionOwner::Idle).await;
+    ptt.abort();
+    assert!(ptt.await.unwrap_err().is_cancelled());
+    speech.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn no_duplicate_begin_under_coalesced_events() {
     let (ctx, handles) = make_test_context();
     setup_comms_for_jester(&ctx).await;

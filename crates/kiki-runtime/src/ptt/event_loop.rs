@@ -119,9 +119,21 @@ async fn run_loop(
             let mut event = rx.recv().await?;
             let recv_wait = recv_started_at.elapsed();
             let mut drained = 0u32;
+            let claimed = state.claimed_channel();
+            let mut released = None;
             while let Ok(next) = rx.try_recv() {
+                if let PttEvent::Released(slot) = event {
+                    if Some(slot) == claimed {
+                        released = Some(slot);
+                    }
+                }
                 event = next;
                 drained = drained.saturating_add(1);
+            }
+            // A later press/release pair may have been coalesced away. End
+            // the held session only if its own release was in the batch.
+            if let (PttEvent::Released(_), Some(slot)) = (&event, released) {
+                event = PttEvent::Released(slot);
             }
             Some((event, drained, recv_wait))
         };
@@ -198,7 +210,7 @@ async fn dispatch_event(
             press::handle_pressed(ctx, channel, state, admission).await;
         }
         PttEvent::Released(channel) => {
-            if admission.is_some() && !std::mem::take(&mut state.headless_press_admitted) {
+            if admission.is_some() && !state.headless_press_admitted {
                 return;
             }
             release::handle_released(ctx, dispatcher, channel, state).await;
