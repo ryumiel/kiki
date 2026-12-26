@@ -1,7 +1,7 @@
-use log::{debug, error, info, warn};
+use log::{debug, error, info};
 use tokio::sync::{broadcast, mpsc};
 
-use kiki_dcs::dcs_lua::{DcsCommand, DcsEvent, DcsLuaClient, TelemetryPayload};
+use kiki_dcs::dcs_lua::{DcsCommand, DcsEvent, DcsLuaClient};
 
 use super::RadioMessage;
 
@@ -9,7 +9,6 @@ pub async fn run_dcs_lua_client(
     shutdown: broadcast::Receiver<()>,
     radio_tx: mpsc::Sender<RadioMessage>,
     command_rx: mpsc::Receiver<DcsCommand>,
-    telemetry_tx: mpsc::Sender<TelemetryPayload>,
     world_model: std::sync::Arc<tokio::sync::RwLock<kiki_api::world_model::WorldModel>>,
     stream_broadcaster: std::sync::Arc<kiki_api::StreamBroadcaster>,
 ) {
@@ -28,12 +27,6 @@ pub async fn run_dcs_lua_client(
         match event {
             DcsEvent::Producer(event) => {
                 handle_producer_event(*event, &world_model, &stream_broadcaster, &radio_tx).await;
-            }
-            DcsEvent::Hello(payload) => {
-                info!(
-                    "Hello from DCS: version={}, source={:?}",
-                    payload.version, payload.source
-                );
             }
             DcsEvent::MissionChange { payload } => {
                 info!(
@@ -57,11 +50,6 @@ pub async fn run_dcs_lua_client(
                         text: payload.text.clone(),
                     })
                     .await;
-            }
-            DcsEvent::Telemetry { payload } => {
-                if let Err(e) = telemetry_tx.send(*payload).await {
-                    warn!("Failed to send telemetry: {}", e);
-                }
             }
         }
     }
