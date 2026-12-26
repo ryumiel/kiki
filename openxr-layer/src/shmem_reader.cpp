@@ -139,6 +139,14 @@ void ShmReader::close() {
   m_atlasChangedPending = false;
 }
 
+std::optional<ShmReader::FrameView> ShmReader::read_frame() {
+  if (!refresh_snapshot()) {
+    return std::nullopt;
+  }
+  return FrameView{m_cachedSessionId, m_cachedFrameRef, m_atlasHeaderSnapshot,
+                   m_atlasPixelsSnapshot, m_layoutSnapshot};
+}
+
 const LayoutDescriptor* ShmReader::read_layout() {
   if (!refresh_snapshot()) {
     return nullptr;
@@ -272,6 +280,8 @@ bool ShmReader::copy_latest_frame() {
       return true;
     }
 
+    // The attempted copy overwrote the pixels, even if validation failed.
+    m_cachedFrameRef = INVALID_FRAME_REF;
     reservation_ref().store(INVALID_FRAME_REF, std::memory_order_seq_cst);
     spin_wait(attempt);
   }

@@ -122,3 +122,16 @@ target_include_directories(atlas_upload_test PRIVATE include src)
 target_compile_features(atlas_upload_test PRIVATE cxx_std_20)
 target_compile_definitions(atlas_upload_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 add_test(NAME atlas_upload_test COMMAND atlas_upload_test)
+
+add_executable(overlay_renderer_test
+  tests/overlay_renderer_test.cpp
+  src/overlay_renderer.cpp
+  src/shmem_reader.cpp
+  src/atlas_upload.cpp
+  src/quad_math.cpp
+)
+target_include_directories(overlay_renderer_test PRIVATE include src ${openxr_sdk_SOURCE_DIR}/include)
+target_compile_features(overlay_renderer_test PRIVATE cxx_std_20)
+target_compile_definitions(overlay_renderer_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(overlay_renderer_test PRIVATE d3d11)
+add_test(NAME overlay_renderer_test COMMAND overlay_renderer_test)
