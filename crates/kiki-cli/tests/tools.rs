@@ -41,6 +41,83 @@ fn reply(stream: &mut TcpStream, body: &str) {
 }
 
 #[test]
+fn status_and_transcript_use_current_core_responses() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connected = serde_json::json!({"connected":true,"stale":false,"epoch":0});
+    let state = serde_json::json!({
+        "version":"0.1.0", "revision":42,
+        "status":{"dcs_bios":connected,"vaicom_state":connected,"vaicom_events":connected,
+                  "dcs_lua":connected,"rio":connected},
+        "snapshot":{"phase":"Enroute","phase_confidence":0.85},
+        "lua":{"aircraft_type":"F-14B","ias_kts":350,"altitude_ft":15000,
+               "heading_rad":-std::f64::consts::FRAC_PI_2,"aoa_deg":8.5,"radar_alt_ft":null,
+               "engine_rpm_pct_l":92,"engine_tit_c_r":650,"fuel_external_kg":300},
+        "bios":{}, "derived":{"power_state":"running","phase":"Enroute","phase_confidence":0.85}
+    });
+    let body = state.to_string();
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert!(read_request(&mut stream).0.starts_with("GET /v1/state "));
+            reply(&mut stream, &body);
+        }
+        let (mut stream, _) = listener.accept().unwrap();
+        assert!(read_request(&mut stream)
+            .0
+            .starts_with("GET /v1/transcripts?category=rio "));
+        reply(
+            &mut stream,
+            r#"{"entries":[{"category":"rio","timestamp":1000,"speaker":"Rio","text":"Ready","is_final":true}],"total":1,"capacity":100}"#,
+        );
+    });
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_kiki-cli"))
+            .env("KIKI_IPC_TOKEN", "test-token")
+            .env("NO_PROXY", "127.0.0.1")
+            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let status = run(&["status"]);
+    assert!(status
+        .lines()
+        .any(|line| line.split_whitespace().eq(["Rio", "connected"])));
+    for field in [
+        "Aircraft: F-14B",
+        "Phase: Enroute (85%)",
+        "IAS: 350 kt",
+        "Altitude: 15000 ft",
+        "Heading: 270°",
+        "AoA: 8.5°",
+        "RPM 92.0%",
+        "TIT 650°C",
+        "External: 300 kg",
+    ] {
+        assert!(status.contains(field), "{status}");
+    }
+    assert!(!status.contains("Radar Alt:"));
+    let raw = run(&["status", "--json"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&raw).unwrap(),
+        state
+    );
+    let transcript = run(&["transcript", "--category", "RIO"]);
+    assert!(
+        transcript.contains("[00:00:01] [RIO] Rio: Ready"),
+        "{transcript}"
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn monitor_displays_stream_telemetry() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
