@@ -351,8 +351,7 @@ impl DcsLuaClient {
         };
         let mut handshake = OwnerHandshake::new();
         let mut authority: Option<ProducerSession> = None;
-        // One fresh challenge per TCP connection, including legacy peers. Legacy
-        // Export ignores input; it never gains occurrence authority from this.
+        // One fresh challenge per TCP connection.
         if write_tx.send(handshake.hello()).is_err() {
             return false;
         }
@@ -906,7 +905,7 @@ mod tests {
         });
         let hello = read_core_hello(&mut server).await;
         let mut bytes = serde_json::to_vec(&unknown_welcome(&hello)).unwrap();
-        bytes.extend_from_slice(b"\n{\"type\":\"telemetry\",\"payload\":{\"mach_number\":0.5}}\n");
+        bytes.extend_from_slice(b"\n{\"type\":\"simulation_stop\",\"payload\":{}}\n");
         server.write_all(&bytes).await.unwrap();
         // Do not drain: Connected fills capture capacity, forcing teardown.
         tokio::time::timeout(Duration::from_secs(2), task)
@@ -1046,7 +1045,7 @@ mod tests {
             serde_json::to_writer(&mut bytes, &response).unwrap();
             bytes.push(b'\n');
         }
-        bytes.extend_from_slice(b"{\"type\":\"telemetry\",\"payload\":{\"mach_number\":0.5}}\n");
+        bytes.extend_from_slice(b"{\"type\":\"simulation_stop\",\"payload\":{}}\n");
         let _ = server.write_all(&bytes).await;
         let _ = server.shutdown().await;
         tokio::time::timeout(Duration::from_secs(2), task)
@@ -1061,12 +1060,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn challenged_unknown_welcome_preserves_only_legacy_compatibility_data() {
-        let (first, events) = owner_fixture(|hello| vec![unknown_welcome(hello)]).await;
-        assert_eq!(events.len(), 3);
-        assert!(matches!(events[0], DcsEvent::Producer(_)));
-        assert!(matches!(events[1], DcsEvent::Telemetry { .. }));
-        assert!(matches!(events[2], DcsEvent::Producer(_)));
+    async fn challenged_unknown_welcome_does_not_admit_unassociated_telemetry() {
+        let (first, events) = owner_fixture(|hello| {
+            vec![
+                unknown_welcome(hello),
+                serde_json::json!({"type":"telemetry","payload":{"mach_number":0.5}}),
+            ]
+        })
+        .await;
+        let mut events = events.into_iter().map(timed_producer);
+        assert!(matches!(events.next(), Some(ProducerEvent::Connected(_))));
+        assert!(matches!(events.next(), Some(ProducerEvent::Lost)));
+        assert!(events.next().is_none());
         let (second, _) = owner_fixture(|hello| vec![unknown_welcome(hello)]).await;
         assert_ne!(first, second, "reconnect reused the owner challenge");
     }
@@ -1161,19 +1166,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fragmented_and_coalesced_legacy_frames_still_deliver() {
-        let bytes = b"{\"type\":\"hello\",\"version\":\"1.0.0\",\"source\":\"dcs_export\"}\n{\"type\":\"telemetry\",\"payload\":{\"mach_number\":0.5}}\n";
+    async fn unassociated_telemetry_never_reaches_the_runtime_before_welcome() {
+        let bytes = b"{\"type\":\"telemetry\",\"payload\":{\"mach_number\":0.5}}\n";
+        for chunk_size in [1, bytes.len()] {
+            assert!(receive_fixture(bytes, chunk_size).await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn fragmented_and_coalesced_lifecycle_frames_still_deliver() {
+        let bytes = b"{\"type\":\"mission_change\",\"payload\":{}}\n{\"type\":\"simulation_stop\",\"payload\":{}}\n";
         for chunk_size in [1, bytes.len()] {
             let events = receive_fixture(bytes, chunk_size).await;
             assert_eq!(events.len(), 2);
-            assert!(matches!(events[0], DcsEvent::Hello(_)));
-            assert!(matches!(events[1], DcsEvent::Telemetry { .. }));
+            assert!(matches!(events[0], DcsEvent::MissionChange { .. }));
+            assert!(matches!(events[1], DcsEvent::SimulationStop { .. }));
         }
     }
 
     #[tokio::test]
     async fn malformed_or_oversize_peer_cannot_continue_with_later_valid_frames() {
-        let valid = b"{\"type\":\"hello\",\"version\":\"1.0.0\"}\n";
+        let valid = b"{\"type\":\"simulation_stop\",\"payload\":{}}\n";
         for invalid in [
             b"{bad}\n".to_vec(),
             vec![0xff, b'\n'],
@@ -1182,7 +1195,9 @@ mod tests {
             let bytes = [invalid, valid.to_vec()].concat();
             assert!(receive_fixture(&bytes, 8192).await.is_empty());
         }
-        assert!(receive_fixture(b"{\"type\":\"hello\"", 1).await.is_empty());
+        assert!(receive_fixture(b"{\"type\":\"simulation_stop\"", 1)
+            .await
+            .is_empty());
     }
 
     #[tokio::test]
@@ -1222,14 +1237,14 @@ mod tests {
         .await
         .unwrap();
         server
-            .write_all(b"\"hello\",\"version\":\"1.0.0\"}\n")
+            .write_all(b"\"simulation_stop\",\"payload\":{}}\n")
             .await
             .unwrap();
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(2), events.recv())
                 .await
                 .unwrap(),
-            Some(DcsEvent::Hello(_))
+            Some(DcsEvent::SimulationStop { .. })
         ));
         server.shutdown().await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), task)

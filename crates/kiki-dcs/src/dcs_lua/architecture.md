@@ -17,8 +17,8 @@ unrecognized or track layout omits the five strings. The raw TID tree and
 track values are not transmitted. Core must establish the readout context
 from compatible cockpit observations before interpreting these fields.
 2. **TCP**: Data sent as newline-delimited JSON.
-3. **Core**: `DcsLuaClient` receives, `TelemetryPayload` parses.
-4. **WorldModel**: `update_from_lua()` merges data into the global state.
+3. **Core**: `DcsLuaClient` delivers admitted Export state captures as typed `TelemetryPayload` values.
+4. **WorldModel**: The runtime checks mission and player association before `update_from_export()` merges the snapshot.
 
 ## Key Decisions
 - **TCP over UDP**: Used for reliability and bidirectional command support (though currently primarily used for telemetry).
@@ -42,8 +42,9 @@ updates, avoiding a race between independent control and UDP data arrivals.
 
 `DcsEvent::Producer` carries typed control/lifecycle/capture/coverage events for
 downstream mission reduction. It cannot be injected through legacy JSON.
-Existing telemetry and UDP views remain explicitly unassociated compatibility
-paths. A protocol-marked packet never falls back to those permissive parsers.
+Export waits for `PeerHello` before sending its welcome. A peer without a role
+receives no telemetry. Protocol-marked packets never fall back to the command
+response or lifecycle event parser.
 
 Producer integer fields retain their raw JSON tokens until BigDecimal parses
 them exactly. The adapter accepts integral decimal/exponent forms and rejects

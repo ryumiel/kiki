@@ -84,8 +84,8 @@ API names and offline fixtures alone are insufficient evidence.
 The existing challenged producer admission supplies immutable session/player
 association before WorldModel mutation. Ownship uses f64 precision and complete
 capture replacement, unlike older optional Lua scalars that merge when present.
-Missing position and heading withdraw independently. Compatibility telemetry
-cannot populate these version-1 facts. Publication and ownship queries check
+Missing position and heading withdraw independently. The TCP adapter rejects
+unassociated telemetry. Publication and ownship queries check
 Lua freshness and player availability under the WorldModel lock. Observed
 seat/slot changes clear them while retaining mission/discussion/radio history;
 fresh qualified captures recover them under the new player Binding. Native

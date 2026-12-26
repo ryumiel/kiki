@@ -3,6 +3,8 @@
 local jsonPath = assert(os.getenv('KIKI_TEST_JSON_LIBRARY'), 'Set KIKI_TEST_JSON_LIBRARY to DCS Scripts/JSON.lua')
 local DcsJSON = assert(loadfile(jsonPath))()
 local failures, passed = 0, 0
+local coreHello = '{"protocol":1,"role":"core","challenge":"core-nonce","producer_id":null,"stream_id":null}\n'
+local activeCoreHello = coreHello:gsub('core%-nonce', '0123456789abcdef0123456789abcdef')
 local navigationWire = {}
 local function test(name, fn)
     local ok, err = pcall(fn)
@@ -272,7 +274,8 @@ test('KikiExport resumes listener and resets capabilities on mission start', fun
     h:load(kiki)
     for mission = 1, 2 do
         h.env.LuaExportStart()
-        h.client = h.socket.tcp(); h.wall = h.wall + 1; h.env.LuaExportAfterNextFrame()
+        h.client = h.socket.tcp(); h.client.inputs = {activeCoreHello}
+        h.wall = h.wall + 1; h.env.LuaExportAfterNextFrame()
         h.env.LuaExportAfterNextFrame() -- drain the queued telemetry on the next frame
         h.env.LuaExportStop(); h:closed()
     end
@@ -552,7 +555,6 @@ local function exportBridge(jsonModule, trace)
     end
     return h
 end
-local coreHello = '{"protocol":1,"role":"core","challenge":"core-nonce","producer_id":null,"stream_id":null}\n'
 local panelHello = '{"protocol":1,"role":"radio_panel","challenge":"panel-nonce","producer_id":"panel","stream_id":"stream"}\n'
 
 test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', function()
@@ -739,7 +741,7 @@ test('navigation route diagnostics are opt-in, permission-gated and do not inven
             eq(x, 123); eq(z, -789)
             return {latitude = 36.2, longitude = -115.0}
         end
-        local peer = h:peer(coreHello)
+        local peer = h:peer(activeCoreHello)
         h:frame()
         eq(routeCalls, tracing and 1 or 0)
         if tracing then
@@ -752,14 +754,20 @@ test('navigation route diagnostics are opt-in, permission-gated and do not inven
             eq(routeCalls, 1)
             assert(table.concat(h.logs, '\n'):find('navigation_route status=restricted', 1, true))
         end
-        assert(not table.concat(peer.writes):find('"kind":"references"', 1, true))
+        for line in table.concat(peer.writes):gmatch('[^\n]+') do
+            local capture = DcsJSON:decode(line)
+            if capture.kind == 'references' then
+                eq(capture.payload.available, false)
+                eq(next(capture.payload.references), nil)
+            end
+        end
         h.env.LuaExportStop(); h:closed()
     end
 end)
 
 test('ownship capture uses DCS conversion and independently withdraws unavailable accessors', function()
     local h = exportBridge()
-    local peer = h:peer(coreHello)
+    local peer = h:peer(activeCoreHello)
     h.env.LoIsOwnshipExportAllowed = function() return true end
     h.env.LoGetSelfData = function() return {Position = {x = 123, y = 456, z = -789}} end
     h.env.LoCoordinatesToGeoCoordinates = function(x, z)
@@ -772,7 +780,7 @@ test('ownship capture uses DCS conversion and independently withdraws unavailabl
         local latest
         for line in table.concat(peer.writes):gmatch('[^\n]+') do
             local value = DcsJSON:decode(line)
-            if value.type == 'telemetry' then latest = value.payload end
+            if value.kind == 'state' then latest = value.payload end
         end
         return assert(latest)
     end
@@ -813,11 +821,24 @@ test('export bridge survives an incompatible shared JSON module cache', function
     end
 end)
 
+test('bridge sends nothing until PeerHello and welcomes Core before registered state', function()
+    local h = exportBridge(); local peer = h:peer()
+    h:frame(); h:frame(); eq(#peer.writes, 0)
+    peer.inputs = {activeCoreHello}; h:frame(); h:frame()
+    local wire = table.concat(peer.writes)
+    local welcome = DcsJSON:decode(wire:match('^[^\n]+'))
+    eq(welcome.phase, 'active')
+    assert(wire:find('"kind":"state"', 1, true))
+    assert(not wire:find('"type":"telemetry"', 1, true))
+    h.env.LuaExportStop(); h:closed()
+end)
+
 test('bridge challenged roles remain unknown and independent', function()
     local h = exportBridge(); local core = h:peer(coreHello); h:frame()
     local wire = table.concat(core.writes)
     assert(wire:find('"challenge":"core%-nonce"') and wire:find('"phase":"unknown"'))
     assert(wire:find('"epoch":null') and wire:find('"registrations":%[%]'))
+    assert(not wire:find('"type":"telemetry"') and not wire:find('"kind":"state"'))
     local panelPeer = h:peer(panelHello); h:frame(); h:frame()
     wire = table.concat(panelPeer.writes)
     assert(wire:find('"owner_snapshot":null') and not wire:find('"type":"telemetry"'))
@@ -885,7 +906,7 @@ test('bridge wire limit includes newline and retained fragments', function()
 end)
 
 test('bridge queue overflow closes slow Core without blocking panel', function()
-    local h = exportBridge(); local core = h:peer(coreHello); core.blocked = true
+    local h = exportBridge(); local core = h:peer(activeCoreHello); core.blocked = true
     local panelPeer = h:peer(panelHello)
     h.env.LoGetPilotName = function() return string.rep('x', 63000) end
     for _ = 1, 7 do h:frame() end
@@ -908,7 +929,6 @@ test('bridge read error revokes only the affected peer', function()
     h.env.LuaExportStop(); h:closed()
 end)
 
-local activeCoreHello = coreHello:gsub('core%-nonce', '0123456789abcdef0123456789abcdef')
 local radioHello = panelHello:gsub('"producer_id":"panel"', '"producer_id":"kiki_panel_radio"')
 local stateHello = panelHello:gsub('"producer_id":"panel"', '"producer_id":"kiki_panel_state"')
 local function wireField(peer, field)
