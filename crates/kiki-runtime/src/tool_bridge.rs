@@ -1,6 +1,5 @@
 use log::info;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,18 +7,11 @@ use kiki_api::world_model::{ActiveTx, ToolValidationContext};
 use kiki_core::contracts;
 use kiki_core::intents::catalog::{IntentCatalog, IntentEntry};
 
-static LEGACY_CHECKLIST_NAMESPACE_COUNT: AtomicU64 = AtomicU64::new(0);
-
-fn normalize_checklist_intent(intent: &str) -> String {
-    if let Some(suffix) = intent.strip_prefix("CHECKLIST.") {
-        LEGACY_CHECKLIST_NAMESPACE_COUNT.fetch_add(1, Ordering::Relaxed);
-        return format!("CHK.{suffix}");
-    }
-    intent.to_string()
-}
-
-pub fn legacy_checklist_namespace_count() -> u64 {
-    LEGACY_CHECKLIST_NAMESPACE_COUNT.load(Ordering::Relaxed)
+pub(crate) fn normalize_checklist_intent(intent: &str) -> String {
+    intent
+        .strip_prefix("CHECKLIST.")
+        .map(|suffix| format!("CHK.{suffix}"))
+        .unwrap_or_else(|| intent.to_string())
 }
 
 pub struct SystemConfig {
@@ -497,6 +489,16 @@ mod tests {
             context_id: "test".to_string(),
             trace_id: Some("trace-123".to_string()),
             timestamp: Some("2024-01-01T00:00:00Z".to_string()),
+        }
+    }
+
+    #[test]
+    fn checklist_alias_and_canonical_intent_pass_bridge_validation() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx(ActiveTx::None, &[], &[], &[], None);
+        for intent in ["CHECKLIST.LANDING", "CHK.LANDING"] {
+            assert_eq!(bridge.blocked_reason_for_intent(&ctx, intent), None);
+            assert!(bridge.execute(&ctx, make_request(intent)).executed);
         }
     }
 

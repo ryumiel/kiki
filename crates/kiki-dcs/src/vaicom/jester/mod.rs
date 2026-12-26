@@ -1,215 +1,33 @@
-//! Jester (F-14 AI RIO) command surface for VAICOM execution.
+//! F-14 Jester wheel execution, tuning encoders and Chunk 10 state.
 //!
-//! This module owns:
-//! - intent-to-command matching via `IntentMatcher`
-//! - serialized execution through `JesterController`
-//! - menu-sequence and direct PROXY/JESTER device actions
-//! - lightweight state tracking used for redundancy checks
-//!
-//! # Architecture
-//!
-//! ```text
-//! transcript -> IntentMatcher::match_intent() -> JesterCommand -> JesterController::execute() -> VAICOM UDP
-//! ```
-//!
-//! # Example
-//!
-//! This example is compiled without running because execution sends VAICOM UDP commands.
-//!
-//! ```no_run
-//! use kiki_core::intents::catalog::IntentCatalog;
-//! use kiki_dcs::vaicom::jester::JesterController;
-//! use kiki_dcs::vaicom::VaicomClient;
-//! use std::sync::Arc;
-//!
-//! # tokio::runtime::Runtime::new().unwrap().block_on(async {
-//! let client = Arc::new(VaicomClient::new().await.unwrap());
-//! let catalog = IntentCatalog::load_default().unwrap();
-//! let controller = JesterController::new(client, &catalog);
-//!
-//! controller.execute_from_voice("track while scan").await.unwrap();
-//! controller.set_silenced(true).await.unwrap();
-//! # });
-//! ```
+//! Core resolves catalog mappings and queues direct device actions separately.
 
 use crate::error::DcsError;
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::protocol::{DeviceAction, VaicomCommand};
-use kiki_core::intents::catalog::IntentCatalog;
 use std::fmt;
-use std::sync::Arc;
-use tokio::sync::Mutex;
 
-pub mod commands;
-pub mod intents;
-pub mod sequences;
 pub mod state;
 pub mod tuning;
 
-pub use commands::{CommandType, JesterCommand};
-pub use intents::{IntentMatch, IntentMatcher, OwnedIntentPattern};
-pub use sequences::{build_command_actions, build_direct_action, build_menu_sequence};
 pub use state::{JesterState, RadarMode, WeaponType};
 
 #[derive(Debug, Clone)]
 pub enum JesterError {
-    Unverified {
-        intent_id: String,
-    },
-    Transport(String),
     InvalidCommand(String),
-    Redundant {
-        command: String,
-        current_state: String,
-    },
 }
 
 impl fmt::Display for JesterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            JesterError::Unverified { intent_id } => write!(
-                f,
-                "Command '{}' not yet verified from VAICOM research",
-                intent_id
-            ),
-            JesterError::Transport(msg) => write!(f, "VAICOM transport error: {}", msg),
             JesterError::InvalidCommand(msg) => write!(f, "Invalid command: {}", msg),
-            JesterError::Redundant {
-                command,
-                current_state,
-            } => write!(
-                f,
-                "Command '{}' is redundant (already in {})",
-                command, current_state
-            ),
         }
     }
 }
 
 impl std::error::Error for JesterError {}
 
-/// Controller for stateful Jester command execution.
-///
-/// Uses a mutex to serialize command execution, preventing
-/// overlapping sequences that could cause menu state desync.
-pub struct JesterController {
-    client: Arc<VaicomClient>,
-    state: Mutex<JesterState>,
-    matcher: IntentMatcher,
-}
-
-impl JesterController {
-    pub fn new(client: Arc<VaicomClient>, catalog: &IntentCatalog) -> Self {
-        Self {
-            client,
-            state: Mutex::new(JesterState::new()),
-            matcher: IntentMatcher::from_catalog(catalog),
-        }
-    }
-
-    pub async fn execute(&self, command: JesterCommand) -> Result<(), JesterError> {
-        let mut state = self.state.lock().await;
-
-        if state.is_redundant(command) {
-            tracing::warn!(
-                command = command.name(),
-                radar_mode = ?state.radar_mode,
-                "Redundant Jester command, executing anyway"
-            );
-        }
-
-        execute_command(&self.client, command).await?;
-        state.record_command(command);
-        Ok(())
-    }
-
-    pub async fn observe_chunk10(&self, chunk: &crate::vaicom::chunks::Chunk10Payload) {
-        let mut state = self.state.lock().await;
-        state.update_from_chunk10(chunk);
-    }
-
-    pub async fn execute_from_voice(&self, input: &str) -> Result<JesterCommand, JesterError> {
-        let intent = self
-            .matcher
-            .match_intent(input)
-            .ok_or_else(|| JesterError::InvalidCommand(format!("No match: {}", input)))?;
-        self.execute(intent.command).await?;
-        Ok(intent.command)
-    }
-
-    pub async fn set_silenced(&self, silenced: bool) -> Result<(), JesterError> {
-        let command = if silenced {
-            JesterCommand::Silence
-        } else {
-            JesterCommand::Unsilence
-        };
-        self.execute(command).await
-    }
-
-    pub async fn send_set_command(&self, command: u32, value: f64) -> Result<(), JesterError> {
-        use crate::vaicom::protocol::DeviceAction;
-
-        let action = DeviceAction {
-            device: 1, // PROXY device ID (routes SET commands to internal handlers)
-            command,
-            value,
-        };
-
-        let cmd = VaicomCommand::DeviceControl {
-            device: None,
-            command: None,
-            value: None,
-            extsequence: vec![action],
-            devsequence: Vec::new(),
-            client: "KIKI".to_string(),
-        };
-
-        self.client
-            .send_command(cmd)
-            .await
-            .map_err(|e| JesterError::Transport(e.to_string()))
-    }
-
-    pub fn state(&self) -> &Mutex<JesterState> {
-        &self.state
-    }
-}
-
-pub async fn execute_command(
-    client: &VaicomClient,
-    command: JesterCommand,
-) -> Result<(), JesterError> {
-    if !command.is_verified() {
-        return Err(JesterError::Unverified {
-            intent_id: command.name().to_string(),
-        });
-    }
-
-    let actions = build_command_actions(command);
-    if actions.is_empty() {
-        return Err(JesterError::InvalidCommand(format!(
-            "No actions generated for command {}",
-            command.name()
-        )));
-    }
-
-    let cmd = VaicomCommand::DeviceControl {
-        device: None,
-        command: None,
-        value: None,
-        extsequence: actions,
-        devsequence: Vec::new(),
-        client: "KIKI".to_string(),
-    };
-
-    client
-        .send_command(cmd)
-        .await
-        .map_err(|e| JesterError::Transport(e.to_string()))
-}
-
-/// Maps a Jester command sequence to VAICOM DeviceControl format and executes it.
-/// BACKWARD COMPATIBILITY: This is the legacy API from the old jester.rs
+/// Opens the Jester wheel and sends the selected options in one VAICOM datagram.
 pub async fn execute_jester_command(
     client: &VaicomClient,
     sequence: Vec<u8>,
@@ -241,54 +59,4 @@ pub async fn execute_jester_command(
     };
 
     client.send_command(cmd).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_jester_error_display_unverified() {
-        let err = JesterError::Unverified {
-            intent_id: "radar_tws".to_string(),
-        };
-        assert_eq!(
-            err.to_string(),
-            "Command 'radar_tws' not yet verified from VAICOM research"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_unverified_command_returns_error() {
-        let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let client = VaicomClient::with_target(capture.local_addr().unwrap())
-            .await
-            .expect("client init");
-        let result = execute_command(&client, JesterCommand::InternalTestUnverified).await;
-        match result {
-            Err(JesterError::Unverified { intent_id }) => {
-                assert_eq!(intent_id, "internal_test_unverified");
-            }
-            _ => panic!("Expected unverified error"),
-        }
-    }
-
-    #[test]
-    fn test_execute_jester_command_signature() {
-        let _ = execute_jester_command;
-    }
-}
-
-#[cfg(test)]
-mod controller_tests {
-    use super::*;
-
-    #[test]
-    fn test_controller_type_signature() {
-        // Verify JesterController exists and has expected methods
-        fn _assert_send_sync<T: Send + Sync>() {}
-        // JesterController should be Send + Sync for async use
-        // This is a compile-time check
-        _assert_send_sync::<JesterController>();
-    }
 }

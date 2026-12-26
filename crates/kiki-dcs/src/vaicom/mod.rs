@@ -18,10 +18,7 @@ mod tests;
 pub use client::VaicomClient;
 pub use events::VaicomEventListener;
 pub use intents::{execute_comm_intent, send_intent_direct, CommError, CommResult};
-pub use jester::execute_jester_command;
-pub use jester::{
-    execute_command as execute_jester, IntentMatcher, JesterCommand, JesterError, JesterState,
-};
+pub use jester::{execute_jester_command, JesterError, JesterState};
 pub use presets::ChannelPreset;
 pub use radio::VaicomRadioState;
 pub use recipients::RecipientRegistry;

@@ -1,150 +1,69 @@
-//! Integration tests for Jester command execution.
+//! Check the catalog mappings and capture wheel commands on a private UDP port.
 
-use kiki_dcs::vaicom::jester::{build_command_actions, CommandType, IntentMatcher, JesterCommand};
+use kiki_core::aircraft::AircraftCommands;
+use kiki_dcs::vaicom::{execute_jester_command, VaicomClient};
+use serde_json::json;
+use std::time::Duration;
+use tokio::net::UdpSocket;
 
-#[test]
-fn test_all_commands_are_verified() {
-    let commands = [
-        JesterCommand::RadarTws,
-        JesterCommand::RadarRws,
-        JesterCommand::RadarModeAuto,
-        JesterCommand::RadarBreakLock,
-        JesterCommand::RadarPulseStt,
-        JesterCommand::RadarPdStt,
-        JesterCommand::RadarSpotlight,
-        JesterCommand::WeaponPhoenix,
-        JesterCommand::WeaponSparrow,
-        JesterCommand::WeaponSidewinder,
-        JesterCommand::WeaponGun,
-        JesterCommand::NavTacan,
-        JesterCommand::NavWptNext,
-        JesterCommand::NavWptPrev,
-        JesterCommand::DatalinkOn,
-        JesterCommand::DatalinkOff,
-        JesterCommand::CmChaff,
-        JesterCommand::CmFlare,
-        JesterCommand::CmEcm,
-        JesterCommand::CrewEjectWarn,
-        JesterCommand::Silence,
-        JesterCommand::Unsilence,
-    ];
+#[tokio::test]
+async fn jester_wheel_sends_open_then_catalog_options() {
+    let capture = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = VaicomClient::with_target(capture.local_addr().unwrap())
+        .await
+        .unwrap();
+    let catalog = AircraftCommands::load_f14();
+    for (id, commands) in [
+        ("JESTER.RADAR_MODE_AUTO", vec![3550, 3552, 3555, 3551]),
+        ("JESTER.WEAPON_PHOENIX", vec![3550, 3552, 3551]),
+        ("JESTER.NAV_WPT_NEXT", vec![3550, 3553, 3552, 3551]),
+    ] {
+        let entry = catalog.lookup_by_intent_id(id).unwrap();
+        assert!(entry.verified);
+        assert_eq!(entry.command_type, "menu");
+        execute_jester_command(&client, entry.sequence.clone().unwrap())
+            .await
+            .unwrap();
 
-    for cmd in commands {
-        assert!(cmd.is_verified(), "Command {:?} should be verified", cmd);
-
-        let actions = build_command_actions(cmd);
-        assert!(
-            !actions.is_empty(),
-            "Command {:?} should generate actions",
-            cmd
+        let mut buf = [0; 2048];
+        let len = tokio::time::timeout(Duration::from_secs(2), capture.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let wire: serde_json::Value = serde_json::from_slice(&buf[..len]).unwrap();
+        let actions: Vec<_> = commands
+            .into_iter()
+            .map(|command| json!({"device": 62, "command": command, "value": 1.0}))
+            .collect();
+        assert_eq!(
+            wire,
+            json!({
+                "type": "mission.player.devicecontrol",
+                "client": "KIKI",
+                "extsequence": actions,
+                "devsequence": [],
+            }),
+            "{id}"
         );
     }
 }
 
 #[test]
-fn test_all_intents_have_matching_commands() {
-    use kiki_core::intents::catalog::IntentCatalog;
-
-    let catalog = IntentCatalog::load_default().expect("catalog load failed");
-    let matcher = IntentMatcher::from_catalog(&catalog);
-
-    assert_eq!(matcher.pattern_count(), 22, "Expected 22 intent patterns");
-
-    for pattern in matcher.patterns() {
-        let first_phrase = &pattern.phrases[0];
-        let result = matcher
-            .match_intent(first_phrase)
-            .unwrap_or_else(|| panic!("Phrase '{}' should match", first_phrase));
-        assert_eq!(
-            result.command, pattern.command,
-            "Phrase '{}' should match {:?}",
-            first_phrase, pattern.command
-        );
+fn jester_direct_mappings_have_no_wheel_sequence() {
+    let catalog = AircraftCommands::load_f14();
+    for (id, command, value) in [
+        ("JESTER.RADAR_TWS", 3589, 1.0),
+        ("JESTER.RADAR_RWS", 3590, 1.0),
+        ("JESTER.RADAR_BREAK_LOCK", 3577, 1.0),
+        ("JESTER.SILENCE", 3564, -1.0),
+        ("JESTER.UNSILENCE", 3564, 0.0),
+    ] {
+        let entry = catalog.lookup_by_intent_id(id).unwrap();
+        assert!(entry.verified);
+        assert_eq!(entry.command_type, "direct");
+        assert_eq!(entry.device_id, Some(62));
+        assert_eq!(entry.command_id, Some(command));
+        assert_eq!(entry.value, Some(value));
+        assert!(entry.sequence.is_none());
     }
-}
-
-#[test]
-fn test_menu_sequences_have_correct_structure() {
-    // Menu sequences should: open menu, select options, close menu
-    let seq_auto: &[u8] = &[2, 5, 1];
-    let seq_phoenix: &[u8] = &[2, 1];
-    let seq_nav: &[u8] = &[3, 2, 1];
-    let menu_commands = [
-        (JesterCommand::RadarModeAuto, seq_auto),
-        (JesterCommand::WeaponPhoenix, seq_phoenix),
-        (JesterCommand::NavWptNext, seq_nav),
-    ];
-
-    for (cmd, expected_seq) in menu_commands {
-        match cmd.command_type() {
-            CommandType::MenuSequence(ref seq) => {
-                assert_eq!(
-                    seq.as_slice(),
-                    expected_seq,
-                    "Command {:?} should have sequence {:?}",
-                    cmd,
-                    expected_seq
-                );
-            }
-            _ => panic!("Command {:?} should be MenuSequence", cmd),
-        }
-
-        let actions = build_command_actions(cmd);
-        // Menu sequence = 1 (open) + N (options) + 1 (close)
-        assert_eq!(
-            actions.len(),
-            expected_seq.len() + 2,
-            "Command {:?} should have {} actions",
-            cmd,
-            expected_seq.len() + 2
-        );
-
-        // First action is menu open
-        assert_eq!(actions[0].command, 3550);
-        assert_eq!(actions[0].value, -1.0);
-
-        // Last action is menu close
-        assert_eq!(actions.last().unwrap().command, 3725);
-    }
-}
-
-#[test]
-fn test_direct_commands_have_single_action() {
-    let direct_commands = [
-        JesterCommand::RadarTws,
-        JesterCommand::RadarRws,
-        JesterCommand::RadarBreakLock,
-        JesterCommand::Silence,
-        JesterCommand::Unsilence,
-    ];
-
-    for cmd in direct_commands {
-        let actions = build_command_actions(cmd);
-        assert_eq!(
-            actions.len(),
-            1,
-            "Direct command {:?} should have exactly 1 action",
-            cmd
-        );
-        assert_eq!(
-            actions[0].device, 62,
-            "Direct command {:?} should target device 62",
-            cmd
-        );
-    }
-}
-
-#[test]
-fn test_silence_unsilence_values() {
-    let silence_actions = build_command_actions(JesterCommand::Silence);
-    assert_eq!(
-        silence_actions[0].value, -1.0,
-        "Silence should use value -1.0"
-    );
-
-    let unsilence_actions = build_command_actions(JesterCommand::Unsilence);
-    assert_eq!(
-        unsilence_actions[0].value, 0.0,
-        "Unsilence should use value 0.0"
-    );
 }
