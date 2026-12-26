@@ -30,7 +30,7 @@ flowchart LR
       Lua["DCS Lua export TCP 44100"] --> Adapter["Lua adapter"]
       Ingest -->|Controls and gauges| WorldModel["kiki-api WorldModel"]
       Adapter -->|LuaSnapshot| WorldModel
-      Vaicom["VAICOM UDP 33492 and 44111"] --> WorldModel
+      Vaicom["VAICOM panel via Export producer bridge"] --> WorldModel
       WorldModel --> State["/v1/state"]
       WorldModel --> Stream["/v1/stream and local consumers"]
 ```

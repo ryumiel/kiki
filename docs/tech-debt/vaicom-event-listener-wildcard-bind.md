@@ -4,13 +4,13 @@
 
 - `crates/kiki-dcs/src/vaicom/events.rs`
 - `crates/kiki-dcs/src/vaicom/state.rs`
-- `crates/kiki-runtime/src/runtime/startup.rs`
+- `crates/kiki-tools/src/live_test/repl.rs`
 
 ## Impact
 
 The VAICOM state listener binds to loopback, but the VAICOM event listener binds to `0.0.0.0`.
-That leaves the event path with a broader network exposure posture than the state path and the
-shared Core/Rio listener policy.
+The live-test REPL also binds the event port on all interfaces. This affects standalone
+diagnostics. Core no longer starts the UDP event listener.
 
 ## Why It Exists
 

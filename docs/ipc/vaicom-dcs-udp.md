@@ -13,9 +13,9 @@
 | Port | Owner When VAICOM App Running | Owner When Using Kiki |
 |------|-------------------------------|--------------------------------------|
 | 33491 | DCS (via Export.lua forward) | DCS (via Export.lua) |
-| 33492 | **VAICOM Pro App** | **Kiki runtime** |
+| 33492 | **VAICOM Pro App** | Standalone state diagnostics |
 | 33334 | DCS (RadioCommandDialogsPanel) | DCS (patched scripts) |
-| 44111 | **VAICOM Pro App** | **Kiki runtime** |
+| 44111 | **VAICOM Pro App** | Standalone event diagnostics |
 
 ## Communication Flow
 
@@ -35,11 +35,13 @@
          │         (33492)            │                           │
 ```
 
-When Kiki replaces the VAICOM Pro App, the flow simplifies:
+Standalone diagnostics can request and inspect the legacy UDP outputs directly.
+Core sends the same `RequestUpdate` command but takes state and radio captures
+only from the [producer bridge](#producer-bridge-transition).
 
 ```
 ┌──────────────────┐                                     ┌─────────────────┐
-│   Kiki runtime   │         UDP Direct                  │      DCS        │
+│ Kiki diagnostics │         UDP Direct                  │      DCS        │
 │                  │◄───────────────────────────────────►│  (Patched Lua)  │
 └────────┬─────────┘                                     └────────┬────────┘
          │                                                        │

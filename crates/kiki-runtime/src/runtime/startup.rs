@@ -5,7 +5,7 @@ use kiki_api::{run_http_server, ApiRuntime, StreamBroadcaster};
 use kiki_core::contracts::OverlayPayload;
 use kiki_dcs::dcs_bios::DcsControlCatalog;
 use kiki_dcs::dcs_lua::{DcsCommand, TelemetryPayload};
-use kiki_dcs::vaicom::{VaicomClient, VaicomEventListener, VaicomStateListener, VaicomStateUpdate};
+use kiki_dcs::vaicom::VaicomClient;
 use log::{info, warn};
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio::task::JoinHandle;
@@ -223,38 +223,6 @@ impl CoreRuntime {
                         .await
                         .set_vaicom_client(vaicom_client.clone());
 
-                    let (state_tx, state_rx) = mpsc::channel::<VaicomStateUpdate>(32);
-                    let (event_tx, event_rx) =
-                        mpsc::channel::<kiki_dcs::vaicom::protocol::RadioEvent>(32);
-
-                    let state_listener =
-                        VaicomStateListener::new(kiki_dcs::vaicom::VAICOM_STATE_PORT, state_tx);
-                    let event_listener =
-                        VaicomEventListener::new(kiki_dcs::vaicom::VAICOM_EVENTS_PORT, event_tx);
-
-                    let mut state_shutdown = shutdown_rx.resubscribe();
-                    handles.push(tokio::spawn(async move {
-                        tokio::select! {
-                            _ = state_shutdown.recv() => {}
-                            result = state_listener.run() => {
-                                if let Err(error) = result {
-                                    log::error!(target: LOG_TARGET, "VAICOM state listener error: {error}");
-                                }
-                            }
-                        }
-                    }));
-                    let mut event_shutdown = shutdown_rx.resubscribe();
-                    handles.push(tokio::spawn(async move {
-                        tokio::select! {
-                            _ = event_shutdown.recv() => {}
-                            result = event_listener.run() => {
-                                if let Err(error) = result {
-                                    log::error!(target: LOG_TARGET, "VAICOM event listener error: {error}");
-                                }
-                            }
-                        }
-                    }));
-
                     // Send initial RequestUpdate so DCS starts broadcasting state chunks
                     if let Err(e) = vaicom_client.send_request_update().await {
                         warn!(target: LOG_TARGET, "VAICOM initial RequestUpdate failed: {}", e);
@@ -263,19 +231,13 @@ impl CoreRuntime {
                     }
 
                     let vaicom_shutdown = shutdown_rx.resubscribe();
-                    let vaicom_radio_tx = radio_message_tx.clone();
                     let vaicom_world_model = world_model.clone();
-                    let vaicom_stream = stream_broadcaster.clone();
                     let vaicom_catalog = runtime.read().await.catalog.clone();
                     handles.push(tokio::spawn(run_vaicom_manager(VaicomManagerContext {
                         catalog: vaicom_catalog,
                         vaicom_client,
                         command_rx,
-                        state_rx,
-                        event_rx,
                         world_model: vaicom_world_model,
-                        stream_broadcaster: vaicom_stream,
-                        radio_tx: vaicom_radio_tx,
                         shutdown: vaicom_shutdown,
                     })));
 
