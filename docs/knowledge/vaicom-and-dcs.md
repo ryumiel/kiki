@@ -52,8 +52,8 @@ In [legacy ingestion](../../crates/kiki-runtime/src/runtime/vaicom_task.rs), an 
 `MissionStart` suppresses duplicate start inference on the next snapshot. Otherwise,
 [`detect_new_mission`](../../crates/kiki-dcs/src/vaicom/state.rs) infers a start when
 there is no previous identity or when `id`, `playerunitid`, `missiontitle`, or `easycomms`
-changes. `MissionEnd` clears the stored identity and current state and enters Ready Room
-mode. A fresh snapshot exits Ready Room mode.
+changes. `MissionEnd` clears the stored identity. For Core dispatch requirements,
+see the [VAICOM comms model](../arch/vaicom-comms-model.md#mission-lifecycle-beacons).
 
 With producer context enabled, Core suppresses publication of both explicit and inferred
 legacy mission boundaries. Core assigns a mission UUID to each
