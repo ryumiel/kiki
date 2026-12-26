@@ -227,6 +227,9 @@ impl CommandCheck {
 // The panel exports DCS message fields, not the positional SetParameters arguments.
 // DCS Scripts/Speech/common.lua (wingmen and ground) and NATO.lua (CAS check-in).
 fn parameters_match(key: &str, args: &[Value], event: Option<&Value>) -> bool {
+    if event.is_some_and(|value| !value.is_object()) {
+        return false;
+    }
     let fields = event.unwrap_or(&Value::Null);
     match (key, args) {
         ("wMsgLeaderMakeRecon", [whom, range]) => {
@@ -261,6 +264,12 @@ mod tests {
     fn radio_fields_distinguish_commands_with_the_same_message_key() {
         let recon = json!({"whom": 5, "range": 1852, "bearing": 1.4});
         let check_in = json!({"time_on_station": {"start": 120, "duration": 300}});
+        assert!(!parameters_match(
+            "wMsgLeaderCheckIn",
+            &[],
+            Some(&json!([300]))
+        ));
+        assert!(!parameters_match("wMsgLeaderCheckIn", &[], Some(&check_in)));
         let power = json!({"on": false});
         for (key, args, fields, other) in [
             (
