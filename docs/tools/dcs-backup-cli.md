@@ -16,6 +16,13 @@ Binary location: `target/release/dcs-backup` (or `target/debug/dcs-backup` for d
 
 ## Quick Start
 
+Put [top-level options](#global-options) before the subcommand. To select a
+specific installation, supply **both** `--dcs-root` and `--saved-games`.
+If either is missing, the CLI ignores any lone path and attempts
+[automatic discovery](../../crates/kiki-tools/src/patcher/detection.rs) using
+Windows installation paths and the user's Saved Games folder. `list` skips
+discovery and reads only the backup directory.
+
 ```bash
 # Check DCS installation status
 dcs-backup status
@@ -56,14 +63,8 @@ Back up the Saved Games Scripts directory (`%USERPROFILE%\Saved Games\DCS.openbe
 
 **Usage:**
 ```bash
-dcs-backup backup-saved-games [OPTIONS]
+dcs-backup [OPTIONS] backup-saved-games
 ```
-
-**Options:**
-- `--dcs-root <PATH>` - Override DCS installation path
-- `--saved-games <PATH>` - Override Saved Games path
-- `--backup-dir <PATH>` - Backup directory (default: `<app-data>/dcs-backups/`)
-- `--verbose` - Show detailed progress
 
 **Output:**
 ```
@@ -86,14 +87,8 @@ Back up the F-14 aircraft module (`{DCS_ROOT}\Mods\aircraft\F14\`). Only `.lua` 
 
 **Usage:**
 ```bash
-dcs-backup backup-f14 [OPTIONS]
+dcs-backup [OPTIONS] backup-f14
 ```
-
-**Options:**
-- `--dcs-root <PATH>` - Override DCS installation path
-- `--saved-games <PATH>` - Override Saved Games path
-- `--backup-dir <PATH>` - Backup directory (default: `<app-data>/dcs-backups/`)
-- `--verbose` - Show detailed progress
 
 **Output:**
 ```
@@ -117,19 +112,12 @@ Run all three backups in sequence: DCS Scripts + Saved Games + F-14 module. Cont
 
 **Usage:**
 ```bash
-dcs-backup backup-all [OPTIONS]
+dcs-backup [OPTIONS] backup-all
 ```
-
-**Options:**
-- `--dcs-root <PATH>` - Override DCS installation path
-- `--saved-games <PATH>` - Override Saved Games path
-- `--backup-dir <PATH>` - Backup directory (default: `<app-data>/dcs-backups/`)
-- `--dry-run` - Show what would be done (DCS Scripts only)
-- `--verbose` - Show detailed progress
 
 **Example:**
 ```bash
-dcs-backup backup-all --verbose
+dcs-backup --verbose backup-all
 ```
 
 **Output:**
@@ -170,13 +158,8 @@ Show detected DCS installation and current script state.
 
 **Usage:**
 ```bash
-dcs-backup status [OPTIONS]
+dcs-backup [OPTIONS] status
 ```
-
-**Options:**
-- `--dcs-root <PATH>` - Override DCS installation path
-- `--saved-games <PATH>` - Override Saved Games path
-- `--verbose` - Show detailed information
 
 **Example Output:**
 ```
@@ -199,16 +182,11 @@ Create a versioned backup of DCS Scripts/ directory.
 
 **Usage:**
 ```bash
-dcs-backup backup [OPTIONS]
+dcs-backup [OPTIONS] backup [--state <STATE>]
 ```
 
 **Options:**
 - `--state <STATE>` - Backup state: `original`, `patched`, or `auto` (default: auto)
-- `--dcs-root <PATH>` - Override DCS installation path
-- `--saved-games <PATH>` - Override Saved Games path
-- `--backup-dir <PATH>` - Backup directory (default: `<app-data>/dcs-backups/`)
-- `--dry-run` - Show what would be backed up without creating backup
-- `--verbose` - Show detailed progress
 
 **Default Backup Location:**
 By default, backups are stored in `<app-data>/dcs-backups/` where `<app-data>` is determined by the [App Data Directories](../getting-started.md#app-data-directories) resolution chain:
@@ -233,10 +211,10 @@ dcs-backup backup --state original
 dcs-backup backup --state patched
 
 # Dry run to preview
-dcs-backup backup --dry-run
+dcs-backup --dry-run backup
 
 # Custom backup location
-dcs-backup backup --backup-dir ~/dcs-backups
+dcs-backup --backup-dir ~/dcs-backups backup
 ```
 
 **Output:**
@@ -288,11 +266,8 @@ List all available backups.
 
 **Usage:**
 ```bash
-dcs-backup list [OPTIONS]
+dcs-backup [OPTIONS] list
 ```
-
-**Options:**
-- `--backup-dir <PATH>` - Backup directory (default: `.dcs-backups/`)
 
 **Example Output:**
 ```
@@ -321,7 +296,7 @@ Restore DCS scripts from a backup.
 
 **Usage:**
 ```bash
-dcs-backup restore --version <VERSION> --state <STATE> [OPTIONS]
+dcs-backup [OPTIONS] restore --version <VERSION> --state <STATE> [--force]
 ```
 
 **Required Arguments:**
@@ -330,9 +305,6 @@ dcs-backup restore --version <VERSION> --state <STATE> [OPTIONS]
 
 **Options:**
 - `--force` - Skip confirmation prompt
-- `--dcs-root <PATH>` - Override DCS installation path
-- `--saved-games <PATH>` - Override Saved Games path
-- `--backup-dir <PATH>` - Backup directory (default: `.dcs-backups/`)
 
 **Examples:**
 
@@ -393,35 +365,32 @@ Safety backup created at: C:\Program Files\Eagle Dynamics\.dcs-restore-safety/
 
 ## Global Options
 
-These options apply to all commands:
+See `dcs-backup --help` and the [CLI parser](../../crates/kiki-tools/src/bin/dcs_backup.rs)
+for top-level options. Subcommand flags such as `backup --state` and
+`restore --force` follow the subcommand.
 
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--dcs-root <PATH>` | DCS installation root path | Auto-detected |
 | `--saved-games <PATH>` | Saved Games DCS folder | Auto-detected |
-| `--backup-dir <PATH>` | Backup directory | `.dcs-backups/` |
+| `--backup-dir <PATH>` | Backup directory | `<app-data>/dcs-backups/` (fallback: `.dcs-backups/`) |
 | `--verbose` | Verbose output | Off |
-| `--dry-run` | Show what would be done (backup only) | Off |
+| `--dry-run` | Preview backup commands only; does not prevent a restore | Off |
 | `-h, --help` | Print help | - |
 | `-V, --version` | Print version | - |
 
 ## WSL Usage
 
-The tool automatically detects WSL and translates Windows paths:
+For a Linux build running inside WSL, use the mounted paths for both folders.
+Replace `YourName` and adjust the mount point and folder names for your installation.
+The CLI does not translate Windows paths.
 
 ```bash
-# From WSL, paths are auto-translated
-dcs-backup status
-# Detects: /mnt/c/Program Files/Eagle Dynamics/DCS World OpenBeta
-
-# Manual path override works from WSL
-dcs-backup --dcs-root "/mnt/c/Program Files/Eagle Dynamics/DCS World OpenBeta" status
+dcs-backup \
+  --dcs-root "/mnt/c/Program Files/Eagle Dynamics/DCS World OpenBeta" \
+  --saved-games "/mnt/c/Users/YourName/Saved Games/DCS.openbeta" \
+  status
 ```
-
-**Path Translation:**
-- `C:\foo\bar` → `/mnt/c/foo/bar` (Windows → WSL)
-- `/mnt/c/foo/bar` → `C:\foo\bar` (WSL → Windows)
-- Handles custom WSL mount points via `/etc/wsl.conf`
 
 ## Common Workflows
 
@@ -517,8 +486,8 @@ dcs-backup --dcs-root "C:\Path\To\DCS" --saved-games "C:\Path\To\Saved Games\DCS
 # Development: Local directory
 dcs-backup --backup-dir ./.dcs-backups backup
 
-# Production: User AppData
-dcs-backup --backup-dir "%LOCALAPPDATA%/Kiki/dcs-backups" backup
+# Windows Git Bash: User AppData
+dcs-backup --backup-dir "$LOCALAPPDATA/Kiki/dcs-backups" backup
 ```
 
 ### Scripting / Automation
