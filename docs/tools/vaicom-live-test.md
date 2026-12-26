@@ -250,17 +250,22 @@ command_tests:
     expected_reason: null        # provide nonblank text for "Blocked"
 ```
 
-For a named recipient, use the exact callsign from the captured state. The tool
-requires one case-insensitive match with a nonzero unit ID in the command's
-category. If resolution or event listener setup fails, it skips the send.
+For batch command checks, specify the exact recipient callsign from the
+captured state. The tool requires a distinct, known player callsign and one
+case-insensitive recipient match with a nonzero unit ID in the command's
+category. Missing identity, ambiguous resolution or listener setup failure
+prevents transmission.
 
 `Executed` checks for a [radio event](../ipc/vaicom-dcs-udp.md#radio-events-port-44111)
-with the command ID and the selected receiver. The tool checks the player
-sender ID and event key when available. Commands that share a numeric ID
+with the command ID and text in the form `recipient, player, message`. Both
+callsigns must match in full, ignoring case and surrounding whitespace.
+This form occurs in NATO tanker calls. Other formats, including shortened
+callsigns, can leave the check inconclusive. [Radio communicator numbers](../arch/vaicom-comms-model.md)
+cannot identify units. The tool checks the event key when available. Commands that share a numeric ID
 across different keys require a matching key. For variants of one command,
 the tool checks the reported ground toggle state, reconnaissance group and
 range, or check-in duration. `Blocked` also requires the expected reason
-in that same event's text. Silence or unrelated traffic yields insufficient
+in that same event's message body. Silence or unrelated traffic yields insufficient
 evidence and exit code 1. A match confirms only observed traffic; simulator
 execution or rejection remains unconfirmed.
 

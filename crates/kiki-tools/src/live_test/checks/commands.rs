@@ -40,7 +40,7 @@ impl Default for CommandCheckConfig {
 pub struct CommandCheck {
     config: CommandCheckConfig,
     recipients: RecipientRegistry,
-    player: Option<u64>,
+    player: Option<String>,
     #[cfg(test)]
     target: Option<std::net::SocketAddr>,
 }
@@ -65,8 +65,8 @@ impl CommandCheck {
     pub fn with_state(mut self, state: Option<&VaicomState>) -> Self {
         self.recipients = state.map(RecipientRegistry::from_state).unwrap_or_default();
         self.player = state
-            .and_then(|s| s.chunk2.as_ref()?.playerunitid)
-            .filter(|&id| id != 0);
+            .and_then(VaicomState::player_callsign)
+            .map(str::to_owned);
         self
     }
 
@@ -118,22 +118,29 @@ impl CommandCheck {
         let category = Self::category(&test.intent)
             .ok_or_else(|| format!("Missing routing category for {}", test.intent))?;
         let reccat = category.vaicom_reccat();
-        let selectunit = if let Some(name) = &test.recipient {
-            let mut matches = self
-                .recipients
-                .find_by_category(reccat)
-                .into_iter()
-                .filter(|r| !name.trim().is_empty() && r.callsign.eq_ignore_ascii_case(name));
-            match (matches.next(), matches.next()) {
-                (Some(r), None) if r.id != 0 => r.id,
-                _ => {
-                    return Err(format!(
-                        "No unique {reccat} recipient with a valid ID: {name:?}"
-                    ))
-                }
+        let name = test.recipient.as_deref().unwrap_or_default().trim();
+        let player = self.player.as_deref().unwrap_or_default().trim();
+        if name.eq_ignore_ascii_case(player)
+            || [name, player]
+                .iter()
+                .any(|s| s.is_empty() || s.eq_ignore_ascii_case("unknown") || s.contains(','))
+        {
+            return Err(
+                "Insufficient evidence: distinct recipient and player callsigns required".into(),
+            );
+        }
+        let mut matches = self
+            .recipients
+            .find_by_category(reccat)
+            .into_iter()
+            .filter(|r| r.callsign.trim().eq_ignore_ascii_case(name));
+        let selectunit = match (matches.next(), matches.next()) {
+            (Some(r), None) if r.id != 0 => r.id,
+            _ => {
+                return Err(format!(
+                    "Insufficient evidence: No unique {reccat} recipient with a valid ID: {name:?}"
+                ))
             }
-        } else {
-            0
         };
         let (insert, parameters) = command_insert_and_parameters(&test.intent, category);
         #[cfg(test)]
@@ -150,7 +157,7 @@ impl CommandCheck {
                 dcsid.to_string(),
                 reccat.to_string(),
                 selectunit,
-                test.recipient.clone().unwrap_or_default(),
+                name.to_owned(),
                 insert,
                 parameters.clone(),
             )
@@ -171,16 +178,25 @@ impl CommandCheck {
                 let Ok(event) = serde_json::from_slice::<RadioEvent>(&buf[..len]) else {
                     continue;
                 };
+                // Communicator numbers do not identify units. Accept only the
+                // addressed "recipient, player, message" form (NATO tanker calls).
+                let mut fields = event.text.splitn(3, ',').map(str::trim);
+                let (Some(to), Some(from), Some(body)) =
+                    (fields.next(), fields.next(), fields.next())
+                else {
+                    continue;
+                };
                 if event.domsg
                     && event.eventid == wmsg_id
                     && event
                         .eventkey
                         .as_deref()
                         .map_or(!needs_key, |key| key == dcsid)
-                    && (selectunit == 0 || event.receiver.id == selectunit)
-                    && self.player.is_none_or(|id| id == event.sender.id)
+                    && to.eq_ignore_ascii_case(name)
+                    && from.eq_ignore_ascii_case(player)
+                    && !body.is_empty()
                     && parameters_match(dcsid, &parameters, event.parameters.as_ref())
-                    && reason.is_none_or(|text| event.text.contains(text))
+                    && reason.is_none_or(|text| body.contains(text))
                 {
                     return Ok(format!(
                         "Observed matching radio event for {sent}; simulator outcome unconfirmed"
@@ -285,7 +301,7 @@ mod tests {
         check.target = Some(capture.local_addr().unwrap());
         let mut test = CommandTest {
             name: "Refuel".into(),
-            intent: "COMMS.TANKER_REQUEST_REFUEL".into(),
+            intent: "COMMS.TANKER_INTENT_TO_REFUEL".into(),
             recipient: Some("Arco1-1".into()),
             expected_result: "Executed".into(),
             expected_reason: None,
@@ -296,11 +312,16 @@ mod tests {
                 .map(|id| json!({"id_": id, "callsign": "Arco1-1"}))
                 .collect();
             serde_json::from_value(json!({
-                "chunk2": {"playerunitid": 7},
+                "chunk2": {"playerunitid": 7, "playercallsign": "Colt1-1"},
                 "chunk4": {"availablerecipients": {"Tanker": tankers}}
             }))
             .unwrap()
         };
+        assert!(check
+            .check(&test)
+            .await
+            .unwrap_err()
+            .contains("callsigns required"));
         for ids in [&[][..], &[0], &[41, 42]] {
             check = check.with_state(Some(&state(ids)));
             assert!(check.check(&test).await.unwrap_err().contains("No unique"));
@@ -320,35 +341,42 @@ mod tests {
         drop(occupied);
 
         let events = ("127.0.0.1", check.config.events_port);
-        let event = |receiver, command, text: &str| {
+        let event = |command, text: &str| {
             json!({
-                "domsg": true, "eventid": command, "eventkey": "wMsgLeaderRefueling", "text": text,
-                "pMsgSender": {"id_": 7}, "pMsgReceiver": {"id_": receiver}
+                "domsg": true, "eventid": command, "eventkey": "wMsgLeaderIntentToRefuel", "text": text,
+                "pMsgSender": {"id_": 701}, "pMsgReceiver": {"id_": 902}
             })
         };
-        let mut missing_key = event(42, 4125, "request");
+        let addressed = "Arco1-1, Colt1-1, request rejoin";
+        let mut missing_key = event(4125, addressed);
         missing_key.as_object_mut().unwrap().remove("eventkey");
-        let mut conflicting_key = event(42, 4125, "request");
-        conflicting_key["eventkey"] = json!("wMsgLeaderIntentToRefuel");
+        let mut conflicting_key = event(4125, addressed);
+        conflicting_key["eventkey"] = json!("wMsgLeaderRefueling");
         for (expected, traffic, passes) in [
             (
                 "Executed",
                 vec![
-                    event(41, 4125, "Arco1-1"),
-                    event(42, 4126, "Arco1-1"),
+                    event(4125, "Arco1-10, Colt1-1, request rejoin"),
+                    event(4125, "Colt1-1, Arco1-1, request rejoin"),
+                    event(4125, "Arco1-1, Colt1-2, request rejoin"),
+                    event(4125, "Arco1-1"),
+                    event(4126, addressed),
                     missing_key,
                     conflicting_key,
                 ],
                 false,
             ),
-            ("Executed", vec![event(42, 4125, "request")], true),
+            ("Executed", vec![event(4125, addressed)], true),
             ("Blocked", vec![], false),
             (
                 "Blocked",
-                vec![event(41, 4125, "busy"), event(42, 4125, "request")],
+                vec![
+                    event(4125, "Texaco2-1, Colt1-1, busy"),
+                    event(4125, addressed),
+                ],
                 false,
             ),
-            ("Blocked", vec![event(42, 4125, "busy")], true),
+            ("Blocked", vec![event(4125, "Arco1-1, Colt1-1, busy")], true),
         ] {
             test.expected_result = expected.into();
             test.expected_reason = (expected == "Blocked").then(|| "busy".into());
