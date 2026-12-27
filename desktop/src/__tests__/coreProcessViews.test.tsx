@@ -5,11 +5,12 @@ import { DashboardView } from "../components/views/DashboardView";
 import { LaunchReadinessView } from "../components/views/LaunchReadinessView";
 import { SystemHealthView } from "../components/views/SystemHealthView";
 import type { ProcessStatus } from "../core/processApi";
+import { useVrHealth } from "../hooks/useVrHealth";
 import { useConnectionStore } from "../stores/connectionStore";
 import { useConnectivityStore } from "../stores/connectivityStore";
 
 vi.mock("../hooks/useVrHealth", () => ({
-  useVrHealth: () => ({ status: null, observedAtMs: null, nowMs: 0 }),
+  useVrHealth: vi.fn(() => ({ status: null, observedAtMs: null, nowMs: 0 })),
 }));
 
 const rio: ProcessStatus = {
@@ -35,8 +36,44 @@ function row(label: string, selector: string): HTMLElement {
 
 afterEach(() => {
   cleanup();
+  vi.mocked(useVrHealth).mockReset();
   useConnectionStore.getState().reset();
   useConnectivityStore.getState().reset();
+});
+
+describe("VR observations in both health views", () => {
+  it.each([
+    [null, "Recent worker observation: 250 ms ago", "ok"],
+    [1_001, "Recent worker observation: 4 s ago", "ok"],
+    [1_000, "Worker observation stale: 5 s ago", "advisory"],
+  ] as const)("uses observation time %s", (observedAtMs, detail, indicator) => {
+    useConnectionStore.setState({ hydratedOnce: true });
+    vi.mocked(useVrHealth).mockReturnValue({
+      observedAtMs,
+      nowMs: 5_750,
+      status: {
+        producer_available: true,
+        producer_alive: true,
+        snapshot_age_ms: 250,
+        last_payload_age_ms: null,
+        last_publication_age_ms: null,
+        consumer_liveness_known: false,
+        consumer_alive: false,
+      },
+    });
+    for (const [View, prefix] of [
+      [LaunchReadinessView, "launch-readiness"],
+      [SystemHealthView, "system-health"],
+    ] as const) {
+      const view = render(<View />);
+      const worker = row("VR Worker Observation", `.${prefix}-check-item`);
+      expect(worker).toHaveTextContent(detail);
+      expect(worker.querySelector(`.${prefix}-indicator`)).toHaveClass(
+        indicator,
+      );
+      view.unmount();
+    }
+  });
 });
 
 describe("Core process and API observations", () => {
