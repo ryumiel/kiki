@@ -256,7 +256,7 @@ it.each([
   const priorUi = useUiStore.getState();
   const priorConnection = useConnectionStore.getState().initialize;
   const priorSession = useSessionStore.getState().initialize;
-  useUiStore.setState({ activeTab: "settings" });
+  useUiStore.setState({ activeTab: "settings", appVersion: "", appMode: "" });
   useConnectionStore.setState({ initialize: async () => () => {} });
   useSessionStore.setState({ initialize: async () => () => {} });
   let release!: () => void;
@@ -353,10 +353,13 @@ it.each([
   try {
     render(<App />);
     const tab = await screen.findByRole("button", { name: "AI provider" });
-    expect(useUiStore.getState()).toMatchObject({
-      appVersion: "1.2.3",
-      appMode: "local_runtime",
-    });
+    // The Settings tab can render before the UI store finishes initialization.
+    await waitFor(() =>
+      expect(useUiStore.getState()).toMatchObject({
+        appVersion: "1.2.3",
+        appMode: "local_runtime",
+      }),
+    );
     expect(callArgs("get_input_devices")).toHaveLength(0);
     expect(callArgs("get_output_devices")).toHaveLength(0);
     fireEvent.click(tab);
