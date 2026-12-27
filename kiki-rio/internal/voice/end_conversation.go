@@ -27,19 +27,7 @@ func decodeEndConversationTerminal(raw []byte, f *providerFact) bool {
 	if !endConversationIdentityIsUnambiguous(raw, f.response) {
 		return true
 	}
-	var event struct {
-		Response struct {
-			Status string `json:"status"`
-			Output []struct {
-				Type      string `json:"type"`
-				Status    string `json:"status"`
-				ID        string `json:"id"`
-				CallID    string `json:"call_id"`
-				Name      string `json:"name"`
-				Arguments string `json:"arguments"`
-			} `json:"output"`
-		} `json:"response"`
-	}
+	var event realtimeToolEvent
 	if json.Unmarshal(raw, &event) != nil {
 		return false
 	}
@@ -69,10 +57,9 @@ func decodeEndConversationTerminal(raw []byte, f *providerFact) bool {
 	cancelled := event.Response.Status == "cancelled"
 	if !cancelled {
 		call := event.Response.Output[callIndex]
-		var args object
 		if event.Response.Status != "completed" || call.Status != "completed" ||
 			!validRealtimeID(call.ID) || !validRealtimeID(call.CallID) ||
-			json.Unmarshal([]byte(call.Arguments), &args) != nil || args == nil || len(args) != 0 {
+			!emptyToolArguments(call.Arguments) {
 			return false
 		}
 	}

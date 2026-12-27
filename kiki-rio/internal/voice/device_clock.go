@@ -42,19 +42,7 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 	if !endConversationIdentityIsUnambiguous(raw, f.response) {
 		return false
 	}
-	var event struct {
-		Response struct {
-			Status string `json:"status"`
-			Output []struct {
-				Type      string `json:"type"`
-				Status    string `json:"status"`
-				ID        string `json:"id"`
-				CallID    string `json:"call_id"`
-				Name      string `json:"name"`
-				Arguments string `json:"arguments"`
-			} `json:"output"`
-		} `json:"response"`
-	}
+	var event realtimeToolEvent
 	if json.Unmarshal(raw, &event) != nil {
 		return false
 	}
@@ -82,9 +70,8 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 	}
 	item := event.Response.Output[callIndex]
 	if !cancelled {
-		var args object
 		if item.Status != "completed" || !validRealtimeID(item.ID) || !validRealtimeID(item.CallID) ||
-			json.Unmarshal([]byte(item.Arguments), &args) != nil || args == nil || len(args) != 0 {
+			!emptyToolArguments(item.Arguments) {
 			return false
 		}
 	}
