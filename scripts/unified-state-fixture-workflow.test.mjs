@@ -119,16 +119,22 @@ test("only existing routine compiler jobs install caching before their compiler 
   const cargoAudit = audits
     .split("  audit-cargo:\n")[1]
     .split("  audit-root:\n")[0];
-  assert.equal(
-    audits.match(/uses: \.\/\.github\/actions\/setup-rust-cache/g).length,
-    1,
+  assert.doesNotMatch(audits, /setup-rust-cache|sccache|cargo install /);
+  assert.match(cargoAudit, /cargo-bins\/cargo-binstall@[a-f0-9]{40}/);
+  assert.match(cargoAudit, /verify-attestation: 'true'/);
+  assert.match(cargoAudit, /cargo binstall cargo-audit --version '=0\.22\.1'/);
+  assert.match(
+    cargoAudit,
+    /--strategies crate-meta-data --target x86_64-unknown-linux-gnu/,
   );
-  assert(
-    cargoAudit.indexOf("uses: ./.github/actions/setup-rust-cache") <
-      cargoAudit.indexOf("cargo install cargo-audit"),
+  assert.match(
+    cargoAudit,
+    /--pkg-url 'https:\/\/github\.com\/RustSec\/rustsec\/releases\/download\//,
   );
-  assert.match(cargoAudit, /if ! sccache --show-stats; then/);
-  assert.match(cargoAudit, /::warning::Compiler cache statistics unavailable/);
+  assert.match(
+    cargoAudit,
+    /[a-f0-9]{64}  \$bin\/cargo-audit" \| sha256sum --check[\s\S]*audit="\$RUNNER_TEMP\/audit-bin\/cargo-audit"[\s\S]*"\$audit" audit --json/,
+  );
   const windows = jobs.find(([, id]) => id === "rust")[2];
   assert(
     windows.indexOf("uses: ./.github/actions/setup-windows-native") <
