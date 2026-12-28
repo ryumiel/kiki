@@ -1,18 +1,5 @@
 import { execFileSync } from "node:child_process";
 
-const prerequisites = [
-  "Select Correctness Jobs",
-  "Hydrate LFS",
-  "Shared Style Checks",
-  "Linux Rust Checks",
-  "Windows Checks",
-  "Linux Fixture",
-  "Shared Rio Checks",
-  "Shared Desktop Checks",
-  "Shared Contract Checks",
-  "Shared IPC Boundary",
-];
-
 const stageIds = {
   "Cargo clippy": "cargo-clippy",
   "Cargo test": "cargo-workspace-test",
@@ -67,12 +54,26 @@ const gate = latest.find((job) => job.name === "Code Gate");
 if (run.path?.split("@")[0] !== ".github/workflows/ci.yml") {
   throw new Error("Expected a run of the ordinary CI workflow");
 }
+const names = new Set(latest.map((job) => job.name));
+const prerequisites = [
+  "Select Correctness Jobs",
+  "Hydrate LFS",
+  "Shared Style Checks",
+  "Linux Rust Checks",
+  "Windows Checks",
+  "Linux Fixture",
+  // Preserve reports for runs before the shared fixture job was renamed.
+  names.has("Shared Rio Checks") && !names.has("Shared Fixture Checks")
+    ? "Shared Rio Checks"
+    : "Shared Fixture Checks",
+  "Shared Desktop Checks",
+  "Shared Contract Checks",
+  "Shared IPC Boundary",
+];
 const dependencyJobs = latest.filter((job) => prerequisites.includes(job.name));
 const expected = dependencyJobs.filter((job) => job.conclusion !== "skipped");
 const pending = expected.filter((job) => !job.completed_at);
-const missing = prerequisites.filter(
-  (name) => !dependencyJobs.some((job) => job.name === name),
-);
+const missing = prerequisites.filter((name) => !names.has(name));
 const completed = expected.filter((job) => job.completed_at);
 const lastAt = completed
   .map((job) => job.completed_at)
