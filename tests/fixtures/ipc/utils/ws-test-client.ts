@@ -235,24 +235,24 @@ export class WsTestClient {
   private handleToolResponse(payload: ToolResponse | undefined): void {
     if (!payload) return;
 
-    const valid = this.responseValidator(payload);
-    if (!valid) {
-      const errors = this.responseValidator.errors
-        ?.map((e) => `${e.instancePath} ${e.message}`)
-        .join("; ");
-      console.warn(`[WsTestClient] Schema validation failed: ${errors}`);
-    }
-
     const traceId = payload.trace_id;
-    if (traceId && this.pendingRequests.has(traceId)) {
-      const pending = this.pendingRequests.get(traceId);
-      if (!pending) {
-        return;
-      }
+    const pending = traceId ? this.pendingRequests.get(traceId) : undefined;
+    if (traceId && pending) {
       clearTimeout(pending.timeout);
       this.pendingRequests.delete(traceId);
-      pending.resolve(payload);
     }
+
+    if (!this.responseValidator(payload)) {
+      const errors = this.responseValidator.errors
+        ?.map((e) => `${e.instancePath || "/"} ${e.message}`)
+        .join("; ");
+      const message = `[WsTestClient] Schema validation failed: ${errors}`;
+      if (pending) pending.reject(new Error(message));
+      else console.warn(message);
+      return;
+    }
+
+    pending?.resolve(payload);
   }
 
   private rejectAllPending(reason: string): void {
