@@ -56,9 +56,12 @@ export function linkerEnvironment(directory, env = process.env) {
   mkdirSync(shimDirectory, { recursive: true });
   mkdirSync(records, { recursive: true });
   const shim = join(shimDirectory, program);
-  // sccache hashes the first lld-link on PATH for proc-macros. Make the
+  // sccache hashes the first cc or lld-link on PATH for proc-macros. Make the
   // observer reproducible and include the actual linker's identity in it.
-  const cacheMacros = windows && env.SCCACHE_CACHE_PROC_MACROS === "1";
+  const cacheMacros = env.SCCACHE_CACHE_PROC_MACROS === "1";
+  if (cacheMacros && !windows && !env.ImageVersion) {
+    throw new Error("missing runner image version for the system cc toolchain");
+  }
   const compiler = spawnSync(
     "rustc",
     [
@@ -66,16 +69,10 @@ export function linkerEnvironment(directory, env = process.env) {
       "--crate-name",
       "kiki_linker_observer",
       ...(windows ? ["-C", `linker=${real}`] : []),
-      ...(cacheMacros
-        ? [
-            "-C",
-            "link-arg=/timestamp:0",
-            "-C",
-            "link-arg=/debug:none",
-            "--cfg",
-            "track_linker_toolchain",
-          ]
+      ...(windows && cacheMacros
+        ? ["-C", "link-arg=/timestamp:0", "-C", "link-arg=/debug:none"]
         : []),
+      ...(cacheMacros ? ["--cfg", "track_linker_toolchain"] : []),
       source,
       "-o",
       shim,
@@ -153,7 +150,7 @@ if (
       }),
     );
   } catch (error) {
-    if (windows && process.env.SCCACHE_CACHE_PROC_MACROS === "1") {
+    if (process.env.SCCACHE_CACHE_PROC_MACROS === "1") {
       writeFileSync(process.env.GITHUB_ENV, "SCCACHE_CACHE_PROC_MACROS=0\n", {
         flag: "a",
       });

@@ -1034,19 +1034,23 @@ Ordinary Windows checks use the hosted image's MSVC-compatible `lld-link` for
 Rust linking. Shared native setup preserves the workflow's linker selection;
 explicit Windows qualification retains `link.exe`.
 
-Local and Linux builds use the workspace dev profile's limited debug information.
-The test profile inherits it. Ordinary Windows Checks override both dev and test
-with `line-tables-only` to retain source locations in backtraces. This includes
-the isolated CLI readiness build. For richer debugger information, see
+Local builds use the workspace dev profile's limited debug information.
+The test profile inherits it. Windows Checks, Linux Rust Checks, Linux Fixture
+and Shared Fixture Checks override both dev and test with `line-tables-only`
+to retain source locations in backtraces. This includes the isolated Windows
+CLI readiness build. For richer debugger information, see
 [Running Tests](../getting-started.md#running-tests) for session overrides.
 
-Windows native setup installs sccache 0.23.0. Only ordinary Windows Checks
-enable `SCCACHE_CACHE_PROC_MACROS=1`. The [Rust cache key](https://github.com/mozilla/sccache/blob/v0.23.0/docs/Rust.md)
+Windows native setup and the routine Linux cache action install sccache 0.23.0.
+The four jobs above enable `SCCACHE_CACHE_PROC_MACROS=1`. The
+[Rust cache key](https://github.com/mozilla/sccache/blob/v0.23.0/docs/Rust.md)
 includes the linker binary for eligible procedural macros. The first `lld-link`
-on PATH is our timing observer, so its binary incorporates a digest of the real
-linker, runner image version, MSVC version and Windows SDK version. The observer
-alone omits its PDB and uses a fixed PE timestamp for reproducible cache keys.
-If observer setup fails, subsequent steps disable proc-macro caching.
+or `cc` on PATH is our timing observer, so its binary incorporates a digest of
+the real driver and runner image version. On Windows the digest also includes
+the MSVC and Windows SDK versions. The Windows observer alone omits its PDB
+and uses a fixed PE timestamp for reproducible cache keys. If observer setup
+fails, including a missing Linux image version, subsequent steps disable
+proc-macro caching.
 The key does not cover every system library. Refresh the cache namespace after
 an in-place toolchain change that leaves those identifiers unchanged.
 The opt-in does not cache Rust test executables. Explicit Windows qualification
@@ -1070,9 +1074,9 @@ and `typescript-tests` (Shared Fixture Checks), plus independent `audit-cargo` (
 use the [routine cache action](../../.github/actions/setup-rust-cache/action.yml)
 before the portable tests, fixture-generator, runtime-peer and pinned cargo-audit
 installation commands. Compiler subprocesses inherit `RUSTC_WRAPPER=sccache`, `SCCACHE_GHA_ENABLED=true` and
-`CARGO_INCREMENTAL=0`. The action pins the same setup action as Windows
-with sccache 0.20.1
-and uses the GHA backend in namespace `kiki-routine-v1`. PR and off-main
+`CARGO_INCREMENTAL=0`. The audit tool installation keeps its release profile
+and does not opt into proc-macro caching. The action uses the GHA backend
+in namespace `kiki-routine-v1`. PR and off-main
 runs are read-only; only a push to `main` whose actual checkout equals the event
 SHA enables writes. Cache misses compile normally. Builds, tests, fresh fixture
 production and provenance verification still execute; compiler/test failures
