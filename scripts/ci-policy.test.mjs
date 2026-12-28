@@ -327,7 +327,7 @@ test("enumeration refuses unavailable, truncated, excessive or failed output", (
   }
 });
 
-test("Rio selects Go, active voice contracts and the Fallon lesson on main pushes and pull requests", () => {
+test("Rio selects Go, voice contracts, Core fixtures and the Fallon lesson on main pushes and pull requests", () => {
   const file = ".github/workflows/kiki-rio.yml";
   const workflow = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
   const triggers = workflow.split("permissions:")[0];
@@ -338,6 +338,28 @@ test("Rio selects Go, active voice contracts and the Fallon lesson on main pushe
     const paths = [...block.matchAll(/^ {6}- "(.+)"$/gm)].map((m) => m[1]);
     const selects = (path) =>
       paths.some((glob) => posix.matchesGlob(path, glob));
+    const unrelated = "test-data/unrelated.json";
+    for (const fixture of [
+      "test-data/core-query-clock.json",
+      "test-data/core-clock-replay.json",
+      "test-data/core-relay-tools.json",
+    ]) {
+      // Additions, edits and deletions each expose just the fixture path.
+      // Renames expose both endpoints; only the fixture should select Rio.
+      for (const [change, changed] of [
+        ["added", [fixture]],
+        ["edited", [fixture]],
+        ["deleted", [fixture]],
+        ["renamed in", [unrelated, fixture]],
+        ["renamed out", [fixture, unrelated]],
+      ]) {
+        assert.deepEqual(
+          changed.filter(selects),
+          [fixture],
+          `${event}: ${change} ${fixture}`,
+        );
+      }
+    }
     for (const path of [
       file,
       "kiki-rio/internal/voice/server.go",
@@ -353,6 +375,7 @@ test("Rio selects Go, active voice contracts and the Fallon lesson on main pushe
     }
     for (const path of [
       "README.md",
+      unrelated,
       "docs/specs/radio-training.md",
       "contracts/unified-state.schema.json",
       "contracts/rio-voice-v3.json",

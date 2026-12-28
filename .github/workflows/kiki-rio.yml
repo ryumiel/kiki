@@ -13,6 +13,9 @@ on:
       - "contracts/rio-shared-conversation-v1.schema.json"
       - "contracts/fixtures/rio-shared-conversation-v1.json"
       - "docs/specs/radio-training-fallon-departure.md"
+      - "test-data/core-query-clock.json"
+      - "test-data/core-clock-replay.json"
+      - "test-data/core-relay-tools.json"
       - ".github/workflows/kiki-rio.yml"
   pull_request:
     paths:
@@ -26,6 +29,9 @@ on:
       - "contracts/rio-shared-conversation-v1.schema.json"
       - "contracts/fixtures/rio-shared-conversation-v1.json"
       - "docs/specs/radio-training-fallon-departure.md"
+      - "test-data/core-query-clock.json"
+      - "test-data/core-clock-replay.json"
+      - "test-data/core-relay-tools.json"
       - ".github/workflows/kiki-rio.yml"
 
 permissions:
