@@ -1,9 +1,7 @@
 // quad_math_test.cpp — pure C++ unit tests for compute_quad_layers()
-// No gtest dependency; uses plain assert + manual pass/fail reporting.
 
 #include "quad_math.h"
 
-#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +9,15 @@
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+// Keep checks active under NDEBUG and stop the case before dependent accesses.
+#define CHECK(condition)                                                   \
+    do {                                                                   \
+        if (!(condition)) {                                                \
+            std::fprintf(stderr, "  FAIL: %s: %s\n", __func__, #condition); \
+            return 1;                                                      \
+        }                                                                  \
+    } while (false)
 
 static LayoutDescriptor make_empty_layout() {
     LayoutDescriptor l{};
@@ -57,30 +64,30 @@ static int test_single_widget_produces_correct_geometry() {
 
     auto geoms = compute_quad_layers(&layout, 2048, 2048, 64);
 
-    assert(geoms.size() == 1);
+    CHECK(geoms.size() == 1);
     const QuadGeometry& g = geoms[0];
 
     // Single slice, yaw=0, centerOffset=0 → yaw stays 0
     // orientation: y=sin(0)=0, w=cos(0)=1
-    assert(approx_eq(g.orientation[0], 0.0f));
-    assert(approx_eq(g.orientation[1], 0.0f));
-    assert(approx_eq(g.orientation[2], 0.0f));
-    assert(approx_eq(g.orientation[3], 1.0f));
+    CHECK(approx_eq(g.orientation[0], 0.0f));
+    CHECK(approx_eq(g.orientation[1], 0.0f));
+    CHECK(approx_eq(g.orientation[2], 0.0f));
+    CHECK(approx_eq(g.orientation[3], 1.0f));
 
     // position: sin(0)*1.5=0, height=0, -cos(0)*1.5=-1.5
-    assert(approx_eq(g.position[0], 0.0f));
-    assert(approx_eq(g.position[1], 0.0f));
-    assert(approx_eq(g.position[2], -1.5f));
+    CHECK(approx_eq(g.position[0], 0.0f));
+    CHECK(approx_eq(g.position[1], 0.0f));
+    CHECK(approx_eq(g.position[2], -1.5f));
 
     // size.width = 0.6/1 = 0.6
-    assert(approx_eq(g.size[0], 0.6f));
+    CHECK(approx_eq(g.size[0], 0.6f));
 
     // imageRect x=0, y=0
-    assert(g.imageRect[0] == 0);
-    assert(g.imageRect[1] == 0);
+    CHECK(g.imageRect[0] == 0);
+    CHECK(g.imageRect[1] == 0);
     // imageRect width = ceil(0.3*2048) - floor(0*2048) = 615
-    assert(g.imageRect[2] > 0);
-    assert(g.imageRect[3] > 0);
+    CHECK(g.imageRect[2] > 0);
+    CHECK(g.imageRect[3] > 0);
 
     std::printf("  PASS: test_single_widget_produces_correct_geometry\n");
     return 0;
@@ -97,16 +104,16 @@ static int test_multi_slice_widget_produces_n_quads() {
 
     auto geoms = compute_quad_layers(&layout, 2048, 2048, 64);
 
-    assert(geoms.size() == 4);
+    CHECK(geoms.size() == 4);
 
     // Each slice should have the same height_m (position[1])
     for (const auto& g : geoms) {
-        assert(approx_eq(g.position[1], 0.0f));
+        CHECK(approx_eq(g.position[1], 0.0f));
     }
 
     // All slices should have width = total_width / sliceCount = 1.2/4 = 0.3
     for (const auto& g : geoms) {
-        assert(approx_eq(g.size[0], 0.3f));
+        CHECK(approx_eq(g.size[0], 0.3f));
     }
 
     std::printf("  PASS: test_multi_slice_widget_produces_n_quads\n");
@@ -125,8 +132,8 @@ static int test_invisible_widget_skipped() {
     auto geoms = compute_quad_layers(&layout, 2048, 2048, 64);
 
     // Only the visible widget should produce a quad
-    assert(geoms.size() == 1);
-    assert(approx_eq(geoms[0].position[1], 0.5f));
+    CHECK(geoms.size() == 1);
+    CHECK(approx_eq(geoms[0].position[1], 0.5f));
 
     std::printf("  PASS: test_invisible_widget_skipped\n");
     return 0;
@@ -138,7 +145,7 @@ static int test_zero_widgets_produces_empty() {
 
     auto geoms = compute_quad_layers(&layout, 2048, 2048, 64);
 
-    assert(geoms.empty());
+    CHECK(geoms.empty());
 
     std::printf("  PASS: test_zero_widgets_produces_empty\n");
     return 0;
@@ -158,7 +165,7 @@ static int test_max_quads_cap_respected() {
 
     auto geoms = compute_quad_layers(&layout, 2048, 2048, /*maxQuads=*/7);
 
-    assert(geoms.size() == 7);
+    CHECK(geoms.size() == 7);
 
     std::printf("  PASS: test_max_quads_cap_respected\n");
     return 0;
@@ -174,10 +181,10 @@ static int test_cylinder_radius_fallback() {
 
     auto geoms = compute_quad_layers(&layout, 2048, 2048, 64);
 
-    assert(geoms.size() == 1);
+    CHECK(geoms.size() == 1);
 
     // With yaw=0 and radius=1.5 (fallback), position.z = -cos(0)*1.5 = -1.5
-    assert(approx_eq(geoms[0].position[2], -1.5f));
+    CHECK(approx_eq(geoms[0].position[2], -1.5f));
 
     std::printf("  PASS: test_cylinder_radius_fallback\n");
     return 0;
