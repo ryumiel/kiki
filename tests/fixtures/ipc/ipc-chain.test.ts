@@ -7,7 +7,7 @@
  * Tests protocol correctness, NOT DCS execution success.
  * Both executed: true AND executed: false (with valid blocked_reason) pass.
  */
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import {
   BLOCKED_REASONS,
@@ -85,6 +85,67 @@ function sendCoreHandshake(socket: import("ws").WebSocket): void {
     }),
   );
 }
+
+describe("WsTestClient response validation", () => {
+  test.each([
+    {
+      change: { extra: 1 },
+      diagnostic: /Schema validation failed: .*additional properties/,
+    },
+    {
+      change: { outcome: "unknown" },
+      diagnostic: /Schema validation failed: .*\/outcome .*allowed values/,
+    },
+  ])("rejects only the matching request for $change", async ({
+    change,
+    diagnostic,
+  }) => {
+    const queued = {
+      version: CONTRACT_VERSION,
+      executed: true,
+      outcome: "queued",
+    };
+    const traces: string[] = [];
+    const server = await startLoopbackServer((socket) => {
+      sendCoreHandshake(socket);
+      socket.on("message", (data) => {
+        const message = JSON.parse(data.toString());
+        if (message.type !== "tool_request") return;
+        traces.push(message.payload.trace_id);
+        if (traces.length !== 2) return;
+
+        for (const payload of [
+          { ...queued, trace_id: traces[0], ...change },
+          { ...queued, trace_id: traces[1] },
+        ]) {
+          socket.send(JSON.stringify({ type: "tool_response", payload }));
+        }
+      });
+    });
+    const client = new WsTestClient(server.url, { authToken: FIXTURE_TOKEN });
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      await client.connect();
+      const first = client.sendToolRequest("COMMS.GROUND_POWER_ON");
+      // biome-ignore lint/complexity/useLiteralKeys: Inspect private cleanup without exposing a test-only API.
+      const pending = client["pendingRequests"];
+      const [request] = pending.values();
+      const second = client.sendToolRequest("COMMS.GROUND_POWER_ON");
+
+      const [, response] = await Promise.all([
+        expect(first).rejects.toThrow(diagnostic),
+        second,
+      ]);
+      expect(response).toEqual({ ...queued, trace_id: traces[1] });
+      expect(pending.has(traces[0])).toBe(false);
+      expect(clear).toHaveBeenCalledWith(request.timeout);
+    } finally {
+      clear.mockRestore();
+      client.disconnect();
+      await server.close();
+    }
+  }, 5_000);
+});
 
 describe("WsTestClient authentication handshake", () => {
   test.each([
