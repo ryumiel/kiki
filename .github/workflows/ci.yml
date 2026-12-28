@@ -171,6 +171,9 @@ jobs:
     env:
       # Use the MSVC-compatible LLVM linker on the hosted image.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      SCCACHE_CACHE_PROC_MACROS: '1'
       # Apply before sccache starts so large IPC messages fit.
       SCCACHE_MAX_FRAME_LENGTH: '134217728'
     steps:

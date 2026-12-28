@@ -406,7 +406,7 @@ check `NPM_CONFIG_CACHE` and the npm configuration used by each install for
 an override. Cargo's `target_directory` should differ between worktrees.
 If you set `CARGO_TARGET_DIR`, give each worktree a separate output directory.
 
-For Rust builds, install [sccache 0.20.1](https://github.com/mozilla/sccache/releases/tag/v0.20.1)
+For Rust builds, install [sccache 0.23.0](https://github.com/mozilla/sccache/releases/tag/v0.23.0)
 for your Windows architecture. Compare `Get-FileHash -Algorithm SHA256` on
 the archive with its matching release checksum before extracting it. Put
 `sccache.exe` in a directory on your user `PATH`, such as `$HOME\.cargo\bin`,
@@ -446,7 +446,7 @@ Absolute checkout paths can limit hits across worktrees. If you set
 `SCCACHE_BASEDIRS` for a controlled comparison, keep the verbatim
 environment keys above so crates that embed an absolute manifest path
 keep that path in the cache key. See the
-[sccache Rust cache limitations](https://github.com/mozilla/sccache/blob/v0.20.1/docs/Rust.md).
+[sccache Rust cache limitations](https://github.com/mozilla/sccache/blob/v0.23.0/docs/Rust.md).
 The developer account setup is separate from the
 [GitHub Actions cache configuration](ci/pipeline-architecture.md#hosted-compiler-cache).
 

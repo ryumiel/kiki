@@ -1063,7 +1063,7 @@ test("ordinary Rust migration preserves full local Windows validation", () => {
   assert.doesNotMatch(local, /--exclude/);
 });
 
-test("ordinary Rust checks inherit workspace debug settings and scope cache frames", () => {
+test("only ordinary Windows scopes line tables and proc-macro caching", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
@@ -1071,13 +1071,26 @@ test("ordinary Rust checks inherit workspace debug settings and scope cache fram
   for (const id of ["linux-rust", "rust"]) {
     const job = ci.split(`\n  ${id}:\n`)[1].split(/\n {2}[a-z][a-z-]*:\n/)[0];
     const beforeSetup = job.split("    steps:\n")[0];
-    assert.match(
-      beforeSetup,
-      /      SCCACHE_MAX_FRAME_LENGTH: '134217728'/,
-      id,
+    assert.match(beforeSetup, / {6}SCCACHE_MAX_FRAME_LENGTH: '134217728'/, id);
+  }
+  const windows = ci.split("\n  rust:\n")[1].split("    steps:\n")[0];
+  for (const [key, value] of Object.entries({
+    CARGO_PROFILE_DEV_DEBUG: "line-tables-only",
+    CARGO_PROFILE_TEST_DEBUG: "line-tables-only",
+    SCCACHE_CACHE_PROC_MACROS: "'1'",
+  })) {
+    assert.ok(windows.includes(`      ${key}: ${value}\n`));
+    assert.equal(ci.split(`${key}:`).length - 1, 1);
+  }
+  for (const path of [
+    ".github/actions/setup-windows-native/action.yml",
+    ".github/workflows/windows-qualification.yml",
+  ]) {
+    assert.doesNotMatch(
+      readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
+      /CARGO_PROFILE_(?:DEV|TEST)_DEBUG|SCCACHE_CACHE_PROC_MACROS/,
     );
   }
-  assert.doesNotMatch(ci, /CARGO_PROFILE_(?:DEV|TEST)_DEBUG:/);
   assert.equal(ci.split("SCCACHE_MAX_FRAME_LENGTH:").length - 1, 2);
   const cargo = readFileSync(new URL("../Cargo.toml", import.meta.url), "utf8");
   assert.match(cargo, /\[profile\.dev\]\s+debug = 1\s+opt-level = 0/);

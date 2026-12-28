@@ -83,7 +83,7 @@ export function cacheConfiguration(env, head) {
       ),
       SCCACHE_CACHE_SIZE: "10G",
       SCCACHE_LOCAL_RW_MODE: write ? "READ_WRITE" : "READ_ONLY",
-      // A nonempty GHA version enables the remote backend even with ENABLED=false.
+      // Keep the service independent of any inherited hosted namespace.
       SCCACHE_GHA_ENABLED: "false",
       SCCACHE_GHA_VERSION: "",
       SCCACHE_GHA_RW_MODE: "READ_ONLY",

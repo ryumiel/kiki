@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
   readFileSync,
@@ -7,8 +8,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { linkerEnvironment, linkerSnapshot } from "./observe-linker.mjs";
 import {
   assertHostedWindows,
   assertWindowsRunner,
@@ -16,6 +19,74 @@ import {
   inspectVosk,
   webviewVersions,
 } from "./windows-native-setup.mjs";
+
+test("Windows proc-macro linker identity survives rebuilds and tracks the SDK", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "kiki-linker-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  function observe(name, sdk) {
+    const dir = join(root, name);
+    const env = {
+      ...process.env,
+      SCCACHE_CACHE_PROC_MACROS: "1",
+      WindowsSDKVersion: sdk,
+    };
+    const override =
+      /^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_TARGET_.*_LINKER)$/i;
+    for (const key of Object.keys(env)) {
+      if (override.test(key)) delete env[key];
+    }
+    // Local validation may already have installed an observer on PATH.
+    if (env.KIKI_LINKER_REAL) {
+      const key = Object.keys(env).find(
+        (name) => name.toUpperCase() === "PATH",
+      );
+      env[key] = `${dirname(env.KIKI_LINKER_REAL)};${env[key]}`;
+      for (const name of Object.keys(env)) {
+        if (name.startsWith("KIKI_LINKER_")) delete env[name];
+      }
+    }
+    const setup = linkerEnvironment(dir, env);
+    const shim = join(setup.KIKI_LINKER_SHIM_DIRECTORY, "lld-link.exe");
+    execFileSync(shim, ["--version"], {
+      env: { ...env, ...setup },
+      timeout: 10000,
+    });
+    const [record] = linkerSnapshot(dir);
+    const data = JSON.parse(
+      readFileSync(join(setup.KIKI_LINKER_RECORDS, record), "utf8"),
+    );
+    assert.match(data.toolchainSha256, /^[a-f0-9]{64}$/);
+    return readFileSync(shim);
+  }
+  const first = observe("first", "sdk-1");
+  assert.ok(first.equals(observe("rebuilt", "sdk-1")));
+  assert.ok(!first.equals(observe("updated", "sdk-2")));
+});
+
+test("Windows CI disables proc-macro caching without linker observation", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "kiki-observer-fallback-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const envFile = join(dir, "env");
+  execFileSync(
+    process.execPath,
+    [fileURLToPath(new URL("./observe-linker.mjs", import.meta.url)), dir],
+    {
+      env: {
+        ...process.env,
+        GITHUB_ENV: envFile,
+        GITHUB_PATH: join(dir, "path"),
+        SCCACHE_CACHE_PROC_MACROS: "1",
+        RUSTFLAGS: "-C linker=unsupported",
+      },
+      stdio: "pipe",
+    },
+  );
+  assert.equal(readFileSync(envFile, "utf8"), "SCCACHE_CACHE_PROC_MACROS=0\n");
+});
 
 const head = "a".repeat(40);
 const trusted = {
@@ -41,11 +112,11 @@ test("pinned compiler setup disables the duplicate fatal upstream statistics pos
     )[1]
     ?.split("- name: Start the Windows service compiler cache daemon")[0];
   assert.ok(pinnedStep, "The reviewed compiler setup pin is required");
-  assert.match(pinnedStep, /version: v0\.20\.1/);
+  assert.match(pinnedStep, /version: v0\.23\.0/);
   assert.match(pinnedStep, /disable_annotations: ['"]true['"]/);
   assert.match(
     action,
-    /version: v0\.20\.1[\s\S]*?- name: Start the Windows service compiler cache daemon\r?\n      if: runner\.environment == 'self-hosted'\r?\n      shell: pwsh\r?\n      run: sccache --start-server\r?\n    - name: Verify native prerequisites/,
+    /version: v0\.23\.0[\s\S]*?- name: Start the Windows service compiler cache daemon\r?\n {6}if: runner\.environment == 'self-hosted'\r?\n {6}shell: pwsh\r?\n {6}run: sccache --start-server\r?\n {4}- name: Verify native prerequisites/,
   );
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
