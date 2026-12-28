@@ -101,6 +101,9 @@ jobs:
       - name: Biome lint
         run: npm run lint:web
 
+      - name: Test pre-commit path handling
+        run: node --test scripts/hooks/staged-paths.test.mjs
+
   linux-rust:
     name: Linux Rust Checks
     needs: [select, hydrate-lfs]
