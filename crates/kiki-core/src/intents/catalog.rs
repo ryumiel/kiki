@@ -630,14 +630,21 @@ mod tests {
         println!("  - All categories are valid lowercase values");
     }
 
+    fn repository_catalog() -> IntentCatalog {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/intents");
+        assert!(dir.is_dir(), "Missing intent directory: {}", dir.display());
+        let catalog = IntentCatalog::load(&dir).expect("load repository intent definitions");
+        assert!(
+            catalog.entries.values().any(|entries| !entries.is_empty()),
+            "No intents loaded from {}",
+            dir.display()
+        );
+        catalog
+    }
+
     #[test]
     fn test_intent_catalog_no_duplicate_phrases() {
-        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
-
-        if catalog.entries.is_empty() {
-            eprintln!("SKIP: No intent definition files found");
-            return;
-        }
+        let catalog = repository_catalog();
 
         for (class, entries) in &catalog.entries {
             let mut seen: HashSet<&str> = HashSet::new();
@@ -694,19 +701,15 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_resolve_phrase_known() {
-        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
-        if catalog.entries.is_empty() {
-            eprintln!("SKIP: No intent definition files found");
-            return;
-        }
-
+        let catalog = repository_catalog();
         let atc_phrases = catalog.get_grammar_phrases(RecipientClass::ATC);
-        if let Some(first_phrase) = atc_phrases.first() {
-            let resolved = catalog.resolve_phrase(RecipientClass::ATC, first_phrase);
+        assert!(!atc_phrases.is_empty(), "Expected ATC grammar phrases");
+        for phrase in atc_phrases {
             assert!(
-                resolved.is_some(),
-                "known ATC phrase '{}' should resolve to an intent ID",
-                first_phrase
+                catalog
+                    .resolve_phrase(RecipientClass::ATC, phrase)
+                    .is_some(),
+                "known ATC phrase '{phrase}' should resolve to an intent ID"
             );
         }
     }
@@ -868,11 +871,7 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_intents_for_class_counts() {
-        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
-        if catalog.entries.is_empty() {
-            eprintln!("SKIP: No intent definition files found");
-            return;
-        }
+        let catalog = repository_catalog();
 
         let atc_count = catalog.intents_for_class(RecipientClass::ATC).len();
         assert!(
@@ -883,12 +882,7 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_all_phrases_lowercase() {
-        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
-
-        if catalog.entries.is_empty() {
-            eprintln!("SKIP: No intent definition files found");
-            return;
-        }
+        let catalog = repository_catalog();
 
         for entries in catalog.entries.values() {
             for entry in entries {
@@ -908,11 +902,7 @@ mod tests {
 
     #[test]
     fn grammar_validation_no_single_word_phrases() {
-        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
-        if catalog.entries.is_empty() {
-            eprintln!("SKIP: No intent definition files found");
-            return;
-        }
+        let catalog = repository_catalog();
 
         let mut empty_phrases: Vec<String> = Vec::new();
         let mut single_word: Vec<String> = Vec::new();
@@ -953,11 +943,7 @@ mod tests {
 
     #[test]
     fn grammar_validation_cross_class_uniqueness() {
-        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
-        if catalog.entries.is_empty() {
-            eprintln!("SKIP: No intent definition files found");
-            return;
-        }
+        let catalog = repository_catalog();
 
         let allowed_cross_class: HashSet<&str> = HashSet::from([
             "checking in",    // Carrier approach + JTAC contexts
@@ -1014,11 +1000,7 @@ mod tests {
 
     #[test]
     fn grammar_validation_intent_id_format() {
-        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
-        if catalog.entries.is_empty() {
-            eprintln!("SKIP: No intent definition files found");
-            return;
-        }
+        let catalog = repository_catalog();
 
         let mut violations: Vec<String> = Vec::new();
 
@@ -1043,11 +1025,7 @@ mod tests {
 
     #[test]
     fn grammar_validation_minimum_phrases_per_intent() {
-        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
-        if catalog.entries.is_empty() {
-            eprintln!("SKIP: No intent definition files found");
-            return;
-        }
+        let catalog = repository_catalog();
 
         let mut empty_intents: Vec<String> = Vec::new();
 
