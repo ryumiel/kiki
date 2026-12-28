@@ -945,7 +945,7 @@ Windows Checks on TORRENTNANO use the service account's
 setup action logs the effective npm cache path and skips the GitHub Actions npm
 cache on this route. GitHub-hosted Windows Rust checks key the Actions npm
 cache on the root `package-lock.json`. Both routes verify the declared Node
-and npm versions and run `npm ci` at the repository root.
+and npm versions and run `npm ci --omit=dev` at the repository root.
 
 Native tests check window show/hide state on the service desktop. Interactive
 presentation remains part of desktop qualification.
@@ -1193,9 +1193,13 @@ Cargo, and rustup selection. CI and aggregate local build/test/Clippy commands
 use `--locked`; an incompatible committed resolution fails rather than silently
 updating Cargo.lock. Formatting needs no dependency resolution.
 
-Windows generated-binding validation installs root dependencies with `npm ci`
-after workspace cleanup and before invoking the committed Biome tool. The
-existing generated-file diff remains the drift gate. The Actions npm cache
+Ordinary Windows Checks use `npm ci --omit=dev` after workspace cleanup.
+The private root package declares Biome for generated-binding drift checks
+and `ws` for the IPC controller and peer as direct dependencies. Keep optional
+packages enabled for Biome's platform binary. Root `prepare` still configures
+Git hooks. Use full `npm ci` for development so hook tools are available.
+The separate root audit still covers the full lock, including dev dependencies.
+The Actions npm cache
 stores package downloads; it does not replace `npm ci` or cache `node_modules`.
 Hosted Windows Rust checks use `package-lock.json` as the cache key input,
 and Shared Desktop Checks use `desktop/package-lock.json`. Retained Rust

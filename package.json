@@ -42,8 +42,11 @@
     "*.{css,js,json,jsonc,mjs,ts,tsx}": "biome check --write --linter-enabled=false --no-errors-on-unmatched",
     "*.{css,js,mjs,ts,tsx}": "biome lint"
   },
-  "devDependencies": {
+  "dependencies": {
     "@biomejs/biome": "^2.4.7",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
     "@mermaid-js/mermaid-cli": "^12.2.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^2.1.1",
@@ -55,8 +58,7 @@
     "mdast-util-gfm-table": "^2.0.0",
     "micromark-extension-gfm-table": "^2.1.2",
     "tsx": "^4.23.15",
-    "vitest": "^4.1.12",
-    "ws": "^8.23.0"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": "^24.22.2",

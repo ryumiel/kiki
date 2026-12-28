@@ -385,6 +385,7 @@ test("workflow wiring directly covers all obligations and isolates audits/adviso
   for (const surface of ["cargo", "root", "desktop"])
     assert.match(audits, new RegExp(`  audit-${surface}:`));
   assert.doesNotMatch(audits, /continue-on-error/);
+  assert.doesNotMatch(audits, /--omit=dev/);
   assert.match(audits, /schedule:/);
   assert.match(audits, /workflow_dispatch:/);
   // Missing/mismatched fixture errors remain required consumer failures; no fallback
@@ -1105,6 +1106,23 @@ test("ordinary OpenXR smoke keeps the per-binary witness and diagnostics", () =>
     .split(/\n {6}- /)[0];
   assert.match(upload, /if: always\(\)/);
   assert.match(upload, /logs\/openxr-qualification-\*\//);
+});
+
+test("only Windows Checks install just the binding and IPC tools", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const root = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  assert.deepEqual(Object.keys(root.dependencies).sort(), [
+    "@biomejs/biome",
+    "ws",
+  ]);
+  const windows = ci.split("\n  rust:\n")[1].split(/\n  [\w-]+:\n/)[0];
+  assert.match(windows, /^ +run: npm ci --omit=dev$/m);
+  assert.doesNotMatch(ci.replace(windows, ""), /--omit=dev/);
 });
 
 test("Windows Rust builds and native checks agree on the shared output", () => {
