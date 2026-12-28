@@ -34,8 +34,16 @@ fn main() {
             started.as_nanos(),
             process::id()
         ));
+        #[cfg(track_linker_toolchain)]
+        let identity = concat!(
+            ",\"toolchainSha256\":\"",
+            env!("KIKI_LINKER_TOOLCHAIN"),
+            "\""
+        );
+        #[cfg(not(track_linker_toolchain))]
+        let identity = "";
         let record = format!(
-            "{{\"startedUnixMs\":{},\"elapsedMs\":{elapsed:.3},\"exitCode\":{exit_code}}}\n",
+            "{{\"startedUnixMs\":{},\"elapsedMs\":{elapsed:.3},\"exitCode\":{exit_code}{identity}}}\n",
             started.as_millis(),
         );
         if let Err(error) = fs::write(file, record) {

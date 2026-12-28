@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   accessSync,
   constants,
   mkdirSync,
   readdirSync,
+  readFileSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -54,6 +56,9 @@ export function linkerEnvironment(directory, env = process.env) {
   mkdirSync(shimDirectory, { recursive: true });
   mkdirSync(records, { recursive: true });
   const shim = join(shimDirectory, program);
+  // sccache hashes the first lld-link on PATH for proc-macros. Make the
+  // observer reproducible and include the actual linker's identity in it.
+  const cacheMacros = windows && env.SCCACHE_CACHE_PROC_MACROS === "1";
   const compiler = spawnSync(
     "rustc",
     [
@@ -61,11 +66,38 @@ export function linkerEnvironment(directory, env = process.env) {
       "--crate-name",
       "kiki_linker_observer",
       ...(windows ? ["-C", `linker=${real}`] : []),
+      ...(cacheMacros
+        ? [
+            "-C",
+            "link-arg=/timestamp:0",
+            "-C",
+            "link-arg=/debug:none",
+            "--cfg",
+            "track_linker_toolchain",
+          ]
+        : []),
       source,
       "-o",
       shim,
     ],
-    { encoding: "utf8", env },
+    {
+      encoding: "utf8",
+      env: cacheMacros
+        ? {
+            ...env,
+            KIKI_LINKER_TOOLCHAIN: createHash("sha256")
+              .update(
+                JSON.stringify([
+                  env.ImageVersion,
+                  env.VCToolsVersion,
+                  env.WindowsSDKVersion,
+                ]),
+              )
+              .update(readFileSync(real))
+              .digest("hex"),
+          }
+        : env,
+    },
   );
   if (compiler.status !== 0)
     throw new Error(
@@ -121,6 +153,11 @@ if (
       }),
     );
   } catch (error) {
+    if (windows && process.env.SCCACHE_CACHE_PROC_MACROS === "1") {
+      writeFileSync(process.env.GITHUB_ENV, "SCCACHE_CACHE_PROC_MACROS=0\n", {
+        flag: "a",
+      });
+    }
     mkdirSync(directory, { recursive: true });
     writeFileSync(
       join(directory, "linker-observation.json"),
