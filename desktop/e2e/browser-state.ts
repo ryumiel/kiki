@@ -55,9 +55,9 @@ const sidebarSettings: Settings = {
 };
 
 /** Presentation-only, disconnected runtime. Never models native execution. */
-export function installBrowserState() {
-  const unexpected: string[] = [];
-  Object.assign(window, { __KIKI_E2E_UNEXPECTED_COMMANDS__: unexpected });
+export function installBrowserState(
+  reportUnexpected: (command: string) => Promise<void>,
+) {
   let settingsView: { generation: number; session: string } | undefined;
   let savedPrompts: unknown = { user_profile: "", ai_persona: "" };
   let revision = 1;
@@ -136,7 +136,7 @@ export function installBrowserState() {
   });
   mockWindows("main");
   mockIPC(
-    (command, args) => {
+    async (command, args) => {
       if (sidebarScenario && Object.hasOwn(hydration, command)) {
         hydrationReads.add(command);
         return hydrationReady.then(
@@ -265,7 +265,7 @@ export function installBrowserState() {
               "Browser fixture: settings unavailable while disconnected",
             );
           }
-          unexpected.push(`${command}:${action}`);
+          await reportUnexpected(`${command}:${action}`);
           throw new Error("Unmodeled browser settings action");
         }
         case "plugin:app|version":
@@ -325,10 +325,11 @@ export function installBrowserState() {
             `Browser fixture: ${command} unavailable while disconnected`,
           );
         default:
-          unexpected.push(command);
+          await reportUnexpected(command);
           throw new Error(`Unmodeled browser fixture command: ${command}`);
       }
     },
     { shouldMockEvents: true },
   );
+  Object.assign(window, { __KIKI_E2E_INSTALLED__: true });
 }

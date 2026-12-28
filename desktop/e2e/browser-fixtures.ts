@@ -5,14 +5,19 @@ export const browserTest = base.extend<{
 }>({
   tauriPage: async ({ page }, use, testInfo) => {
     const errors: string[] = [];
+    const unexpected: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    // Playwright reinstalls this binding on navigation; the list belongs to this test.
+    await page.exposeFunction("__kikiReportUnexpected", (command: string) => {
+      unexpected.push(command);
+    });
     await page.route("**/src/main.tsx*", async (route) => {
       const response = await route.fetch();
       const body = await response.text();
       await route.fulfill({
         response,
         body:
-          'import { installBrowserState } from "/e2e/browser-state.ts"; installBrowserState();\n' +
+          'import { installBrowserState } from "/e2e/browser-state.ts"; installBrowserState(window.__kikiReportUnexpected);\n' +
           body,
       });
     });
@@ -33,16 +38,15 @@ export const browserTest = base.extend<{
       if (process.env.KIKI_E2E_INJECT_FAILURE === "teardown")
         throw new Error("Intentional browser fixture teardown failure");
     } finally {
-      const unexpected = await page
-        .evaluate(
-          () =>
-            (
-              window as unknown as {
-                __KIKI_E2E_UNEXPECTED_COMMANDS__?: string[];
-              }
-            ).__KIKI_E2E_UNEXPECTED_COMMANDS__ ?? ["fixture not installed"],
-        )
-        .catch(() => ["page unavailable for fixture verification"]);
+      const installed = await page
+        .evaluate(() => "__KIKI_E2E_INSTALLED__" in window)
+        .catch(() => null);
+      if (!installed)
+        unexpected.push(
+          installed === null
+            ? "page unavailable for fixture verification"
+            : "fixture not installed",
+        );
       await testInfo.attach("browser-fixture-diagnostics", {
         body: JSON.stringify({ unexpected, pageErrors: errors }),
         contentType: "application/json",
