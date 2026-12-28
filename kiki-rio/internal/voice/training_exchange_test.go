@@ -431,12 +431,17 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	var src, primary *memory.Source
 	var before string
 	var withdrawal *setupWithdrawal
+	opening := strings.HasPrefix(intent, "open-")
+	lessonOnly := opening || intent == "pending" || intent == "review-end" || intent == "slow"
 	if intent == "forget-during-setup" {
 		reg, withdrawal = newSetupWithdrawal(t)
 	} else {
 		src = fallonSource(t)
 		primary, _ = changeRepositories(t)
-		saveGeneralNickname(t, primary)
+		// Lesson-only cases exercise source registration but never request the nickname.
+		if !lessonOnly {
+			saveGeneralNickname(t, primary)
+		}
 		if intent == "partial" {
 			for _, name := range []string{"a.md", "b.md", "c.md"} {
 				memoryWrite(t, filepath.Join(src.Root, name), "checkpoint "+name)
@@ -450,7 +455,6 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	if intent == "partial" {
 		reg.Limits.Hits = 2
 	}
-	opening := strings.HasPrefix(intent, "open-")
 	fresh := intent == "open-backend" || intent == "open-synthesis" || intent == "open-unavailable"
 	prior := strings.HasPrefix(intent, "prior-")
 	worker := strings.HasPrefix(intent, "mixed-worker")
