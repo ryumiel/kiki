@@ -1070,17 +1070,22 @@ observe timing/cache behavior as subsequent normal runs become available.
 Local Windows timing does not predict hosted or Linux benefit.
 
 Routine Linux `linux-rust` (Linux Rust Checks), `unified-state-fixture` (Linux Fixture)
-and `typescript-tests` (Shared Fixture Checks), plus independent `audit-cargo` (Audit Cargo),
+and `typescript-tests` (Shared Fixture Checks)
 use the [routine cache action](../../.github/actions/setup-rust-cache/action.yml)
-before the portable tests, fixture-generator, runtime-peer and pinned cargo-audit
-installation commands. Compiler subprocesses inherit `RUSTC_WRAPPER=sccache`, `SCCACHE_GHA_ENABLED=true` and
-`CARGO_INCREMENTAL=0`. The audit tool installation keeps its release profile
-and does not opt into proc-macro caching. The action uses the GHA backend
+before the portable tests, fixture generation and runtime peer build.
+Compiler subprocesses inherit `RUSTC_WRAPPER=sccache`, `SCCACHE_GHA_ENABLED=true` and
+`CARGO_INCREMENTAL=0`. The action uses the GHA backend
 in namespace `kiki-routine-v1`. PR and off-main
 runs are read-only; only a push to `main` whose actual checkout equals the event
 SHA enables writes. Cache misses compile normally. Builds, tests, fresh fixture
 production and provenance verification still execute; compiler/test failures
 remain failures, and cache/service errors remain visible.
+
+Independent [Audit Cargo](../../.github/workflows/audits.yml) verifies the
+release attestation for cargo-binstall and uses it to install the official
+RustSec Linux binary without source fallback or compiler cache traffic.
+When updating cargo-audit, verify the release archive and pin the SHA-256
+of the extracted executable. A failed verification stops setup before the audit.
 
 The [Windows setup helper](../../scripts/windows-native-setup.mjs) retains its
 existing pinned integration and strict main-write identity check. Style only

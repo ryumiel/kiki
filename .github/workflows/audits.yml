@@ -44,17 +44,30 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
-      - uses: ./.github/actions/setup-rust-cache
+      - uses: cargo-bins/cargo-binstall@7798e8ee46eeeed4ee36147331e6e758adb40222 # v1.31.0
+        with:
+          version: v1.31.0
+          verify-attestation: 'true'
       - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.1 --locked
+        shell: bash
+        run: |
+          bin="$RUNNER_TEMP/audit-bin"
+          mkdir "$bin"
+          cargo binstall cargo-audit --version '=0.22.1' --no-confirm \
+            --strategies crate-meta-data --target x86_64-unknown-linux-gnu \
+            --pkg-url 'https://github.com/RustSec/rustsec/releases/download/cargo-audit/v{version}/cargo-audit-{target}-v{version}.tgz' \
+            --bin-dir 'cargo-audit-{target}-v{version}/cargo-audit' \
+            --install-path "$bin" --no-track
+          echo "9899e591c3abee79bd54e88c3b03d27bcf8dd073fb1690af9cd3089be1267a67  $bin/cargo-audit" | sha256sum --check
       - name: Audit dependencies
         shell: bash
         run: |
           mkdir -p audit-report
           rustc --version > audit-report/versions.txt
-          cargo audit --version >> audit-report/versions.txt
+          audit="$RUNNER_TEMP/audit-bin/cargo-audit"
+          "$audit" audit --version >> audit-report/versions.txt
           set +e
-          cargo audit --json > audit-report/report.json 2> audit-report/stderr.txt
+          "$audit" audit --json > audit-report/report.json 2> audit-report/stderr.txt
           status=$?
           echo "$status" > audit-report/exit-code.txt
           exit "$status"
@@ -77,14 +90,6 @@ jobs:
           path: audit-report/
           retention-days: 14
           if-no-files-found: error
-
-      - name: Observe compiler cache activity
-        if: always()
-        shell: bash
-        run: |
-          if ! sccache --show-stats; then
-            echo '::warning::Compiler cache statistics unavailable; inspect workload errors separately.'
-          fi
 
   audit-root:
     name: Audit npm (root)
