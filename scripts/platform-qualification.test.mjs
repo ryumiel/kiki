@@ -23,6 +23,7 @@ import {
   workloadProof,
   writeQualificationReceipt,
 } from "./platform-qualification.mjs";
+import { assertWorkerAuthorization } from "./qualification-workflow-assertions.mjs";
 
 const head = "a".repeat(40),
   base = "b".repeat(40);
@@ -771,6 +772,30 @@ test("trusted authorization pins a main ancestor for standalone and coordinated 
   assert.throws(() => authorize("apple", target), /Dispatch checkout differs/);
 });
 
+test("Apple authorization must be a direct dependency of the worker", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
+    "utf8",
+  );
+  const check = (source) => assertWorkerAuthorization(source, "apple");
+  check(workflow);
+  const dependency = /^ {4}needs:.*(?:\r?\n {6}- .*)?/m;
+  const without = workflow.replace(dependency, "");
+  assert.notEqual(without, workflow);
+  for (const value of ["authorize", "[authorize]", "\n      - authorize"]) {
+    check(workflow.replace(dependency, `    needs: ${value}`));
+  }
+  for (const source of [
+    without,
+    workflow.replace(dependency, "    # needs: authorize"),
+    `${without}\n  other-job:\n    needs: authorize\n    runs-on: ubuntu-latest`,
+    without.replace("\n    env:", "\n    env:\n      needs: authorize"),
+    workflow.replace(dependency, "    needs: authorize-other"),
+  ]) {
+    assert.throws(() => check(source), /jobs\.apple\.needs/);
+  }
+});
+
 test("all qualification workflows authorize main on Linux and pin the worker before candidate setup", () => {
   for (const [name, worker] of [
     ["apple", "apple"],
@@ -792,7 +817,7 @@ test("all qualification workflows authorize main on Linux and pin the worker bef
     assert.match(auth, /QUALIFICATION_TARGET: \$\{\{ inputs\.target \}\}/);
     assert.doesNotMatch(auth, /uses: \.\/|ref: \$\{\{ inputs\./);
     const job = workflow.split(`\n  ${worker}:\n`)[1].split(/^  \w+:$/m)[0];
-    assert.match(job, /needs: authorize/);
+    assertWorkerAuthorization(workflow, worker);
     assert.match(
       job,
       /ref: \$\{\{ needs\.authorize\.outputs\.qualified_commit_sha \}\}/,

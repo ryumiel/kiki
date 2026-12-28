@@ -33,6 +33,7 @@ import {
   validateAppleTools,
   validateNativeResults,
 } from "./apple-qualification.mjs";
+import { assertWorkerAuthorization } from "./qualification-workflow-assertions.mjs";
 
 test("qualification requires one owner dispatch with exact revisions and released evidence", () => {
   const head = "a".repeat(40),
@@ -110,7 +111,7 @@ test("independent Apple entrypoint retains native workload and diagnostics", () 
   assert.doesNotMatch(workflow, /^ {2}(pull_request|push|schedule):/m);
   assert.match(workflow, /platform-qualification.mjs authorize apple/);
   assert.equal((workflow.match(/runs-on: macos-15/g) || []).length, 1);
-  assert.match(workflow, /needs: authorize/);
+  assertWorkerAuthorization(workflow, "apple");
   assert.match(workflow, /apple-qualification.mjs harness/);
   assert.match(workflow, /apple-qualification.mjs run/);
   assert.match(workflow, /if-no-files-found: error/);

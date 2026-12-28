@@ -14,6 +14,7 @@ import {
   validateSelection,
   workflowContext,
 } from "./ci-policy.mjs";
+import { assertWorkerAuthorization } from "./qualification-workflow-assertions.mjs";
 
 const base = "a".repeat(40);
 const head = "b".repeat(40);
@@ -726,7 +727,7 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
       workflow,
       /^ {2}(push|pull_request|schedule|workflow_run|pull_request_target):/m,
     );
-    assert.match(workflow, /needs: authorize/);
+    assertWorkerAuthorization(workflow, platform);
     assert.doesNotMatch(workflow, /continue-on-error/);
   }
   const windows = readFileSync(
@@ -858,7 +859,7 @@ test("heavy manual/call entrypoints cannot be activated by ordinary CI", () => {
       workflow,
       /^ {2}(pull_request|push|schedule|workflow_run|pull_request_target):/m,
     );
-    assert.match(workflow, /needs: authorize/);
+    assertWorkerAuthorization(workflow, platform);
     assert.match(
       workflow,
       new RegExp(`platform-qualification.mjs authorize ${platform}`),
