@@ -8,6 +8,37 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
+test("Linux CI disables proc-macro caching without an image identity", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "kiki-cc-fallback-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const envFile = path.join(dir, "env");
+  execFileSync(
+    process.execPath,
+    [path.join(root, "scripts/observe-linker.mjs"), dir],
+    {
+      env: {
+        ...process.env,
+        ImageVersion: "",
+        GITHUB_ENV: envFile,
+        GITHUB_PATH: path.join(dir, "path"),
+        SCCACHE_CACHE_PROC_MACROS: "1",
+      },
+      stdio: "pipe",
+    },
+  );
+  assert.equal(
+    fs.readFileSync(envFile, "utf8"),
+    "SCCACHE_CACHE_PROC_MACROS=0\n",
+  );
+  const record = path.join(dir, "linker-observation.json");
+  assert.match(
+    JSON.parse(fs.readFileSync(record, "utf8")).reason,
+    /image version/,
+  );
+});
+
 test("routine compiler cache permits writes only for an exact main push", (t) => {
   const tempRoot = fs.realpathSync(tmpdir());
   const relative = path.relative(fs.realpathSync(root), tempRoot);
@@ -25,6 +56,7 @@ test("routine compiler cache permits writes only for an exact main push", (t) =>
     path.join(root, ".github/actions/setup-rust-cache/action.yml"),
     "utf8",
   );
+  assert.match(action, /version: v0\.23\.0/);
   const configure = action
     .split("      run: |\n")[1]
     .split("    - uses:")[0]

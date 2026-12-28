@@ -25,6 +25,8 @@ test("compiler cache checks follow the action, its callers and its test inputs",
     ".github/workflows/audits.yml",
     ".github/workflows/ci.yml",
     "scripts/compiler-cache.test.mjs",
+    "scripts/observe-linker.mjs",
+    "scripts/observe-linker.rs",
     "scripts/ci-policy.mjs",
     "scripts/ci-policy.test.mjs",
     "package.json",
@@ -1063,7 +1065,7 @@ test("ordinary Rust migration preserves full local Windows validation", () => {
   assert.doesNotMatch(local, /--exclude/);
 });
 
-test("only ordinary Windows scopes line tables and proc-macro caching", () => {
+test("ordinary Windows and Linux Rust jobs scope line tables and proc-macro caching", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
@@ -1073,17 +1075,27 @@ test("only ordinary Windows scopes line tables and proc-macro caching", () => {
     const beforeSetup = job.split("    steps:\n")[0];
     assert.match(beforeSetup, / {6}SCCACHE_MAX_FRAME_LENGTH: '134217728'/, id);
   }
-  const windows = ci.split("\n  rust:\n")[1].split("    steps:\n")[0];
+  const jobs = [
+    "rust",
+    "linux-rust",
+    "unified-state-fixture",
+    "typescript-tests",
+  ];
   for (const [key, value] of Object.entries({
     CARGO_PROFILE_DEV_DEBUG: "line-tables-only",
     CARGO_PROFILE_TEST_DEBUG: "line-tables-only",
     SCCACHE_CACHE_PROC_MACROS: "'1'",
   })) {
-    assert.ok(windows.includes(`      ${key}: ${value}\n`));
-    assert.equal(ci.split(`${key}:`).length - 1, 1);
+    for (const id of jobs) {
+      const job = ci.split(`\n  ${id}:\n`)[1].split("    steps:\n")[0];
+      assert.ok(job.includes(`      ${key}: ${value}\n`), id);
+    }
+    assert.equal(ci.split(`${key}:`).length - 1, jobs.length);
   }
   for (const path of [
     ".github/actions/setup-windows-native/action.yml",
+    ".github/actions/setup-rust-cache/action.yml",
+    ".github/workflows/audits.yml",
     ".github/workflows/windows-qualification.yml",
   ]) {
     assert.doesNotMatch(

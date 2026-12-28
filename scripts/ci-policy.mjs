@@ -343,6 +343,8 @@ const compilerCacheInputs = new Set([
   ".github/workflows/audits.yml",
   "package.json",
   "scripts/compiler-cache.test.mjs",
+  "scripts/observe-linker.mjs",
+  "scripts/observe-linker.rs",
   "scripts/ci-policy.mjs",
   "scripts/ci-policy.test.mjs",
 ]);
