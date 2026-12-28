@@ -42,6 +42,8 @@ Asset preparation runs in every consuming checkout after selected central
 hydration. Cache success never substitutes for required assets. Existing native
 qualification boundaries remain intact; further coverage-based lane narrowing
 still requires accepted replacement evidence.
+Shared Style Checks exercise pre-commit path selection in a temporary Git
+repository. The test runs the Bash hook with stand-ins for downstream checks.
 Shared checks do not move into platform suites merely to make those suites
 look complete. The manual workloads retain independent entrypoints.
 
