@@ -943,6 +943,12 @@ test("browser harness qualification is manual while real scenarios stay routine"
   assert.match(routine, / {2}workflow_dispatch:/);
   assert.match(routine, / {4}continue-on-error: true/);
   assert.match(routine, /run: node scripts\/check-desktop-e2e-inventory.mjs/);
+  assert.match(routine, /playwright install --with-deps --no-shell chromium /);
+  const config = readFileSync(
+    new URL("../desktop/e2e/browser.config.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(config, /^\s*channel: "chromium",/m);
   assert.match(routine, / {8}shell: bash/);
   assert.match(
     routine,

@@ -547,7 +547,9 @@ runner registration, required-check setting or trust isolation is changed here.
 The [browser workflow](../../.github/workflows/desktop-browser.yml) runs a
 bounded advisory presentation subset on GitHub-hosted Ubuntu 24.04 x64. The
 explicit runner label keeps the image within the locked Playwright version's
-supported platforms. The workflow retains Chromium installation output in
+supported platforms. Playwright's `chromium` channel launches full Chromium,
+so installation uses `--no-shell` to omit the separate Headless Shell download.
+The workflow retains Chromium installation output in
 `test-results/setup/chromium-install.log` inside the Desktop workspace, outside
 the output directories Playwright clears before running tests. Use this log
 to diagnose setup failures and `test-results/browser-run.log` for scenario

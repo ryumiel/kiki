@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p test-results/setup
-          npx --no-install playwright install --with-deps chromium 2>&1 | tee test-results/setup/chromium-install.log
+          npx --no-install playwright install --with-deps --no-shell chromium 2>&1 | tee test-results/setup/chromium-install.log
       - name: Verify complete scenario ownership
         run: node scripts/check-desktop-e2e-inventory.mjs
       - name: Execute shared browser assertions
