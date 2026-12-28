@@ -249,8 +249,8 @@ jobs:
           CARGO_TARGET_DIR: target/shared
         run: cargo test --timings --locked -p kiki-core --verbose
 
-      - name: Install root dependencies
-        run: npm ci
+      - name: Install Biome for bindings and ws for IPC
+        run: npm ci --omit=dev
 
       - name: Link standalone Desktop products
         env:
