@@ -288,6 +288,8 @@ func (p *trainingPrimary) exchange(ioCtx, requestCtx context.Context, in trainin
 	}
 	var id, name string
 	var items isolatedItems
+	var completion string
+	var notified bool
 	for {
 		var raw json.RawMessage
 		var e struct {
@@ -341,15 +343,29 @@ func (p *trainingPrimary) exchange(ioCtx, requestCtx context.Context, in trainin
 				return nil, errPrivateTextTask
 			}
 			args, err := items.terminal(raw, request, id, call.Name, activityTextArgumentLimit)
-			if err != nil {
-				return nil, err
+			if err != nil || notified && args != completion {
+				return nil, errPrivateTextTask
 			}
 			return primaryResult(call.Name, args, tools)
+		}
+		// ConversationItemDone identifies the item, without a response_id.
+		// It can precede or follow response.output_item.done. Only the
+		// correlated response.done may supply a decision.
+		if e.Type == "conversation.item.done" {
+			fields, unique := uniqueEndFields(raw, "type", "response_id", "item")
+			if !unique || notified || fields["response_id"] != nil && e.ResponseID != id {
+				return nil, errPrivateTextTask
+			}
+			completion, notified = primaryItemCompletion(e.Item, items, name, requestCtx.Err() != nil)
+			if !notified {
+				return nil, errPrivateTextTask
+			}
+			continue
 		}
 		if e.ResponseID != id {
 			return nil, errPrivateTextTask
 		}
-		if requestCtx.Err() != nil {
+		if requestCtx.Err() != nil && e.Type != "response.output_item.added" {
 			continue
 		}
 		switch e.Type {
@@ -368,6 +384,25 @@ func (p *trainingPrimary) exchange(ioCtx, requestCtx context.Context, in trainin
 			return nil, errPrivateTextTask
 		}
 	}
+}
+
+func primaryItemCompletion(raw json.RawMessage, items isolatedItems, name string, cancelled bool) (string, bool) {
+	var item isolatedItem
+	if !items.functionAdded || name == "" || !uniqueIsolatedItem(raw) || json.Unmarshal(raw, &item) != nil ||
+		item.Type != "function_call" || item.ID != items.function || item.Name != name {
+		return "", false
+	}
+	// A cancelled response may close an incomplete item. Drain only its
+	// matching notification; the cancelled turn cannot return a decision.
+	if cancelled {
+		return "", true
+	}
+	var args string
+	if item.Status != "" && item.Status != "completed" || !validScalarJSONString(item.Arguments) ||
+		json.Unmarshal(item.Arguments, &args) != nil || len(args) > activityTextArgumentLimit {
+		return "", false
+	}
+	return args, true
 }
 
 func primaryResult(name, args string, tools []object) (object, error) {

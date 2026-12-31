@@ -115,7 +115,9 @@ func exerciseTrainingProduct(t *testing.T, standalone, taxi bool) {
 		}
 	}
 	const lookup = "Please search my saved material for ordinary."
+	const unavailable = "Explain the last transmission."
 	turns = append(turns,
+		turn{unavailable, "instructor", "This line fails synthesis."},
 		turn{lookup, "instructor", "I found the guide."},
 		turn{"Save that or say again?", "instructor", "Which would you like me to do?"})
 	var calls, saves, continuations atomic.Int32
@@ -154,6 +156,9 @@ func exerciseTrainingProduct(t *testing.T, standalone, taxi bool) {
 			i := int(calls.Add(1)) - 1
 			if i >= len(turns) || text != turns[i].line || instructorVoice(ctx) != (turns[i].role == "instructor") || slow {
 				t.Errorf("unexpected synthesis %d: %s", i, text)
+			}
+			if i < len(turns) && turns[i].input == unavailable {
+				return nil, errTrainingVoice
 			}
 			return activityOwnerFixtureConfig().activitySpeech(ctx, text, slow)
 		}
@@ -238,9 +243,14 @@ func exerciseTrainingProduct(t *testing.T, standalone, taxi bool) {
 		resp := object{"id": "resp-" + create["event_id"].(string), "metadata": response["metadata"], "conversation_id": nil}
 		agent.provider(object{"type": "response.created", "response": resp})
 		if step.input == lookup {
-			agent.sendResult(resp, primaryCall("memory_search", `{"source":"fallon","query":"ordinary","intent":"lookup"}`))
+			agent.sendOrderedResult(resp, "after", primaryCall("memory_search", `{"source":"fallon","query":"ordinary","intent":"lookup"}`))
 		} else {
-			agent.sendResult(resp, primaryCall("final_line", string(answer)))
+			agent.sendOrderedResult(resp, "before", primaryCall("final_line", string(answer)))
+		}
+		if step.input == unavailable {
+			p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio", "output_done")
+			// The next provider message must be the new user request.
+			continue
 		}
 		agent.message("assistant", step.line)
 		p.untilWithout("output_audio", nil, "client_activity_fact")
@@ -252,7 +262,7 @@ func exerciseTrainingProduct(t *testing.T, standalone, taxi bool) {
 		}
 		t.Logf("%s -> %s: %s", step.input, step.role, step.line)
 	}
-	if int(calls.Load()) != len(turns) || saves.Load() != 0 || continuations.Load() != 1 || agent.upgradeCount.Load() != 1 || len(agent.history) != len(turns)*2 {
+	if int(calls.Load()) != len(turns) || saves.Load() != 0 || continuations.Load() != 1 || agent.upgradeCount.Load() != 1 || len(agent.history) != len(turns)*2-1 {
 		t.Fatal("unexpected speech, save or history count")
 	}
 	p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": ReservedTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
@@ -263,9 +273,9 @@ func exerciseTrainingProduct(t *testing.T, standalone, taxi bool) {
 
 func TestTrainingProductMemory(t *testing.T) {
 	for _, mode := range []string{"standalone", "paired"} {
-		cases := []string{"empty", "partial", "lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished", "bad-intent", "unknown", "oversize", "missing", "save", "mixed", "followup"}
+		cases := []string{"empty", "partial", "lookup", "correct", "forget", "invalid", "fallon", "withdraw", "handoff", "unpublished", "bad-intent", "unknown", "oversize", "missing", "save", "mixed", "followup"}
 		if mode == "paired" {
-			cases = append(cases, "limit-low", "limit-high", "prior-normal", "prior-withdraw", "prior-current", "prior-target", "handoff", "compare", "forget-during-setup")
+			cases = append(cases, "limit-low", "limit-high", "prior-normal", "prior-withdraw", "prior-current", "prior-target", "compare", "forget-during-setup")
 		}
 		for _, intent := range cases {
 			t.Run(mode+"/"+intent, func(t *testing.T) {

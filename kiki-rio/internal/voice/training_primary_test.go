@@ -118,16 +118,122 @@ func (f *primaryScript) finish(q *scriptedPrimaryTurn, calls ...object) *primary
 }
 
 func (f *primaryScript) sendResult(response object, calls ...object) {
+	f.sendOrderedResult(response, "", calls...)
+}
+
+func (f *primaryScript) sendOrderedResult(response object, notice string, calls ...object) {
 	if len(calls) == 1 {
 		call := calls[0]
 		f.provider(object{"type": "response.output_item.added", "response_id": response["id"],
 			"item": object{"id": call["id"], "type": "function_call", "name": call["name"], "status": "in_progress"}})
 		f.provider(object{"type": "response.function_call_arguments.done", "response_id": response["id"],
 			"item_id": call["id"], "arguments": call["arguments"]})
+		if notice == "before" {
+			f.provider(object{"type": "conversation.item.done", "item": call})
+		}
 		f.provider(object{"type": "response.output_item.done", "response_id": response["id"], "item": call})
+		if notice == "after" {
+			f.provider(object{"type": "conversation.item.done", "item": call})
+		}
 	}
 	response["status"], response["output"] = "completed", calls
 	f.provider(object{"type": "response.done", "response": response})
+}
+
+func TestTrainingPrimaryItemCompletion(t *testing.T) {
+	for _, order := range []string{"before", "after"} {
+		t.Run(order, func(t *testing.T) {
+			f := newPrimaryScript(t)
+			q := f.start("request departure", false)
+			call := primaryCall("final_line", `{"speaker_role":"tower","line":"Fly heading zero four zero."}`)
+			f.sendOrderedResult(q.response, order, call)
+			d := <-q.done
+			q.cancel()
+			if d == nil {
+				t.Fatal("matching conversation completion lost the response")
+			}
+			g := q.output()
+			const line = "Fly heading zero four zero."
+			if !d.accept(g, line) || !f.published(d, g, line) {
+				t.Fatal("missing publication")
+			}
+			f.message("assistant", line)
+			f.line("Why?", "instructor", "For separation.", true)
+			if f.upgradeCount.Load() != 1 || len(f.history) != 4 {
+				t.Fatal("lost history or repeated output")
+			}
+		})
+	}
+}
+
+func TestTrainingPrimaryRejectsUnboundCompletion(t *testing.T) {
+	const args = `{"speaker_role":"tower","line":"Radio."}`
+	for _, fault := range []string{"unbound", "foreign response", "foreign item", "wrong function", "message", "incomplete", "duplicate", "different arguments", "missing terminal", "wrong terminal"} {
+		t.Run(fault, func(t *testing.T) {
+			f := newPrimaryScript(t)
+			q := f.start("Call tower", true)
+			call := primaryCall("final_line", args)
+			if fault != "unbound" {
+				f.provider(object{"type": "response.output_item.added", "response_id": q.response["id"],
+					"item": object{"type": "function_call", "id": call["id"], "name": "final_line", "status": "in_progress"}})
+			}
+			item := primaryCall("final_line", args)
+			notice := object{"type": "conversation.item.done", "item": item}
+			switch fault {
+			case "foreign response":
+				notice["response_id"] = "foreign"
+			case "foreign item":
+				item["id"] = "other"
+			case "wrong function":
+				item["name"] = "memory_search"
+			case "message":
+				item["type"] = "message"
+			case "incomplete":
+				item["status"] = "incomplete"
+			case "different arguments":
+				item["arguments"] = `{"speaker_role":"instructor","line":"Private."}`
+			case "wrong terminal":
+				q.response["metadata"] = object{"request": "other"}
+			}
+			f.provider(notice)
+			if fault == "duplicate" {
+				f.provider(notice)
+			}
+			if fault == "missing terminal" {
+				f.wire.CloseNow()
+			} else {
+				q.response["status"], q.response["output"] = "completed", []object{call}
+				// Early rejection can already have closed the connection.
+				_ = writeRealtime(f.ctx, f.wire, object{"type": "response.done", "response": q.response})
+			}
+			if d := <-q.done; d != nil || f.conn != nil || len(f.history) != 1 {
+				t.Fatal("invalid notification produced output or retained private context")
+			}
+			q.cancel()
+		})
+	}
+}
+
+func TestTrainingPrimaryCancelledItemCompletion(t *testing.T) {
+	f := newPrimaryScript(t)
+	q := f.start("Call tower", false)
+	q.cancel()
+	f.wsCommand("response.cancel")
+	call := primaryCall("final_line", `{"line":"partial`)
+	call["status"] = "in_progress"
+	f.provider(object{"type": "response.output_item.added", "response_id": q.response["id"], "item": call})
+	call["status"] = "incomplete"
+	f.provider(object{"type": "conversation.item.done", "item": call})
+	f.provider(object{"type": "response.output_item.done", "response_id": q.response["id"], "item": call})
+	q.response["status"] = "cancelled"
+	f.provider(object{"type": "response.done", "response": q.response})
+	if <-q.done != nil {
+		t.Fatal("cancelled item published")
+	}
+	f.line("Why?", "instructor", "For separation.", true)
+	if len(f.history) != 3 || f.upgradeCount.Load() != 1 {
+		t.Fatal("cancelled output retained or conversation lost")
+	}
 }
 
 func (q *scriptedPrimaryTurn) output() *generation {
