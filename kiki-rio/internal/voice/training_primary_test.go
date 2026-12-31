@@ -1,0 +1,314 @@
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+)
+
+type primaryScript struct {
+	*setupFixture
+	*trainingPrimary
+	history []string
+}
+
+func newPrimaryScript(t *testing.T) *primaryScript {
+	f := newSetupFixture(t, setupFixtureOptions{})
+	l := &trainingMaterials{}
+	l.ctx, l.cancel = context.WithCancelCause(f.ctx)
+	t.Cleanup(func() { l.cancel(context.Canceled) })
+	l.guidance.Store(&instructionSet{})
+	l.initPrimary(f.setup.openTrainingPrimary)
+	return &primaryScript{setupFixture: f, trainingPrimary: l.primary}
+}
+
+type scriptedPrimaryTurn struct {
+	cancel   context.CancelFunc
+	reply    *activityReply
+	response object
+	done     chan *primaryDecision
+}
+
+func (f *primaryScript) connect() {
+	f.commands = make(chan object, 32)
+	f.watch(f.peers)
+	session := f.wsCommand("session.update")["session"].(object)
+	if session["instructions"] != primaryDirection || len(session["tools"].([]any)) != 0 {
+		f.t.Fatalf("unexpected persistent instructions or tools: %v", session)
+	}
+	f.provider(object{"type": "session.updated", "session": session})
+}
+
+func (f *primaryScript) message(role, text string) {
+	f.t.Helper()
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	parts := item["content"].([]any)
+	part := map[string]string{"user": "input_text", "assistant": "output_text"}[role]
+	if item["type"] != "message" || item["role"] != role || len(parts) != 1 ||
+		parts[0].(object)["type"] != part || parts[0].(object)["text"] != text {
+		f.t.Fatalf("unexpected history item: %v", item)
+	}
+	f.history = append(f.history, role+":"+text)
+	f.provider(object{"type": "conversation.item.added", "item": item})
+	f.provider(object{"type": "conversation.item.done", "item": item})
+}
+
+func (f *primaryScript) start(text string, memory bool) *scriptedPrimaryTurn {
+	f.t.Helper()
+	ctx, cancel := context.WithCancel(f.ctx)
+	f.t.Cleanup(cancel)
+	r := &activityReply{ctx: f.lesson.ctx, guidance: &f.lesson.guidance}
+	q := &scriptedPrimaryTurn{cancel: cancel, reply: r, done: make(chan *primaryDecision, 1)}
+	def := interaction.Definition{}
+	if memory {
+		def.LocalProposals = map[string]interaction.ProposalCategory{"memory_search": interaction.ConversationProposal}
+		def.Tools = []object{{"type": "function", "name": "memory_search", "parameters": object{"type": "object"}}}
+	}
+	go func() {
+		d, err := f.decide(clientActivityJob{local: r}.sourceContext(ctx), trainingInput{
+			instructions: "pinned-guide", curriculum: "reference-index", material: "reference-facts",
+		}, def, text)
+		if (err == nil) != (d != nil) {
+			f.t.Error("decision and error disagree")
+		}
+		q.done <- d
+	}()
+	if f.wire == nil {
+		f.connect()
+	}
+	f.message("user", text)
+	create := f.wsCommand("response.create")
+	response := create["response"].(object)
+	_, explicit := response["input"]
+	tools := response["tools"].([]any)
+	if explicit || response["conversation"] != "none" || response["tool_choice"] != "required" ||
+		response["parallel_tool_calls"] != false || tools[0].(object)["name"] != "final_line" ||
+		memory && (len(tools) != 2 || tools[1].(object)["name"] != "memory_search") || !memory && len(tools) != 1 {
+		f.t.Fatalf("wrong default context or tool offers: %v", response)
+	}
+	for _, marker := range []string{"pinned-guide", "reference-index", "reference-facts"} {
+		if !strings.Contains(response["instructions"].(string), marker) {
+			f.t.Fatalf("missing private lesson input %s", marker)
+		}
+	}
+	raw, _ := json.Marshal(create)
+	for _, private := range []string{text, "private-query", "raw-result", "never-published"} {
+		if strings.Contains(string(raw), private) {
+			f.t.Fatalf("unexpected explicit input %q: %s", private, raw)
+		}
+	}
+	q.response = object{"id": "resp-" + create["event_id"].(string), "metadata": response["metadata"], "conversation_id": nil}
+	f.provider(object{"type": "response.created", "response": q.response})
+	return q
+}
+
+func primaryCall(name, args string) object {
+	return object{"id": "fn-" + name, "type": "function_call", "name": name, "arguments": args, "status": "completed"}
+}
+
+func (f *primaryScript) finish(q *scriptedPrimaryTurn, calls ...object) *primaryDecision {
+	f.t.Helper()
+	if len(calls) == 1 {
+		call := calls[0]
+		f.provider(object{"type": "response.output_item.added", "response_id": q.response["id"],
+			"item": object{"id": call["id"], "type": "function_call", "name": call["name"], "status": "in_progress"}})
+		f.provider(object{"type": "response.function_call_arguments.done", "response_id": q.response["id"],
+			"item_id": call["id"], "arguments": call["arguments"]})
+		f.provider(object{"type": "response.output_item.done", "response_id": q.response["id"], "item": call})
+	}
+	q.response["status"], q.response["output"] = "completed", calls
+	f.provider(object{"type": "response.done", "response": q.response})
+	d := <-q.done
+	q.cancel() // model lease is gone before output reservation
+	return d
+}
+
+func (q *scriptedPrimaryTurn) output() *generation {
+	return &generation{activityOutput: &clientActivityOutput{local: q.reply}}
+}
+
+func (f *primaryScript) line(input, role, line string, publish bool) (*primaryDecision, *generation) {
+	f.t.Helper()
+	q := f.start(input, false)
+	args, _ := json.Marshal(object{"speaker_role": role, "line": line})
+	d := f.finish(q, primaryCall("final_line", string(args)))
+	g := q.output()
+	if d == nil || d.result["speaker_role"] != role || d.result["line"] != line ||
+		d.accept(&generation{}, line) || !d.accept(g, line) || d.accept(g, line) {
+		f.t.Fatal("failed to reserve a single matching output")
+	}
+	if publish {
+		if f.published(d, q.output(), line) || f.published(d, g, "wrong text") || !f.published(d, g, line) || f.published(d, g, line) {
+			f.t.Fatal("publication identity or single-use check failed")
+		}
+		f.message("assistant", line)
+	}
+	return d, g
+}
+
+func TestTrainingPrimaryPublicHistory(t *testing.T) {
+	f := newPrimaryScript(t)
+	_, first := f.line("request clearance", "tower", "Fly heading 270", true)
+	first.retired = true // interrupted after publication, no playback credit
+	f.line("why that heading?", "instructor", "It keeps traffic separated", true)
+	f.line("heading two seven zero", "tower", "Readback correct", true)
+	if !slices.Equal(f.history, []string{
+		"user:request clearance", "assistant:Fly heading 270",
+		"user:why that heading?", "assistant:It keeps traffic separated",
+		"user:heading two seven zero", "assistant:Readback correct",
+	}) {
+		t.Fatal(f.history)
+	}
+	old, g := f.line("try again", "tower", "never-published", false)
+	q := f.start("find my note", true)
+	args := `{"query":"private-query"}`
+	d := f.finish(q, primaryCall("memory_search", args))
+	if d == nil || d.result["tool"] != "memory_search" || d.result["arguments"] != args ||
+		f.published(old, g, "never-published") {
+		t.Fatal("wrong proposal or stale output")
+	}
+	// Only the independent handler's final announcement returns to Primary.
+	output := q.output()
+	if !d.accept(output, "Found one note") || !f.published(d, output, "Found one note") {
+		t.Fatal("missing announcement")
+	}
+	f.message("assistant", "Found one note")
+	f.line("resume radio", "tower", "Go ahead", true)
+	if f.upgradeCount.Load() != 1 || len(f.history) != 11 {
+		t.Fatal("session reset or private output persisted", f.history)
+	}
+}
+
+func TestTrainingPrimaryCancellationAndEnd(t *testing.T) {
+	f := newPrimaryScript(t)
+	q := f.start("explain please", false)
+	q.cancel()
+	if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != q.response["id"] {
+		t.Fatal(cancel)
+	}
+	q.response["status"] = "cancelled"
+	f.provider(object{"type": "response.done", "response": q.response})
+	if <-q.done != nil {
+		t.Fatal("cancelled request produced a decision")
+	}
+	d, g := f.line("new question", "instructor", "New answer", false)
+	f.lesson.cancel(context.Canceled)
+	if f.published(d, g, "New answer") || f.upgradeCount.Load() != 1 {
+		t.Fatal("late publication or lost connection on individual cancellation")
+	}
+	select {
+	case m, ok := <-f.commands:
+		if ok {
+			t.Fatal("unexpected write after End", m)
+		}
+	case <-f.ctx.Done():
+		t.Fatal("exercise did not close the connection")
+	}
+}
+
+func (f *primaryScript) raceCancel(t *testing.T, code string, foreign bool) {
+	t.Helper()
+	f.line("request departure", "tower", "Heading 270", true)
+	q := f.start("repeat please", false)
+	q.cancel()
+	cancel := f.wsCommand("response.cancel")
+	event, _ := cancel["event_id"].(string)
+	if cancel["response_id"] != q.response["id"] {
+		t.Fatal(cancel)
+	}
+	if event == "" {
+		t.Error("response.cancel lacks correlation ID")
+	}
+	if foreign {
+		event = "foreign-" + event
+	}
+	q.response["status"] = "completed"
+	q.response["output"] = []object{primaryCall("final_line", `{"speaker_role":"tower","line":"never-published"}`)}
+	f.provider(object{"type": "response.done", "response": q.response})
+	f.provider(object{"type": "error", "error": object{"event_id": event, "code": code}})
+	if <-q.done != nil {
+		t.Fatal("cancelled request returned its late result")
+	}
+}
+
+func TestTrainingPrimarySettledCancel(t *testing.T) {
+	f := newPrimaryScript(t)
+	f.raceCancel(t, "response_cancel_not_active", false)
+	f.line("why that heading?", "instructor", "Traffic separation", true)
+	if f.upgradeCount.Load() != 1 || len(f.history) != 5 {
+		t.Fatal("late cancellation error disrupted public history", f.history)
+	}
+}
+
+func TestTrainingPrimaryUnrelatedCancelError(t *testing.T) {
+	for _, tc := range []struct {
+		code    string
+		foreign bool
+	}{
+		{"response_cancel_not_active", true},
+		{"server_error", false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			f := newPrimaryScript(t)
+			f.raceCancel(t, tc.code, tc.foreign)
+			d, err := f.decide(f.ctx, trainingInput{}, interaction.Definition{}, "next question")
+			if err != errPrivateTextTask || d != nil || f.conn != nil {
+				t.Fatal("unrelated provider error was suppressed", err)
+			}
+			f.wire = nil
+			f.line("retry question", "instructor", "Try again", true)
+			if f.upgradeCount.Load() != 2 {
+				t.Fatal("failed connection retained after provider error")
+			}
+		})
+	}
+}
+
+func TestTrainingPrimaryLateResult(t *testing.T) {
+	f := newPrimaryScript(t)
+	q := f.start("end during request", false)
+	f.lesson.cancel(context.Canceled)
+	if <-q.done != nil {
+		t.Fatal("result survived End")
+	}
+}
+
+func TestTrainingPrimaryRejectsPrivateOutput(t *testing.T) {
+	line := primaryCall("final_line", `{"speaker_role":"tower","line":"radio"}`)
+	memory := primaryCall("memory_search", `{"query":"private-query"}`)
+	for name, calls := range map[string][]object{
+		"combined":     {line, memory},
+		"mixed call":   {primaryCall("memory_search", `{"query":"private-query","line":"radio"}`)},
+		"unoffered":    {memory},
+		"extra fields": {primaryCall("final_line", `{"speaker_role":"tower","line":"radio","tool":"memory_search"}`)},
+		"ambiguous":    {primaryCall("final_line", `{"speaker_role":"tower","line":"radio","line":"other"}`)},
+		"wrong role":   {primaryCall("final_line", `{"speaker_role":"ground","line":"radio"}`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPrimaryScript(t)
+			q := f.start("practice now", name != "unoffered")
+			if f.finish(q, calls...) != nil {
+				t.Fatal("accepted invalid provider output")
+			}
+		})
+	}
+}
+
+func TestTrainingPrimaryConnectionFailure(t *testing.T) {
+	f := newPrimaryScript(t)
+	old, g := f.line("first request", "tower", "Old output", false)
+	q := f.start("second request", false)
+	f.wire.CloseNow()
+	if <-q.done != nil {
+		t.Fatal("decision after connection failure")
+	}
+	f.wire = nil
+	f.line("fresh request", "instructor", "Fresh output", true)
+	if f.published(old, g, "Old output") || f.upgradeCount.Load() != 2 {
+		t.Fatal("retired connection reused")
+	}
+}
