@@ -21,6 +21,26 @@ type activityBinding struct {
 
 func (a *activityInstructions) Load() *instructionSet { return a.current.Load().instructionSet }
 
+// Only adapter workers may wait. The service loop installs the replacement
+// binding or cancels the lesson when the original grant cannot be retained.
+func (a *activityInstructions) awaitGrant(ctx context.Context) bool {
+	for ctx.Err() == nil {
+		b := a.current.Load()
+		if b.valid() {
+			return ctx.Err() == nil
+		}
+		if b.retired.Load() || !b.pending() && b == a.current.Load() {
+			return false
+		}
+		select {
+		case <-b.changed:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return false
+}
+
 func (a *activityInstructions) Store(set *instructionSet) {
 	if old := a.current.Swap(&activityBinding{set, make(chan struct{})}); old != nil {
 		close(old.changed)

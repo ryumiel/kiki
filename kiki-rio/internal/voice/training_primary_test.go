@@ -44,6 +44,11 @@ func (f *primaryScript) connect() {
 
 func (f *primaryScript) message(role, text string) {
 	f.t.Helper()
+	f.receiveMessage(role, text)()
+}
+
+func (f *primaryScript) receiveMessage(role, text string) func() {
+	f.t.Helper()
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	parts := item["content"].([]any)
 	part := map[string]string{"user": "input_text", "assistant": "output_text"}[role]
@@ -52,8 +57,10 @@ func (f *primaryScript) message(role, text string) {
 		f.t.Fatalf("unexpected history item: %v", item)
 	}
 	f.history = append(f.history, role+":"+text)
-	f.provider(object{"type": "conversation.item.added", "item": item})
-	f.provider(object{"type": "conversation.item.done", "item": item})
+	return func() {
+		f.provider(object{"type": "conversation.item.added", "item": item})
+		f.provider(object{"type": "conversation.item.done", "item": item})
+	}
 }
 
 func (f *primaryScript) start(text string, memory bool) *scriptedPrimaryTurn {

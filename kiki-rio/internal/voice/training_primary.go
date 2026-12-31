@@ -70,6 +70,12 @@ func (p *trainingPrimary) live() bool {
 	return p.lesson.ctx.Err() == nil && p.lesson.guidance.Load().valid() && p.history.valid()
 }
 
+func (p *trainingPrimary) awaitWrite(ctx context.Context) bool {
+	r, _ := ctx.Value(activitySourceKey{}).(*activityReply)
+	return p.lesson.guidance.awaitGrant(ctx) && p.lesson.ctx.Err() == nil && p.history.valid() &&
+		(r == nil || r.guidance == &p.lesson.guidance && r.admitted() && r.memory.valid()) && ctx.Err() == nil
+}
+
 func (p *trainingPrimary) decide(ctx context.Context, in trainingInput, def interaction.Definition, final string) (*primaryDecision, error) {
 	select {
 	case p.busy <- struct{}{}:
@@ -85,14 +91,14 @@ func (p *trainingPrimary) decide(ctx context.Context, in trainingInput, def inte
 	if !p.history.valid() || p.history != nil && reply != nil && reply.generation != nil && !p.history.audience[reply.generation.origin] {
 		p.disconnect()
 	}
-	if !p.live() || ctx.Err() != nil || !activitySourcesValid(ctx) || final == "" || !utf8.ValidString(final) {
-		return nil, errPrivateTextTask
-	}
-	p.pending = nil
 	ctx, stop := context.WithTimeout(ctx, 30*time.Second)
 	defer stop()
 	end := context.AfterFunc(p.lesson.ctx, stop)
 	defer end()
+	if final == "" || !utf8.ValidString(final) || !p.awaitWrite(ctx) {
+		return nil, errPrivateTextTask
+	}
+	p.pending = nil
 	if p.conn == nil {
 		conn, err := p.open(ctx, personalTextSession(primaryDirection, []object{}))
 		if err != nil {
@@ -104,14 +110,16 @@ func (p *trainingPrimary) decide(ctx context.Context, in trainingInput, def inte
 	// cancelled response under the exercise lifetime, with a bounded timeout.
 	ioCtx, cancel := context.WithTimeout(p.lesson.ctx, 30*time.Second)
 	defer cancel()
-	if ctx.Err() != nil || !p.live() || !activitySourcesValid(ctx) {
+	if !p.awaitWrite(ctx) {
 		return nil, context.Canceled
 	}
 	if !p.appendMessage(ioCtx, "user", final) {
 		p.disconnect()
 		return nil, errPrivateTextTask
 	}
-	if ctx.Err() != nil || !p.live() || !activitySourcesValid(ctx) {
+	// Cancellation while awaiting the acknowledgement leaves a synchronized
+	// connection. Preserve the conversation for the next admitted turn.
+	if !p.awaitWrite(ctx) {
 		return nil, context.Canceled
 	}
 	result, err := p.exchange(ioCtx, ctx, in, def)
@@ -164,7 +172,7 @@ func (p *trainingPrimary) published(d *primaryDecision, g *generation, text stri
 		p.retainSources(scope)
 		ctx, cancel := context.WithTimeout(p.lesson.ctx, 30*time.Second)
 		defer cancel()
-		if !p.live() || !scope.valid() || !p.appendMessage(ctx, "assistant", text) {
+		if !p.awaitWrite(ctx) || !scope.valid() || !p.appendMessage(ctx, "assistant", text) {
 			p.disconnect()
 		}
 	}()
@@ -287,7 +295,7 @@ func (p *trainingPrimary) exchange(ioCtx, requestCtx context.Context, in trainin
 	response := object{"conversation": "none", "metadata": object{"request": request},
 		"output_modalities": []string{"text"}, "max_output_tokens": 1800,
 		"instructions": instructions, "tools": tools, "tool_choice": "required", "parallel_tool_calls": false}
-	if requestCtx.Err() != nil || !p.live() || !activitySourcesValid(requestCtx) ||
+	if !p.awaitWrite(requestCtx) ||
 		!p.write(ioCtx, object{"type": "response.create", "event_id": request, "response": response}) {
 		return nil, errPrivateTextTask
 	}

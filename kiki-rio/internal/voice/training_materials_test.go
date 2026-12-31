@@ -16,70 +16,109 @@ import (
 )
 
 func TestTrainingPrimaryPendingRegistration(t *testing.T) {
-	for _, change := range []string{"unchanged", "disabled", "cancelled"} {
-		t.Run(change, func(t *testing.T) {
-			f := newLessonFixture(t)
-			f.endFallonActivity()
-			src := fallonSource(t)
-			f.memory = memoryFixture(t, src)
-			agent := &primaryScript{setupFixture: newSetupFixture(t, setupFixtureOptions{})}
-			f.config.trainingSession = func(l *trainingMaterials) trainingSession {
-				return l.newPrimary(agent.setup.openTrainingPrimary)
-			}
-			lesson, err := f.startFallon(f.ctx)
-			if err != nil || !f.beginFallonActivity() {
-				t.Fatal("start", err)
-			}
-			t.Cleanup(func() { f.endFallonActivity() })
-			f.turn("Why?", nil)
-			agent.connect()
-			agent.message("user", "Why?")
-			command := agent.wsCommand("response.create")
-			resp := object{"id": "response", "metadata": command["response"].(object)["metadata"]}
-			agent.provider(object{"type": "response.created", "response": resp})
-
-			// Replace the registration between dispatch and the terminal event.
-			src.Disabled = change == "disabled"
-			path := f.memory.Path()
-			raw, err := json.Marshal(object{"sources": []*memory.Source{src}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			memoryWrite(t, path+".next", string(raw))
-			if err := os.Rename(path+".next", path); err != nil {
-				t.Fatal(err)
-			}
-			agent.sendOrderedResult(resp, "before", primaryCall("final_line", `{"speaker_role":"instructor","line":"For separation."}`))
-			f.event()
-			if len(lesson.guidance.held) != 1 || len(f.current.out) != 0 || len(f.spoken) != 0 {
-				t.Fatal("result not held for loader")
-			}
-			if change == "cancelled" {
-				f.cancelRequest()
-			}
-			next, err := reloadMemory(f.ctx, path, f.memory)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.installMemoryRegistry(next)
-			if change != "unchanged" {
-				f.workers.Wait()
-				if len(f.spoken) != 0 || len(f.current.out) != 0 || len(lesson.guidance.held) != 0 ||
-					change == "disabled" && f.trainingActive() {
-					t.Fatal("released a retired decision")
+	for _, phase := range []string{"setup", "message", "response"} {
+		for _, change := range []string{"unchanged", "disabled", "cancelled"} {
+			t.Run(phase+"/"+change, func(t *testing.T) {
+				f := newLessonFixture(t)
+				f.endFallonActivity()
+				src := fallonSource(t)
+				f.memory = memoryFixture(t, src)
+				agent := &primaryScript{setupFixture: newSetupFixture(t, setupFixtureOptions{})}
+				f.config.trainingSession = func(l *trainingMaterials) trainingSession {
+					return l.newPrimary(agent.setup.openTrainingPrimary)
 				}
-				return
-			}
-			if f.generation == nil {
-				t.Fatal("lost completed decision after same-grant rebind")
-			}
-			f.audio()
-			f.heard()
-			agent.message("assistant", "For separation.")
-			if len(f.spoken) != 1 || len(agent.history) != 2 || agent.upgradeCount.Load() != 1 {
-				t.Fatal("reply did not resume exactly once")
-			}
-		})
+				lesson, err := f.startFallon(f.ctx)
+				if err != nil || !f.beginFallonActivity() {
+					t.Fatal("start", err)
+				}
+				t.Cleanup(func() { f.endFallonActivity() })
+				f.turn("Why?", nil)
+				agent.commands = make(chan object, 32)
+				agent.watch(agent.peers)
+				session := agent.wsCommand("session.update")["session"]
+				ackSetup := func() { agent.provider(object{"type": "session.updated", "session": session}) }
+				ack := ackSetup
+				var resp object
+				startResponse := func() {
+					command := agent.wsCommand("response.create")
+					resp = object{"id": "response", "metadata": command["response"].(object)["metadata"]}
+					agent.provider(object{"type": "response.created", "response": resp})
+				}
+				if phase != "setup" {
+					ackSetup()
+					ack = agent.receiveMessage("user", "Why?")
+				}
+				if phase == "response" {
+					ack()
+					startResponse()
+				}
+
+				// Replace the registration between dispatch and the terminal event.
+				src.Disabled = change == "disabled"
+				path := f.memory.Path()
+				raw, err := json.Marshal(object{"sources": []*memory.Source{src}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				memoryWrite(t, path+".next", string(raw))
+				if err := os.Rename(path+".next", path); err != nil {
+					t.Fatal(err)
+				}
+				finish := func() {
+					agent.sendOrderedResult(resp, "before", primaryCall("final_line", `{"speaker_role":"instructor","line":"For separation."}`))
+					f.event()
+				}
+				if phase == "response" {
+					finish()
+					if len(lesson.guidance.held) != 1 || len(f.current.out) != 0 || len(f.spoken) != 0 {
+						t.Fatal("result not held for loader")
+					}
+				} else {
+					ack()
+					select {
+					case lesson.guidance.current.Load().changed <- struct{}{}:
+					case <-f.events:
+						t.Fatal("worker abandoned pending grant")
+					case <-agent.commands:
+						t.Fatal("worker dispatched before grant confirmation")
+					case <-time.After(5 * time.Second):
+						t.Fatal("worker did not await grant")
+					}
+				}
+				if change == "cancelled" {
+					f.cancelRequest()
+				}
+				next, err := reloadMemory(f.ctx, path, f.memory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.installMemoryRegistry(next)
+				if change != "unchanged" {
+					f.workers.Wait()
+					if len(agent.commands) != 0 || len(f.spoken) != 0 || len(f.current.out) != 0 || len(lesson.guidance.held) != 0 ||
+						change == "disabled" && f.trainingActive() {
+						t.Fatal("released a retired decision")
+					}
+					return
+				}
+				if phase == "setup" {
+					agent.message("user", "Why?")
+				}
+				if phase != "response" {
+					startResponse()
+					finish()
+				}
+				if f.generation == nil {
+					t.Fatal("lost completed decision after same-grant rebind")
+				}
+				f.audio()
+				f.heard()
+				agent.message("assistant", "For separation.")
+				if len(f.spoken) != 1 || len(agent.history) != 2 || agent.upgradeCount.Load() != 1 {
+					t.Fatal("reply did not resume exactly once")
+				}
+			})
+		}
 	}
 }
 
