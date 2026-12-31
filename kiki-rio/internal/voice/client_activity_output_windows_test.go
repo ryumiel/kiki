@@ -54,20 +54,21 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 			}
 			switch calls.Add(1) {
 			case 1:
-				return lessonResult("brief", "Contact tower."), nil
+				return lessonResult("instructor", "Contact tower."), nil
 			case 2:
-				return lessonResult("clear", sampleClearance), nil
+				return lessonResult("tower", sampleClearance), nil
 			case 3:
 				close(directorHeld)
 				select {
 				case <-directorRelease:
-					return lessonResult("finish", sampleCompletion), nil
+					return lessonResult("instructor", sampleCompletion), nil
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
 			}
 			return nil, errors.New("unexpected lesson request")
 		}
+		installFixtureSession(cfg)
 		cfg.activitySpeech = func(context.Context, string, bool) ([]byte, error) {
 			syntheses.Add(1)
 			return testPCM(phraseSamples, 9), nil

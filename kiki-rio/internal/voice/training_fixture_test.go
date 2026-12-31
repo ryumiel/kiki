@@ -17,7 +17,7 @@ func taxiDocuments() []gitDocument {
 }
 
 func TestTrainingLessonFixtures(t *testing.T) {
-	departure, taxi := lessonDocuments(t, false), taxiDocuments()
+	departure, taxi := lessonDocuments(t), taxiDocuments()
 	src := lessonSource(t, departure)
 	s := &voiceService{ctx: t.Context(), memory: memoryFixture(t, src)}
 	s.shared.Open()

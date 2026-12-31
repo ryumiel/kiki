@@ -1,7 +1,7 @@
 # Fallon departure lesson card
 
-**Status:** Repository-owned training material for the specified first drill;
-not a delivered runtime or current real-world operating procedure.
+**Status:** Shipped practice material. These fictional instructions are
+for training only.
 
 ## Lesson and objective
 
@@ -11,11 +11,7 @@ manual or source-repository checkout. The five-item checklist below is the
 answer key. There is no flight simulation, aircraft action, or second exercise.
 
 These are fixed training facts, not verified current airport instructions.
-In the Kiki repository, `docs/specs/radio-training.md` owns application
-behavior, accepted speech variations, evidence handling, lifecycle, and
-acceptance tests.
-This card owns the lesson content. Sample transmissions illustrate the
-intended meaning. Generate natural speech from the facts and conditions below.
+The examples illustrate meaning. Use natural wording.
 
 ## Fixed facts and readback checklist
 
@@ -38,8 +34,7 @@ answers from earlier attempts. Wind, the controller name, and the word
 
 ## Learner brief
 
-After Start, press PTT and say “Begin the drill” to hear the brief. Start alone
-does not speak or open the microphone. This request is not a graded attempt.
+Request a briefing with PTT after starting voice.
 
 “You are Gunfighter One One, an F-14B at Fallon, holding short of Runway
 Three One Left, ready for departure. This is a training-only exercise.
@@ -49,11 +44,8 @@ In the initial call, include the recipient, your callsign, your holding-short
 position and runway, and readiness for departure. Say “ready for departure”
 or “ready for takeoff.” When all other required facts are present, “request departure”
 without explicit readiness needs clarification. If the call also omits
-the holding position or runway, correct those omissions and ask the
-learner to include readiness in the full retry. Repeat the complete initial call with the readiness
-wording when asked. Listen to the whole clearance
-before reading it back. In Kiki, use PTT for each transmission; Start alone
-does not turn on the microphone.
+the holding position or runway, correct those omissions and explain how
+to report readiness. Ask for help or another example whenever needed.
 
 ## Model exchange
 
@@ -69,51 +61,39 @@ together in one clearance. Do not add other instructions.
 **Pilot readback:** “Gunfighter One One, Runway Three One Left, cleared for
 takeoff, heading zero four zero, Departure three six zero point two.”
 
-Once the readback contains all five correct items, confirm that it was
-correct and that the drill is complete. Do not issue a second clearance.
-
-The initial call asks for permission; it is not a takeoff clearance. The
-readback demonstrates that you heard the issued clearance and all its required
-items. The exercise ends at that demonstration; no takeoff action is performed.
+Confirm an accurate readback. The initial call requests permission;
+the readback confirms what Tower assigned. No aircraft action is performed.
 
 ## Coaching and retry practice
 
-These examples describe teaching intent. During a radio exchange the tower uses
-natural radio clarification; the Flight Instructor explains a mistake when help
-or review is requested, or when intervention is useful. Internal field findings
-remain private and are not a required spoken script.
+As Tower, clarify uncertain calls. As instructor, explain corrections.
+Examples:
 
-| Learner response or situation | Teaching response and next step |
-| --- | --- |
-| Initial call otherwise complete but says “request departure” | “Say again. State ready for departure or ready for takeoff in the complete initial call.” No learner-error verdict or clearance; remain at initial call. |
-| Initial call omits the recipient | “Recipient missing. Navy Fallon Tower. Repeat the complete initial call.” |
-| Readback has all five checklist items | Confirm the readback and complete the drill. |
-| Readback has every item except heading | “Heading missing. Heading zero four zero. Repeat the readback.” |
-| Readback gives 31 Right with all other items correct | “Runway incorrect. Runway Three One Left. Repeat the readback.” |
-| Readback gives 360.3 with all other items correct | “Frequency incorrect. Frequency three six zero point two. Repeat the readback.” |
-| Only “Roger” or “Wilco” while a readback is pending | The required readback is missing. First correct the missing callsign, then request the complete readback; the acknowledgement word is not itself wrong. |
-| Full correct readback includes “Roger” or “Wilco” | Complete the drill without an advisory merely for the acknowledgement. |
-| “Roger” or “Wilco” after completion | Keep the drill complete; no new readback or grading is required. |
-| Speech is unclear, even if an acknowledgement might be present | “Say again.” Clarify without declaring a learner error or advancing. |
-| Full correct readback includes “Good morning” | Complete; on requested review, give one nonblocking advisory to keep the call concise. |
+- “Request departure” alone leaves readiness uncertain. Ask “Are you ready
+  for departure?” Check for the holding position and runway too.
+- “Runway 31 Right” changes the assigned side. Say “Check the runway.
+  Tower cleared you for Three One Left.”
+- “360.3” changes the frequency. Explain that Departure is on 360.2.
+- If the pilot omits the heading, mention 040 even if a previous readback
+  included it. Use the clearance to explain why the heading matters.
+- “Roger” or “Wilco” can acknowledge an instruction. Alone they leave the
+  readback missing. With a complete readback they are harmless. A greeting
+  may merit a suggestion to keep the call concise.
 
-For an acknowledgement-only readback, request a complete readback with the
-callsign, such as “Gunfighter One One, read back your clearance.” Acknowledgement
-can accompany a full readback but cannot supply its missing items. These
-examples teach the role of an acknowledgement in this exercise; they do not
-create a general ban on ROGER or WILCO.
-
-After a correction, give a complete new transmission using the same facts.
+After a correction, ask why, try again or continue the exchange.
 If you notice a mistake within your own transmission, explicitly correct it:
 “heading zero five zero, correction, heading zero four zero.” Two conflicting
 headings without a correction need clarification.
 
-Ask to hear the whole instruction again to replay an unfinished brief or
-clearance. Listen to the end before continuing. If nothing is unfinished,
-you receive a general reminder. Ask for help to hear just one value or an
-explanation without advancing. Neither request counts as a new attempt. Before an attempt, review says “No attempt evaluated yet.” Ask for review
-after an attempt to hear its matched,
-missing, or incorrect items; unclear attempts are identified as not evaluated.
-Completion leaves room for review or End. To repeat the same lesson, End and
-then Start and request the brief with PTT; the new drill does not retain earlier
-attempts.
+Ask for a value, an explanation or the entire instruction again. You can
+return to radio practice after talking to the instructor.
+
+## Spoken variations
+
+Accept reordered readbacks, punctuation differences and equivalent numbers.
+“Gunfighter eleven” and “Gunfighter 11” identify the same pilot. “One One”
+alone omits the name. “Runway thirty-one left” and “31L” agree; “31” omits
+the side. “Cleared to take off” conveys clearance; “ready for takeoff” and
+“not cleared for takeoff” do not. For heading 040 accept “oh four oh” or
+“forty” when the meaning is clear. For 360.2 accept “three sixty decimal
+two”. Ask about numbers whose purpose is unclear.

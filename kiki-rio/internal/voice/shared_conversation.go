@@ -65,15 +65,17 @@ func (s *voiceService) publishSharedRecord(payload object) { s.publishMemoryReco
 func (s *voiceService) publishMemoryRecord(payload object, m *memoryScope) {
 	s.recordExchange(payload, m, 0)
 }
-func (s *voiceService) recordExchange(payload object, m *memoryScope, turn uint64) {
+func (s *voiceService) recordExchange(payload object, m *memoryScope, turn uint64) bool {
 	// Check the source before publication. A later withdrawal cannot
 	// change what this conversation has already displayed.
 	if !m.valid() {
-		return
+		return false
 	}
 	if event, ok := s.shared.append(payload, m, turn); ok {
 		s.deliverSharedEvent(event)
+		return true
 	}
+	return false
 }
 
 func (s *voiceService) deliverSharedEvent(event sharedEvent) {

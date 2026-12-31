@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,6 +21,7 @@ type trainingPrimary struct {
 	busy        chan struct{}
 	conn        *websocket.Conn
 	pending     *primaryDecision
+	history     *memoryScope
 	cancelEvent string
 }
 
@@ -27,11 +29,12 @@ type trainingPrimary struct {
 // Memory handling. Only the public transcript of the accepted output belongs
 // in the conversation. A playback receipt cannot supply that transcript.
 type primaryDecision struct {
-	result object
-	conn   *websocket.Conn
-	reply  *activityReply
-	output *generation
-	text   string
+	result  object
+	conn    *websocket.Conn
+	reply   *activityReply
+	history *memoryScope
+	output  *generation
+	text    string
 }
 
 func (s personalSetup) openTrainingPrimary(ctx context.Context, config object) (*websocket.Conn, error) {
@@ -43,14 +46,14 @@ func (s personalSetup) openTrainingPrimary(ctx context.Context, config object) (
 }
 
 // Called once on the service loop. Opening the socket waits for the first turn.
-func (l *trainingMaterials) initPrimary(open func(context.Context, object) (*websocket.Conn, error)) {
+func (l *trainingMaterials) newPrimary(open func(context.Context, object) (*websocket.Conn, error)) *trainingPrimary {
 	p := &trainingPrimary{lesson: l, open: open, busy: make(chan struct{}, 1)}
-	l.primary = p
 	context.AfterFunc(l.ctx, func() {
 		p.busy <- struct{}{}
 		defer p.release()
 		p.disconnect()
 	})
+	return p
 }
 
 func (p *trainingPrimary) release() { <-p.busy }
@@ -59,12 +62,12 @@ func (p *trainingPrimary) disconnect() {
 	if p.conn != nil {
 		p.conn.CloseNow()
 	}
-	p.conn, p.pending = nil, nil
+	p.conn, p.pending, p.history = nil, nil, nil
 	p.cancelEvent = ""
 }
 
 func (p *trainingPrimary) live() bool {
-	return p.lesson.ctx.Err() == nil && p.lesson.guidance.Load().valid()
+	return p.lesson.ctx.Err() == nil && p.lesson.guidance.Load().valid() && p.history.valid()
 }
 
 func (p *trainingPrimary) decide(ctx context.Context, in trainingInput, def interaction.Definition, final string) (*primaryDecision, error) {
@@ -75,6 +78,12 @@ func (p *trainingPrimary) decide(ctx context.Context, in trainingInput, def inte
 		return nil, ctx.Err()
 	case <-p.lesson.ctx.Done():
 		return nil, context.Canceled
+	}
+	// A published lookup can be visible in shared history after withdrawal,
+	// but must not supply context for a new model decision.
+	reply, _ := ctx.Value(activitySourceKey{}).(*activityReply)
+	if !p.history.valid() || p.history != nil && reply != nil && reply.generation != nil && !p.history.audience[reply.generation.origin] {
+		p.disconnect()
 	}
 	if !p.live() || ctx.Err() != nil || !activitySourcesValid(ctx) || final == "" || !utf8.ValidString(final) {
 		return nil, errPrivateTextTask
@@ -113,8 +122,7 @@ func (p *trainingPrimary) decide(ctx context.Context, in trainingInput, def inte
 	if ctx.Err() != nil || !p.live() || !activitySourcesValid(ctx) || result == nil {
 		return nil, context.Canceled
 	}
-	reply, _ := ctx.Value(activitySourceKey{}).(*activityReply)
-	p.pending = &primaryDecision{result: result, conn: p.conn, reply: reply}
+	p.pending = &primaryDecision{result: result, conn: p.conn, reply: reply, history: p.history}
 	return p.pending, nil
 }
 
@@ -149,6 +157,7 @@ func (p *trainingPrimary) published(d *primaryDecision, g *generation, text stri
 	scope := g.memoryContext
 	go func() {
 		defer p.release()
+		p.retainSources(scope)
 		ctx, cancel := context.WithTimeout(p.lesson.ctx, 30*time.Second)
 		defer cancel()
 		if !p.live() || !scope.valid() || !p.appendMessage(ctx, "assistant", text) {
@@ -156,6 +165,38 @@ func (p *trainingPrimary) published(d *primaryDecision, g *generation, text stri
 		}
 	}()
 	return true
+}
+
+// Keep only the access dependencies of public announcements. A later turn
+// cannot reuse a citation target or extend an earlier delivery's scope.
+// The connection gate serializes snapshots with the next decision.
+func (p *trainingPrimary) retainSources(scope *memoryScope) {
+	if scope == nil || scope == p.history {
+		return
+	}
+	next := &memoryScope{registry: scope.registry, activity: scope.activity, lifetime: scope.lifetime, guidance: scope.guidance, audience: scope.audience}
+	if prior := p.history; prior != nil {
+		next.references.Store(prior.references.Load())
+		next.documents.Store(prior.documents.Load())
+	}
+	if refs := scope.references.Load(); refs != nil {
+		for _, ref := range *refs {
+			next.retainReference(ref)
+		}
+	}
+	if docs := scope.documents.Load(); docs != nil {
+		var keys []instructionKey
+		if old := next.documents.Load(); old != nil {
+			keys = slices.Clone(*old)
+		}
+		for _, key := range *docs {
+			if !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+		next.documents.Store(&keys)
+	}
+	p.history = next
 }
 
 func (p *trainingPrimary) write(ctx context.Context, event object) bool {

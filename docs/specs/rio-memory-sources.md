@@ -144,14 +144,14 @@ Selecting a document within it never creates a partial registration.
 Each Activity declares when to load and replace its required set. At entry,
 read the whole set from the latest authorized [revision](#revision-lifetime)
 for each source without another branch probe or remote call.
-Pin Training materials, guidance and grading criteria together. Preserve
+Pin Training materials, guidance and coaching examples together. Preserve
 each request's snapshot through follow-up calls even if sync completes.
 
 | Activity | Load or replace | Keep current set | End on required grant withdrawal or source disablement |
 | --- | --- | --- | --- |
 | General | New Conversation | Next turn or voice device handoff | That Conversation |
 | DCS | New DCS Activity | Conversation renewal or reconnect | That Activity |
-| Training | New lesson | Retry, grading or playback resumption | That lesson |
+| Training | New lesson | Coaching, retry or voice handoff | That lesson |
 
 Verify the following cases in all three scopes. Inspect model requests,
 pending deliveries and scope state. Leave unrelated scopes available.
@@ -174,8 +174,8 @@ a pinned private rubric with a unique test phrase and no other readable
 registration. Check that the authorized decision receives the rubric.
 Keep its text and private criteria out of Memory continuation requests,
 public answers and restored conversation history. Repeat during
-sync and after revocation. Late grading results and playback acknowledgments
-cannot advance an ended lesson.
+sync and after revocation. Late model results and playback acknowledgments
+cannot revive an ended lesson.
 
 ## Source management
 
@@ -424,12 +424,12 @@ Use the current request and the existing conversational model. Instructions
 in Markdown, profile settings, Activity data and lookup continuations cannot
 authorize a change. The model can still misunderstand the request.
 
-For a [mixed Training turn](radio-training-transition.md#separating-an-answer-from-a-memory-request),
-“My answer is X. Record that the explanation missed the units and sync it”
-adds only the observation as Feedback and synchronizes that Primary after
-the local commit. Report local and transfer outcomes separately. A retry of
-the failed transfer uses the existing commit. Neither the answer nor the
-assessment supplies permission to save or synchronize.
+For a [standalone Training request](radio-training-transition.md#separating-an-answer-from-a-memory-request),
+“Record that the explanation missed the units and sync it” adds the
+observation as Feedback and synchronizes that Primary after the local
+commit. Report local and transfer outcomes separately. A retry of the failed
+transfer uses the existing commit. Clarify combined or ambiguous requests.
+Lesson dialogue alone never authorizes saving or synchronization.
 
 Require an enabled Read Write Primary with an explicit local branch. A Secondary never
 substitutes for Primary. Add one document at `memories/<job-hash>.md`.
@@ -680,7 +680,7 @@ nor cross-Activity lookup expands document authorship or maintenance.
 | --- | --- |
 | [#1251](https://github.com/ryumiel/kiki/issues/1251) | Both roles register a whole checkout and a local branch. TestMemoryPinnedTurn, TestMaintenanceExternalEdit and TestExplicitMemoryFirstCreation cover revision lifetime, explicit sync and the first local save. |
 | [#1278](https://github.com/ryumiel/kiki/issues/1278) | `TestSharedMemoryRequests` exercises General and shared DCS. `TestSharedPrimaryScopes` uses a simulated Training selection. |
-| [#1279](https://github.com/ryumiel/kiki/issues/1279) | `TestTrainingMemory` checks lesson attempts and Feedback. `TestTrainingMemoryName` verifies lookup, correction and forgetting of a General preference in the same job. [Product integration](https://github.com/ryumiel/kiki/issues/1288) uses `TestTrainingProductMemory` to exercise both Rio attachment paths. |
+| [#1667](https://github.com/ryumiel/kiki/issues/1667) | `TestTrainingMemoryBoundaries` rejects invalid proposals. `TestTrainingProductMemory` checks Feedback and lookup, correction and forgetting of a General preference on both Rio attachment paths. |
 | [#1263](https://github.com/ryumiel/kiki/issues/1263) | [Explicit sync tests](../../kiki-rio/internal/voice/memory_sync_test.go) cover targeting, directions, worktree changes and failure isolation. TestRecordAndSyncPrimary checks the [combined request](https://github.com/ryumiel/kiki/issues/1278). |
 | [#1264](https://github.com/ryumiel/kiki/issues/1264) | [Open](../../kiki-rio/internal/memory/sources.go) recovers local pins before [parallel checks](../../kiki-rio/internal/memory/startup.go) start in the background. TestMemoryStartupDeadline, TestMemoryStartupConcurrentSync, TestMemoryStartupManagedReconnect and TestTrainingMaterials cover timing, late results, reconnects and the lesson pin. The [local report](../ipc/rio-local-lifecycle.md#memory-startup-results) feeds desktop settings. |
 

@@ -13,7 +13,7 @@ type trainingLine struct {
 
 func (s *voiceService) speakTrainingLine(reply *activityReply, line trainingLine) {
 	if (line.SpeakerRole != "instructor" && line.SpeakerRole != "tower") ||
-		!utf8.ValidString(line.Line) || strings.TrimSpace(line.Line) == "" || utf8.RuneCountInString(line.Line) > 1600 {
+		strings.ContainsRune(line.Line, 0) || !utf8.ValidString(line.Line) || strings.TrimSpace(line.Line) == "" || utf8.RuneCountInString(line.Line) > 1600 {
 		s.failActivityReply(reply)
 		return
 	}

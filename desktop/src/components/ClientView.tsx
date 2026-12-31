@@ -778,9 +778,9 @@ export function ClientView({
           </p>
           {mode === "training" ? (
             <p>
-              Fallon departure training. Start, then hold PTT and say “Begin the
-              drill”. Request help or review at any time; End discards the
-              drill. No Core or DCS actions.
+              Start voice, then hold PTT to begin radio practice. Ask for an
+              explanation, request a repeat or try again at any time. End
+              returns to General. No Core or DCS actions.
             </p>
           ) : mode === "general" ? (
             <p>

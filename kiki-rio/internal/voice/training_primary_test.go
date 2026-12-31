@@ -22,8 +22,7 @@ func newPrimaryScript(t *testing.T) *primaryScript {
 	l.ctx, l.cancel = context.WithCancelCause(f.ctx)
 	t.Cleanup(func() { l.cancel(context.Canceled) })
 	l.guidance.Store(&instructionSet{})
-	l.initPrimary(f.setup.openTrainingPrimary)
-	return &primaryScript{setupFixture: f, trainingPrimary: l.primary}
+	return &primaryScript{setupFixture: f, trainingPrimary: l.newPrimary(f.setup.openTrainingPrimary)}
 }
 
 type scriptedPrimaryTurn struct {
@@ -112,19 +111,23 @@ func primaryCall(name, args string) object {
 
 func (f *primaryScript) finish(q *scriptedPrimaryTurn, calls ...object) *primaryDecision {
 	f.t.Helper()
+	f.sendResult(q.response, calls...)
+	d := <-q.done
+	q.cancel()
+	return d
+}
+
+func (f *primaryScript) sendResult(response object, calls ...object) {
 	if len(calls) == 1 {
 		call := calls[0]
-		f.provider(object{"type": "response.output_item.added", "response_id": q.response["id"],
+		f.provider(object{"type": "response.output_item.added", "response_id": response["id"],
 			"item": object{"id": call["id"], "type": "function_call", "name": call["name"], "status": "in_progress"}})
-		f.provider(object{"type": "response.function_call_arguments.done", "response_id": q.response["id"],
+		f.provider(object{"type": "response.function_call_arguments.done", "response_id": response["id"],
 			"item_id": call["id"], "arguments": call["arguments"]})
-		f.provider(object{"type": "response.output_item.done", "response_id": q.response["id"], "item": call})
+		f.provider(object{"type": "response.output_item.done", "response_id": response["id"], "item": call})
 	}
-	q.response["status"], q.response["output"] = "completed", calls
-	f.provider(object{"type": "response.done", "response": q.response})
-	d := <-q.done
-	q.cancel() // model lease is gone before output reservation
-	return d
+	response["status"], response["output"] = "completed", calls
+	f.provider(object{"type": "response.done", "response": response})
 }
 
 func (q *scriptedPrimaryTurn) output() *generation {
@@ -310,5 +313,34 @@ func TestTrainingPrimaryConnectionFailure(t *testing.T) {
 	f.line("fresh request", "instructor", "Fresh output", true)
 	if f.published(old, g, "Old output") || f.upgradeCount.Load() != 2 {
 		t.Fatal("retired connection reused")
+	}
+}
+
+func TestTrainingPrimaryWithdrawnAnnouncement(t *testing.T) {
+	f := newPrimaryScript(t)
+	ref := maintenancePin(t)
+	lifetime := &memoryScope{}
+	scope := &memoryScope{registry: ref.Source().Registry(), lifetime: lifetime}
+	scope.retainReference(ref)
+	q := f.start("find my note", true)
+	d := f.finish(q, primaryCall("memory_search", `{"query":"private-query"}`))
+	g := q.output()
+	g.memoryContext = scope
+	if d == nil || !d.accept(g, "Found it.") || !f.published(d, g, "Found it.") {
+		t.Fatal("announcement missing")
+	}
+	f.message("assistant", "Found it.")
+	next, _ := f.line("repeat that", "instructor", "Found it.", false)
+	if next.history == nil || !next.history.valid() || next.history.targets.Load() != nil {
+		t.Fatal("wrong history scope")
+	}
+	lifetime.expired.Store(true)
+	if next.history.valid() {
+		t.Fatal("stale announcement retained")
+	}
+	f.wire = nil
+	f.line("fresh turn", "instructor", "New context.", true)
+	if f.upgradeCount.Load() != 2 {
+		t.Fatal("withdrawn history reused")
 	}
 }

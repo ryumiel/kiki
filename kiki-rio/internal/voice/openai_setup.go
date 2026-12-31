@@ -90,6 +90,9 @@ func (s personalSetup) serviceConfig(lifecycle *Lifecycle) serviceConfig {
 		config.activityModel = func(ctx context.Context, lane int, instructions, input string, schema object, preview func(string) bool) (object, error) {
 			return lanes[lane].runClientActivityModel(ctx, instructions, input, schema, preview)
 		}
+		config.trainingSession = func(l *trainingMaterials) trainingSession {
+			return l.newPrimary(lanes[0].openTrainingPrimary)
+		}
 		config.activitySpeech = synthesizeClientActivity
 		audio := s
 		audio.source.slot = make(chan struct{}, 1)

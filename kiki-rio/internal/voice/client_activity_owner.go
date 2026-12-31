@@ -60,6 +60,8 @@ func (s *voiceService) currentModelLease(job clientActivityJob) bool {
 }
 
 type clientActivityJob struct {
+	decide      func(context.Context) (*primaryDecision, error)
+	decision    *primaryDecision
 	memory      *memoryScope
 	local       *activityReply
 	activity    *clientActivity
@@ -653,7 +655,14 @@ func (s *voiceService) launchActivityModel(job clientActivityJob, instructions, 
 					return ctx.Err() == nil && s.post(ctx, clientActivityModelDelta{identity, delta})
 				}
 			}
-			job.result, job.err = s.config.activityModel(job.sourceContext(ctx), job.modelLane, instructions, input, schema, publish)
+			if job.decide != nil {
+				job.decision, job.err = job.decide(job.sourceContext(ctx))
+				if job.decision != nil {
+					job.result = job.decision.result
+				}
+			} else {
+				job.result, job.err = s.config.activityModel(job.sourceContext(ctx), job.modelLane, instructions, input, schema, publish)
+			}
 		}
 		if job.local != nil && ctx.Err() != nil {
 			job.err = ctx.Err()

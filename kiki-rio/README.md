@@ -245,10 +245,10 @@ target/macos-training/kiki-rio -provider openai -pairing-profile training -liste
 Issue `kiki-rio pair-code` from a second terminal and enroll a
 [Training-capable Frontend](#protected-deterministic-rio). Select Flight
 Training after configuring the [local materials](#local-fallon-materials).
-Start voice and ask for the briefing. Rio keeps the scene across device
+Start voice and ask for the briefing. Rio keeps the exercise across device
 changes. Select voice again after all devices disconnect and request a
 repeat. End the Activity to release the lesson. A temporary speech failure
-allows retry at the same stage.
+allows a fresh request. Ask for an explanation or a repeat, then resume radio practice.
 
 The executable checks the private credential source at startup. Voice
 requires the configured provider and platform role synthesis.
@@ -313,11 +313,11 @@ Keep the rubric out of other readable registrations. Revoke use by setting
 Keep operator edits when updating the lesson. The model can use an
 existing card with example dialogue or a card containing just the scene,
 facts and teaching criteria. No sentence labels or exact wording are required.
-The Training model receives the approved instructions together. It supplies
-the response and any assessment in one decision. No separate grading or
-Instructor handoff is needed. Initial requests omit past attempts. Only explicit
-review reads the last result from the current lesson for a single explanation
-by the same model. This lookup needs no Memory registration of its own.
+The Primary Agent receives the approved instructions together and chooses
+the speaker and line in one Training conversation. Earlier public turns
+can inform coaching within provider limits. The radio agencies share the
+Tower voice. A request for a repeat generates fresh speech. See the
+[practice requirements](../docs/specs/radio-training.md#rt-02--minimal-training-experience).
 During registration changes, requests that need lesson materials wait for
 the common loader to confirm the pinned revision. If a required source is unavailable,
 disabled or revoked, restore access and start a new lesson.
