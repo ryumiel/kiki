@@ -16,7 +16,7 @@ import (
 )
 
 func TestTrainingPrimaryPendingRegistration(t *testing.T) {
-	for _, phase := range []string{"setup", "message", "response"} {
+	for _, phase := range []string{"transcript", "setup", "message", "response"} {
 		for _, change := range []string{"unchanged", "disabled", "cancelled"} {
 			t.Run(phase+"/"+change, func(t *testing.T) {
 				f := newLessonFixture(t)
@@ -32,57 +32,67 @@ func TestTrainingPrimaryPendingRegistration(t *testing.T) {
 					t.Fatal("start", err)
 				}
 				t.Cleanup(func() { f.endFallonActivity() })
-				f.turn("Why?", nil)
-				agent.commands = make(chan object, 32)
-				agent.watch(agent.peers)
-				session := agent.wsCommand("session.update")["session"]
-				ackSetup := func() { agent.provider(object{"type": "session.updated", "session": session}) }
-				ack := ackSetup
+				path := f.memory.Path()
+				replace := func() {
+					src.Disabled = change == "disabled"
+					raw, err := json.Marshal(object{"sources": []*memory.Source{src}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					memoryWrite(t, path+".next", string(raw))
+					if err := os.Rename(path+".next", path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.nextToken++
+				g := f.reserveGeneration(f.nextToken, f.current)
+				if phase == "transcript" {
+					replace()
+				}
+				f.decide(g, "Why?", nil)
 				var resp object
 				startResponse := func() {
 					command := agent.wsCommand("response.create")
 					resp = object{"id": "response", "metadata": command["response"].(object)["metadata"]}
 					agent.provider(object{"type": "response.created", "response": resp})
 				}
-				if phase != "setup" {
-					ackSetup()
-					ack = agent.receiveMessage("user", "Why?")
-				}
-				if phase == "response" {
-					ack()
-					startResponse()
-				}
-
-				// Replace the registration between dispatch and the terminal event.
-				src.Disabled = change == "disabled"
-				path := f.memory.Path()
-				raw, err := json.Marshal(object{"sources": []*memory.Source{src}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				memoryWrite(t, path+".next", string(raw))
-				if err := os.Rename(path+".next", path); err != nil {
-					t.Fatal(err)
-				}
 				finish := func() {
 					agent.sendOrderedResult(resp, "before", primaryCall("final_line", `{"speaker_role":"instructor","line":"For separation."}`))
 					f.event()
 				}
-				if phase == "response" {
-					finish()
-					if len(lesson.guidance.held) != 1 || len(f.current.out) != 0 || len(f.spoken) != 0 {
-						t.Fatal("result not held for loader")
+				if phase == "transcript" {
+					if len(lesson.guidance.held) != 1 || !f.currentRequest(g) || len(f.activities.localModels) != 0 {
+						t.Fatal("final transcript lost or dispatched during registration")
 					}
 				} else {
-					ack()
-					select {
-					case lesson.guidance.current.Load().changed <- struct{}{}:
-					case <-f.events:
-						t.Fatal("worker abandoned pending grant")
-					case <-agent.commands:
-						t.Fatal("worker dispatched before grant confirmation")
-					case <-time.After(5 * time.Second):
-						t.Fatal("worker did not await grant")
+					agent.commands = make(chan object, 32)
+					agent.watch(agent.peers)
+					session := agent.wsCommand("session.update")["session"]
+					ack := func() { agent.provider(object{"type": "session.updated", "session": session}) }
+					if phase != "setup" {
+						ack()
+						ack = agent.receiveMessage("user", "Why?")
+					}
+					if phase == "response" {
+						ack()
+						startResponse()
+						replace()
+						finish()
+						if len(lesson.guidance.held) != 1 || len(f.current.out) != 0 || len(f.spoken) != 0 {
+							t.Fatal("result not held for loader")
+						}
+					} else {
+						replace()
+						ack()
+						select {
+						case lesson.guidance.current.Load().changed <- struct{}{}:
+						case <-f.events:
+							t.Fatal("worker abandoned pending grant")
+						case <-agent.commands:
+							t.Fatal("worker dispatched before grant confirmation")
+						case <-time.After(5 * time.Second):
+							t.Fatal("worker did not await grant")
+						}
 					}
 				}
 				if change == "cancelled" {
@@ -95,13 +105,16 @@ func TestTrainingPrimaryPendingRegistration(t *testing.T) {
 				f.installMemoryRegistry(next)
 				if change != "unchanged" {
 					f.workers.Wait()
-					if len(agent.commands) != 0 || len(f.spoken) != 0 || len(f.current.out) != 0 || len(lesson.guidance.held) != 0 ||
+					if phase == "transcript" && agent.upgradeCount.Load() != 0 || len(agent.commands) != 0 || len(f.spoken) != 0 || len(f.current.out) != 0 || len(lesson.guidance.held) != 0 ||
 						change == "disabled" && f.trainingActive() {
 						t.Fatal("released a retired decision")
 					}
 					return
 				}
-				if phase == "setup" {
+				if phase == "transcript" {
+					agent.connect()
+				}
+				if phase == "setup" || phase == "transcript" {
 					agent.message("user", "Why?")
 				}
 				if phase != "response" {

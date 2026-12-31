@@ -9,7 +9,7 @@ import (
 func (s *voiceService) trainingActive() bool { return s.currentExercise(s.lessonMaterials) }
 
 func (s *voiceService) routeTraining(g *generation, final string) {
-	if !s.liveTraining(g) || g.localMemory != nil {
+	if !s.liveTraining(g) || g.localMemory != nil || s.activeRequest.activityReply != nil {
 		return
 	}
 	l := s.lessonMaterials
@@ -20,8 +20,23 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 		s.failActivityReply(r)
 		return
 	}
+	s.dispatchTraining(l, r, final)
+}
+
+// The transcript has already consumed its exercise token. Resume only the
+// original admission and verify the pinned files again after each rebind.
+func (s *voiceService) dispatchTraining(l *trainingMaterials, r *activityReply, final string) {
+	g := r.generation
+	if !s.currentExercise(l) || !s.liveTraining(g) || s.activeRequest != r.request ||
+		r.request.activityReply != r || !r.admitted() || g.localMemory != nil {
+		return
+	}
 	in, err := l.input()
 	if err != nil {
+		if err == errInstructionPermission && l.guidance.Load().pending() {
+			l.guidance.held = append(l.guidance.held, func() { s.dispatchTraining(l, r, final) })
+			return
+		}
 		if err == errInstructionRead {
 			s.withdrawLesson(l, err)
 		}
