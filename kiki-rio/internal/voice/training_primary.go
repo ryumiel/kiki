@@ -10,6 +10,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 // One exercise owns the connection, including between model leases. The gate
@@ -85,10 +86,14 @@ func (p *trainingPrimary) decide(ctx context.Context, in trainingInput, def inte
 	case <-p.lesson.ctx.Done():
 		return nil, context.Canceled
 	}
-	// A published lookup can be visible in shared history after withdrawal,
-	// but must not supply context for a new model decision.
+	// A lookup can remain valid for its original delivery even after sync
+	// removes the passage. Only reuse history on the admitted revisions.
 	reply, _ := ctx.Value(activitySourceKey{}).(*activityReply)
-	if !p.history.valid() || p.history != nil && reply != nil && reply.generation != nil && !p.history.audience[reply.generation.origin] {
+	var pins memory.Snapshot
+	if reply != nil && reply.generation != nil && reply.generation.memory != nil {
+		pins = reply.generation.memory.pins
+	}
+	if !p.history.reusable(pins) || p.history != nil && reply != nil && reply.generation != nil && !p.history.audience[reply.generation.origin] {
 		p.disconnect()
 	}
 	ctx, stop := context.WithTimeout(ctx, 30*time.Second)

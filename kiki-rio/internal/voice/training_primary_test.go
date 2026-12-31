@@ -3,17 +3,21 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 type primaryScript struct {
 	*setupFixture
 	*trainingPrimary
 	history []string
+	turn    *memoryTurn
+	origin  *voiceAttachment
 }
 
 func newPrimaryScript(t *testing.T) *primaryScript {
@@ -68,6 +72,9 @@ func (f *primaryScript) start(text string, memory bool) *scriptedPrimaryTurn {
 	ctx, cancel := context.WithCancel(f.ctx)
 	f.t.Cleanup(cancel)
 	r := &activityReply{ctx: f.lesson.ctx, guidance: &f.lesson.guidance}
+	if f.turn != nil {
+		r.generation = &generation{memory: f.turn, origin: f.origin}
+	}
 	q := &scriptedPrimaryTurn{cancel: cancel, reply: r, done: make(chan *primaryDecision, 1)}
 	def := interaction.Definition{}
 	if memory {
@@ -441,11 +448,63 @@ func TestTrainingPrimaryConnectionFailure(t *testing.T) {
 	}
 }
 
+func TestTrainingPrimarySyncedAnnouncement(t *testing.T) {
+	f := newPrimaryScript(t)
+	git := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	reg := git.primary(base)
+	root := reg.Sources[0].Root
+	git.search(root, base, true, gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide})
+	prior := primarySearch(t, reg, "red bench", 1)
+	f.origin = &voiceAttachment{}
+	s := &voiceService{memory: reg, config: serviceConfig{mode: "general"}, peers: map[*voiceAttachment]struct{}{f.origin: {}}}
+	s.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{})
+	f.origin.attachment = &attachment{hello: true}
+	admit := func(pins memory.Snapshot) *memoryTurn {
+		return s.admitMemory(&inputLease{isolatedActivity: true, memoryPins: pins})
+	}
+	f.turn = admit(prior.lookup.Pins())
+	f.turn.scope.references.Store(prior.scope.references.Load())
+	f.turn.scope.documents.Store(prior.scope.documents.Load())
+	q := f.start("find my note", true)
+	d := f.finish(q, primaryCall("memory_search", `{"query":"private-query"}`))
+	g := q.output()
+	g.memoryContext = f.turn.scope
+	if d == nil || !d.accept(g, "Red bench.") || !f.published(d, g, "Red bench.") {
+		t.Fatal("missing announcement")
+	}
+	f.message("assistant", "Red bench.")
+	unchanged, _ := f.line("repeat that", "instructor", "Red bench.", false)
+	if unchanged.history == nil || f.upgradeCount.Load() != 1 {
+		t.Fatal("dropped current history")
+	}
+
+	memoryWrite(t, filepath.Join(root, "guide.md"), "green clock")
+	git.Expect(root, 1, "commit\n", "cat-file", "-t", base)
+	git.Tip(root, "main", next, 1)
+	git.Clean(root, 1)
+	git.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
+	requestSync(t, reg, "sync", "local_only")
+	git.search(root, next, false, gitDocument{"guide.md", strings.Repeat("2", 40), "green clock"})
+	current := primarySearch(t, reg, "red bench", 0)
+	f.turn = admit(current.lookup.Pins())
+	if !unchanged.history.valid() || unchanged.history.reusable(current.lookup.Pins()) {
+		t.Fatal("expected valid superseded reference")
+	}
+	f.wire = nil
+	fresh, _ := f.line("fresh turn", "instructor", "New context.", true)
+	if fresh.history != nil || f.upgradeCount.Load() != 2 {
+		t.Fatal("superseded announcement reused")
+	}
+}
+
 func TestTrainingPrimaryWithdrawnAnnouncement(t *testing.T) {
 	f := newPrimaryScript(t)
 	ref := maintenancePin(t)
 	lifetime := &memoryScope{}
-	scope := &memoryScope{registry: ref.Source().Registry(), lifetime: lifetime}
+	f.origin = &voiceAttachment{}
+	f.turn = &memoryTurn{pins: memory.Snapshot{ref.Source(): ref}}
+	scope := &memoryScope{registry: ref.Source().Registry(), lifetime: lifetime, audience: map[*voiceAttachment]bool{f.origin: true}}
 	scope.retainReference(ref)
 	q := f.start("find my note", true)
 	d := f.finish(q, primaryCall("memory_search", `{"query":"private-query"}`))

@@ -102,6 +102,9 @@ func (m *memoryScope) reusable(pins memory.Snapshot) bool {
 }
 
 type memoryTurn struct {
+	// Isolated Training history belongs to its own provider connection.
+	// Compare its dependencies against this turn's original admission.
+	pins memory.Snapshot
 	// The realtime writer saves the original General offers before adding Memory tools.
 	foreground   *interaction.Definition
 	observed     bool
@@ -224,6 +227,9 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	scope := s.memoryScope
 	if isolated {
 		scope = &memoryScope{lifetime: scope, registry: scope.registry, guidance: scope.guidance, activity: scope.activity, audience: scope.audience}
+		turn := s.newMemoryTurn(in, scope, m)
+		turn.pins = pins
+		return turn
 	}
 	return s.newMemoryTurn(in, scope, m)
 }
