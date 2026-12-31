@@ -9,6 +9,7 @@ type toolInvocations = runloop.Tools
 // The event loop owns the admission independently of provider generations.
 // A queued writer retains only its original runloop request.
 type voiceRequest struct {
+	exercise      *trainingMaterials
 	activityReply *activityReply
 	*runloop.Request
 	operation *voiceOperation
@@ -61,7 +62,8 @@ func (s *voiceService) cancelRequest() {
 
 // Detached work must retain its own admission, even after the provider turn ends.
 func (s *voiceService) ownsAdmission(r *voiceRequest, p *voiceAttachment) bool {
-	return s.ownsInput(r, p) && r.Current(r.Request, s.scopeFor(r.token, p))
+	return s.ownsInput(r, p) && r.Current(r.Request, s.scopeFor(r.token, p)) &&
+		(r.exercise == nil || s.currentExercise(r.exercise))
 }
 
 // A claimed commit is acknowledged against its admission. An Activity

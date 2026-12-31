@@ -25,12 +25,22 @@ func fallonInstructions() []instructionRef {
 // The service loop owns the lesson. Pending consumers inherit its context,
 // never the registry or another recipient's instructions.
 type trainingMaterials struct {
+	selectionRevision    uint64
 	router               *trainingRouter
 	snapshot             training.Snapshot
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
 	guidance             activityInstructions
 	curriculum, material string
+}
+
+// Each Start allocates a distinct instance, even for the same pinned version.
+// General renewal changes the request scope, never this selection.
+func (s *voiceService) currentExercise(l *trainingMaterials) bool {
+	selection := s.activities.selection
+	return l != nil && l == s.lessonMaterials && l.selectionRevision != 0 &&
+		selection.ID == ReservedTrainingActivity && selection.Revision == l.selectionRevision &&
+		s.activities.client == nil && l.ctx.Err() == nil
 }
 
 type trainingInput struct {
@@ -93,7 +103,7 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	if old := s.lessonMaterials; old != nil {
 		// Replacing an active lesson must commit the new Start before
 		// releasing the current attempt, review and pinned materials.
-		if old.router != nil {
+		if s.currentExercise(old) {
 			if !s.bindFallonActivity(lesson) {
 				s.closeLesson(lesson, errInstructionRead)
 				return nil, errInstructionRead
@@ -134,7 +144,7 @@ func (l *trainingMaterials) input() (trainingInput, error) {
 }
 
 func (s *voiceService) endFallonActivity() {
-	if l := s.lessonMaterials; l != nil && l.router != nil {
+	if l := s.lessonMaterials; l != nil && l.selectionRevision != 0 {
 		s.closeLesson(l, context.Canceled)
 		s.lessonMaterials = nil
 	}
@@ -143,7 +153,10 @@ func (s *voiceService) endFallonActivity() {
 // Confirmed withdrawal goes through ordinary Activity End, including
 // retirement of media whose generation finished before the final write.
 func (s *voiceService) withdrawLesson(l *trainingMaterials, cause error) {
-	active := l.router != nil
+	if l != s.lessonMaterials {
+		return
+	}
+	active := l.selectionRevision != 0
 	s.closeLesson(l, cause)
 	s.lessonMaterials = nil
 	if active && s.activities.selection.ID == ReservedTrainingActivity && s.activities.client == nil {

@@ -47,14 +47,8 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancelCause(s.ctx)
-	l := &trainingMaterials{ctx: ctx, cancel: cancel, curriculum: "CURRICULUM", material: string(card), snapshot: training.Snapshot{Revision: "A"}}
-	l.guidance.Store(&instructionSet{text: map[string]string{"evaluator": "RUBRIC_SECRET", "instructor": "COACH_GUIDE"}})
-	s.lessonMaterials = l
-	if !s.beginFallonActivity() || s.beginFallonActivity() {
-		t.Fatal("start")
-	}
-	f := &lessonFixture{voiceService: s, t: t, router: l.router, publicInput: make(chan string, 12)}
+	f := &lessonFixture{voiceService: s, t: t, publicInput: make(chan string, 12)}
+	f.startLesson(string(card))
 	s.config.activityModel = func(ctx context.Context, lane int, instructions, input string, schema object, delta func(string) bool) (object, error) {
 		if delta != nil || !strings.Contains(instructions, "Fallon departure lesson card") {
 			t.Error("missing pinned lesson or unexpected preview")
@@ -85,13 +79,24 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 		return []byte{1, 2, 3, 4}, nil
 	}
 	t.Cleanup(func() {
-		cancel(context.Canceled)
 		s.workers.Wait()
 		if s.operation != nil {
 			s.stopActivityPlaybackTimer(s.operation)
 		}
 	})
 	return f
+}
+
+func (f *lessonFixture) startLesson(card string) {
+	ctx, cancel := context.WithCancelCause(f.ctx)
+	f.t.Cleanup(func() { cancel(context.Canceled) })
+	l := &trainingMaterials{ctx: ctx, cancel: cancel, curriculum: "CURRICULUM", material: card, snapshot: training.Snapshot{Revision: "A"}}
+	l.guidance.Store(&instructionSet{text: map[string]string{"evaluator": "RUBRIC_SECRET", "instructor": "COACH_GUIDE"}})
+	f.lessonMaterials = l
+	if !f.beginFallonActivity() || f.beginFallonActivity() {
+		f.t.Fatal("start")
+	}
+	f.router = l.router
 }
 
 func bindLessonDrain(s *voiceService, p *voiceAttachment) {
@@ -421,6 +426,83 @@ func TestRioTrainingEnd(t *testing.T) {
 	}
 }
 
+func TestRioTrainingExerciseIdentity(t *testing.T) {
+	f := newLessonFixture(t)
+	l := f.lessonMaterials
+	f.startLesson(l.material)
+	if f.currentExercise(l) || l.ctx.Err() != nil || l.selectionRevision != f.lessonMaterials.selectionRevision {
+		t.Fatal("a matching selection and pin identified a different instance")
+	}
+	f.withdrawLesson(l, errInstructionRead)
+	if !f.trainingActive() {
+		t.Fatal("stale withdrawal ended the replacement")
+	}
+	f.activities.selection.Revision++
+	if f.trainingActive() {
+		t.Fatal("stale selection still active")
+	}
+	f.activities.selection.Revision--
+	f.lessonMaterials.cancel(context.Canceled)
+	if f.trainingActive() {
+		t.Fatal("cancelled exercise still active")
+	}
+}
+
+func TestRioTrainingRestartDuringSynthesis(t *testing.T) {
+	f := newLessonFixture(t)
+	old := f.lessonMaterials
+	started, release := make(chan struct{}), make(chan struct{})
+	speak := f.config.activitySpeech
+	f.config.activitySpeech = func(ctx context.Context, line string, slow bool) ([]byte, error) {
+		if line != "old" {
+			return speak(ctx, line, slow)
+		}
+		close(started)
+		select {
+		case <-release: // Simulate a successful adapter result despite cancellation.
+			return []byte{9, 9, 9, 9}, nil
+		case <-t.Context().Done():
+			return nil, context.Canceled
+		}
+	}
+	f.turn("begin", object{"action": "brief", "line": "old"}, false)
+	f.event()
+	waitForFrontendSignal(t, started, "pending synthesis")
+	request := f.activeRequest
+	if f.applyActivity(nil, object{"op": "end", "activity": ReservedTrainingActivity}) != "ok" ||
+		request.Live() || old.ctx.Err() == nil || f.trainingActive() {
+		t.Fatal("End did not retire pending speech")
+	}
+	if !f.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{}) {
+		t.Fatal("restart")
+	}
+	f.startLesson(old.material)
+	if !f.trainingActive() || f.currentExercise(old) || f.lessonMaterials == old ||
+		f.lessonMaterials.selectionRevision == old.selectionRevision || f.lessonMaterials.snapshot != old.snapshot {
+		t.Fatal("restart did not bind a distinct exercise at the same pin")
+	}
+	close(release)
+	var late any
+	select {
+	case late = <-f.events:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing retired speech result")
+	}
+	f.turn("begin", object{"action": "brief", "line": "fresh"}, false)
+	fresh := f.generation
+	(&Transport{voiceService: f.voiceService}).Dispatch(late)
+	if !f.currentRequest(fresh) || f.current.output != 0 || len(f.current.out) != 0 || len(f.shared.Snapshot()) != 0 {
+		t.Fatal("retired synthesis reached the new exercise")
+	}
+	f.stage(training.Briefing)
+	f.audio()
+	f.heard()
+	f.stage(training.InitialCall)
+	if len(f.spoken) != 1 || f.spoken[0] != "fresh" {
+		t.Fatal("unexpected speech", f.spoken)
+	}
+}
+
 func TestRioTrainingDispatchRetirement(t *testing.T) {
 	for _, mode := range []string{"public", "renew"} {
 		t.Run(mode, func(t *testing.T) {
@@ -436,6 +518,11 @@ func TestRioTrainingDispatchRetirement(t *testing.T) {
 			}
 			f.turn("first", object{"action": "clarify", "line": "Again."}, false)
 			waitForFrontendSignal(t, ready, "first model")
+			old := f.activeRequest
+			exercise := f.lessonMaterials
+			if old.exercise != exercise || old.Conversation() != f.shared.ID() {
+				t.Fatal("missing exercise or conversation binding")
+			}
 			f.config.beforeActivityDispatch = nil
 			if mode == "renew" {
 				f.transitionConversation(renewConversation)
@@ -448,6 +535,10 @@ func TestRioTrainingDispatchRetirement(t *testing.T) {
 				t.Fatal("retired decision entered lesson")
 			}
 			f.turn("fresh", object{"action": "clear", "line": sampleClearance}, false)
+			if old.Live() || !f.currentExercise(exercise) || f.activeRequest.exercise != exercise ||
+				f.activeRequest.Conversation() != f.shared.ID() || (old.Conversation() != f.shared.ID()) != (mode == "renew") {
+				t.Fatal("wrong exercise or conversation after retirement")
+			}
 			f.audio()
 			f.heard()
 			if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Assessment != "correct" {
