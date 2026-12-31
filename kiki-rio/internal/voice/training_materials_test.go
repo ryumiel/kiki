@@ -15,6 +15,74 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
+func TestTrainingPrimaryPendingRegistration(t *testing.T) {
+	for _, change := range []string{"unchanged", "disabled", "cancelled"} {
+		t.Run(change, func(t *testing.T) {
+			f := newLessonFixture(t)
+			f.endFallonActivity()
+			src := fallonSource(t)
+			f.memory = memoryFixture(t, src)
+			agent := &primaryScript{setupFixture: newSetupFixture(t, setupFixtureOptions{})}
+			f.config.trainingSession = func(l *trainingMaterials) trainingSession {
+				return l.newPrimary(agent.setup.openTrainingPrimary)
+			}
+			lesson, err := f.startFallon(f.ctx)
+			if err != nil || !f.beginFallonActivity() {
+				t.Fatal("start", err)
+			}
+			t.Cleanup(func() { f.endFallonActivity() })
+			f.turn("Why?", nil)
+			agent.connect()
+			agent.message("user", "Why?")
+			command := agent.wsCommand("response.create")
+			resp := object{"id": "response", "metadata": command["response"].(object)["metadata"]}
+			agent.provider(object{"type": "response.created", "response": resp})
+
+			// Replace the registration between dispatch and the terminal event.
+			src.Disabled = change == "disabled"
+			path := f.memory.Path()
+			raw, err := json.Marshal(object{"sources": []*memory.Source{src}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			memoryWrite(t, path+".next", string(raw))
+			if err := os.Rename(path+".next", path); err != nil {
+				t.Fatal(err)
+			}
+			agent.sendOrderedResult(resp, "before", primaryCall("final_line", `{"speaker_role":"instructor","line":"For separation."}`))
+			f.event()
+			if len(lesson.guidance.held) != 1 || len(f.current.out) != 0 || len(f.spoken) != 0 {
+				t.Fatal("result not held for loader")
+			}
+			if change == "cancelled" {
+				f.cancelRequest()
+			}
+			next, err := reloadMemory(f.ctx, path, f.memory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.installMemoryRegistry(next)
+			if change != "unchanged" {
+				f.workers.Wait()
+				if len(f.spoken) != 0 || len(f.current.out) != 0 || len(lesson.guidance.held) != 0 ||
+					change == "disabled" && f.trainingActive() {
+					t.Fatal("released a retired decision")
+				}
+				return
+			}
+			if f.generation == nil {
+				t.Fatal("lost completed decision after same-grant rebind")
+			}
+			f.audio()
+			f.heard()
+			agent.message("assistant", "For separation.")
+			if len(f.spoken) != 1 || len(agent.history) != 2 || agent.upgradeCount.Load() != 1 {
+				t.Fatal("reply did not resume exactly once")
+			}
+		})
+	}
+}
+
 func TestTrainingMaterials(t *testing.T) {
 	g := newGitRequests(t)
 	ctx := g.context()

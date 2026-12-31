@@ -119,7 +119,11 @@ func (p *trainingPrimary) decide(ctx context.Context, in trainingInput, def inte
 		p.disconnect()
 		return nil, err
 	}
-	if ctx.Err() != nil || !p.live() || !activitySourcesValid(ctx) || result == nil {
+	// The response is still private. finishActivityReply checks the lesson
+	// grant on the service loop and holds the result during registration
+	// replacement. Do not discard it here while that decision is pending.
+	if ctx.Err() != nil || p.lesson.ctx.Err() != nil || !p.history.valid() || result == nil ||
+		reply != nil && (!reply.admitted() || !reply.memory.valid()) {
 		return nil, context.Canceled
 	}
 	p.pending = &primaryDecision{result: result, conn: p.conn, reply: reply, history: p.history}
