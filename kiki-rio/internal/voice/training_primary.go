@@ -15,11 +15,12 @@ import (
 // orders writes and their acknowledgements without blocking the service loop
 // on provider I/O at transcript publication.
 type trainingPrimary struct {
-	lesson  *trainingMaterials
-	open    func(context.Context, object) (*websocket.Conn, error)
-	busy    chan struct{}
-	conn    *websocket.Conn
-	pending *primaryDecision
+	lesson      *trainingMaterials
+	open        func(context.Context, object) (*websocket.Conn, error)
+	busy        chan struct{}
+	conn        *websocket.Conn
+	pending     *primaryDecision
+	cancelEvent string
 }
 
 // The service loop retains this identity across synthesis or independent
@@ -59,6 +60,7 @@ func (p *trainingPrimary) disconnect() {
 		p.conn.CloseNow()
 	}
 	p.conn, p.pending = nil, nil
+	p.cancelEvent = ""
 }
 
 func (p *trainingPrimary) live() bool {
@@ -164,9 +166,22 @@ func (p *trainingPrimary) write(ctx context.Context, event object) bool {
 func (p *trainingPrimary) read(ctx context.Context, event any) bool {
 	for ctx.Err() == nil {
 		kind, raw, err := p.conn.Read(ctx)
-		var header struct{ Type string }
+		var header struct {
+			Type  string
+			Error struct {
+				EventID string `json:"event_id"`
+				Code    string
+			}
+		}
 		if err != nil || kind != websocket.MessageText || !utf8.Valid(raw) || json.Unmarshal(raw, &header) != nil {
 			return false
+		}
+		// A response can finish just before its cancellation arrives. The
+		// corresponding error can follow response.done into the next read.
+		if header.Type == "error" && p.cancelEvent != "" && header.Error.EventID == p.cancelEvent &&
+			header.Error.Code == "response_cancel_not_active" {
+			p.cancelEvent = ""
+			continue
 		}
 		if !benignRealtimeEvent(header.Type, raw) {
 			return json.Unmarshal(raw, event) == nil
@@ -254,13 +269,17 @@ func (p *trainingPrimary) exchange(ioCtx, requestCtx context.Context, in trainin
 				return nil, errPrivateTextTask
 			}
 			id = e.Response.ID
+			cancelID := newConversationID()
+			p.cancelEvent = cancelID
 			cancelled := make(chan struct{})
 			stop := context.AfterFunc(requestCtx, func() {
 				defer close(cancelled)
-				p.write(ioCtx, object{"type": "response.cancel", "response_id": id})
+				p.write(ioCtx, object{"type": "response.cancel", "response_id": id, "event_id": cancelID})
 			})
 			defer func() {
-				if !stop() {
+				if stop() {
+					p.cancelEvent = ""
+				} else {
 					<-cancelled
 				}
 			}()

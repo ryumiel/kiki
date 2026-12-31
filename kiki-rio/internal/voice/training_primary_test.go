@@ -210,6 +210,64 @@ func TestTrainingPrimaryCancellationAndEnd(t *testing.T) {
 	}
 }
 
+func (f *primaryScript) raceCancel(t *testing.T, code string, foreign bool) {
+	t.Helper()
+	f.line("request departure", "tower", "Heading 270", true)
+	q := f.start("repeat please", false)
+	q.cancel()
+	cancel := f.wsCommand("response.cancel")
+	event, _ := cancel["event_id"].(string)
+	if cancel["response_id"] != q.response["id"] {
+		t.Fatal(cancel)
+	}
+	if event == "" {
+		t.Error("response.cancel lacks correlation ID")
+	}
+	if foreign {
+		event = "foreign-" + event
+	}
+	q.response["status"] = "completed"
+	q.response["output"] = []object{primaryCall("final_line", `{"speaker_role":"tower","line":"never-published"}`)}
+	f.provider(object{"type": "response.done", "response": q.response})
+	f.provider(object{"type": "error", "error": object{"event_id": event, "code": code}})
+	if <-q.done != nil {
+		t.Fatal("cancelled request returned its late result")
+	}
+}
+
+func TestTrainingPrimarySettledCancel(t *testing.T) {
+	f := newPrimaryScript(t)
+	f.raceCancel(t, "response_cancel_not_active", false)
+	f.line("why that heading?", "instructor", "Traffic separation", true)
+	if f.upgradeCount.Load() != 1 || len(f.history) != 5 {
+		t.Fatal("late cancellation error disrupted public history", f.history)
+	}
+}
+
+func TestTrainingPrimaryUnrelatedCancelError(t *testing.T) {
+	for _, tc := range []struct {
+		code    string
+		foreign bool
+	}{
+		{"response_cancel_not_active", true},
+		{"server_error", false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			f := newPrimaryScript(t)
+			f.raceCancel(t, tc.code, tc.foreign)
+			d, err := f.decide(f.ctx, trainingInput{}, interaction.Definition{}, "next question")
+			if err != errPrivateTextTask || d != nil || f.conn != nil {
+				t.Fatal("unrelated provider error was suppressed", err)
+			}
+			f.wire = nil
+			f.line("retry question", "instructor", "Try again", true)
+			if f.upgradeCount.Load() != 2 {
+				t.Fatal("failed connection retained after provider error")
+			}
+		})
+	}
+}
+
 func TestTrainingPrimaryLateResult(t *testing.T) {
 	f := newPrimaryScript(t)
 	q := f.start("end during request", false)
