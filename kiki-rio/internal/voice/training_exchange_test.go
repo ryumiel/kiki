@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -212,7 +213,18 @@ func exerciseTrainingProduct(t *testing.T, standalone, taxi bool) {
 		agent.message("user", step.input)
 		create := agent.wsCommand("response.create")
 		response := create["response"].(object)
-		raw, _ := json.Marshal(response)
+		// The random request ID can contain "040". Verify its correlation
+		// separately and scan every other field for scenario content.
+		metadata := response["metadata"].(object)
+		if len(metadata) != 1 || metadata["request"] != create["event_id"] {
+			t.Fatal("unexpected request metadata")
+		}
+		content := maps.Clone(response)
+		delete(content, "metadata")
+		raw, _ := json.Marshal(content)
+		if step.input == lookup && !strings.Contains(response["instructions"].(string), "Call Memory silently") {
+			t.Fatal("lookup lacks silent call instructions")
+		}
 		if _, override := response["input"]; override || response["conversation"] != "none" || response["parallel_tool_calls"] != false {
 			t.Fatal("history or tool choice", response)
 		}

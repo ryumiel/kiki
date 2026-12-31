@@ -36,7 +36,7 @@ func (f *primaryScript) connect() {
 	f.commands = make(chan object, 32)
 	f.watch(f.peers)
 	session := f.wsCommand("session.update")["session"].(object)
-	if session["instructions"] != primaryDirection || len(session["tools"].([]any)) != 0 {
+	if session["instructions"] != primaryDirection || !strings.Contains(session["instructions"].(string), "Call Memory silently") || len(session["tools"].([]any)) != 0 {
 		f.t.Fatalf("unexpected persistent instructions or tools: %v", session)
 	}
 	f.provider(object{"type": "session.updated", "session": session})
@@ -386,16 +386,28 @@ func TestTrainingPrimaryLateResult(t *testing.T) {
 	}
 }
 
+func TestTrainingPrimarySilentMemory(t *testing.T) {
+	f := newPrimaryScript(t)
+	q := f.start("Search my saved notes", true)
+	f.provider(object{"type": "response.output_item.added", "response_id": q.response["id"],
+		"item": object{"id": "aside", "type": "message", "role": "assistant", "status": "in_progress"}})
+	if <-q.done != nil || f.conn != nil || len(f.history) != 1 {
+		t.Fatal("preamble reached the conversation or authorized a tool")
+	}
+	q.cancel()
+}
+
 func TestTrainingPrimaryRejectsPrivateOutput(t *testing.T) {
 	line := primaryCall("final_line", `{"speaker_role":"tower","line":"radio"}`)
 	memory := primaryCall("memory_search", `{"query":"private-query"}`)
 	for name, calls := range map[string][]object{
-		"combined":     {line, memory},
-		"mixed call":   {primaryCall("memory_search", `{"query":"private-query","line":"radio"}`)},
-		"unoffered":    {memory},
-		"extra fields": {primaryCall("final_line", `{"speaker_role":"tower","line":"radio","tool":"memory_search"}`)},
-		"ambiguous":    {primaryCall("final_line", `{"speaker_role":"tower","line":"radio","line":"other"}`)},
-		"wrong role":   {primaryCall("final_line", `{"speaker_role":"ground","line":"radio"}`)},
+		"combined":            {line, memory},
+		"preamble and lookup": {object{"id": "aside", "type": "message", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text", "text": "Checking."}}}, memory},
+		"mixed call":          {primaryCall("memory_search", `{"query":"private-query","line":"radio"}`)},
+		"unoffered":           {memory},
+		"extra fields":        {primaryCall("final_line", `{"speaker_role":"tower","line":"radio","tool":"memory_search"}`)},
+		"ambiguous":           {primaryCall("final_line", `{"speaker_role":"tower","line":"radio","line":"other"}`)},
+		"wrong role":          {primaryCall("final_line", `{"speaker_role":"ground","line":"radio"}`)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newPrimaryScript(t)
