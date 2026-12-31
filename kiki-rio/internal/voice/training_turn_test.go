@@ -61,13 +61,14 @@ func trainingWithMemory(t *testing.T, r *memory.Registry, remote string) *traini
 		t.Fatal("briefing")
 	}
 	f := &trainingFixture{voiceService: s, router: trainingRouter{job: j, lesson: id, last: 1}, registry: calls.NewRegistry("job", 100), remote: remote}
+	s.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{})
+	s.lessonMaterials = &trainingMaterials{ctx: t.Context(), selectionRevision: s.activities.selection.Revision, router: &f.router}
 	p.send = func(m object) error { f.receipts = append(f.receipts, m["text"].(string)); return nil }
 	return f
 }
 
 func (f *trainingFixture) begin(t *testing.T, final string) *trainingTurn {
 	t.Helper()
-	f.activities.selection.ID = ReservedTrainingActivity
 	n := f.router.last + 1
 	g := &generation{token: n, origin: f.current, epoch: f.current.epoch, response: "model", stop: func() {}}
 	f.generation = g

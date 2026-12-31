@@ -13,14 +13,19 @@ func (s *voiceService) beginFallonActivity() bool {
 }
 
 func (s *voiceService) bindFallonActivity(l *trainingMaterials) bool {
-	if l == nil || l.ctx.Err() != nil || l.router != nil || s.activities.selection.ID != ReservedTrainingActivity || s.activities.client != nil {
+	selection := s.activities.selection
+	if l == nil || l.ctx.Err() != nil || l.selectionRevision != 0 || selection.ID != ReservedTrainingActivity ||
+		selection.Revision == 0 || s.activities.client != nil || s.shared.ID() == "" || l.snapshot.Revision == "" {
 		return false
 	}
+	// The stage job uses its startup scope only as a local lesson key.
+	// Live requests take their conversation from the service loop.
 	j := new(training.Job)
-	id, ok := j.Start(training.Scope{Conversation: s.shared.ID(), Generation: s.activities.selection.Revision}, l.snapshot)
+	id, ok := j.Start(training.Scope{Conversation: s.shared.ID(), Generation: selection.Revision}, l.snapshot)
 	if !ok {
 		return false
 	}
+	l.selectionRevision = selection.Revision
 	l.router = &trainingRouter{job: j, lesson: id}
 	return true
 }
@@ -125,7 +130,7 @@ func (router *trainingRouter) reviewResult() object {
 // Apply the original decision only after any required Memory operation.
 func (s *voiceService) respondTraining(g *generation, answer string, decision object) bool {
 	l := s.lessonMaterials
-	if l == nil || l.router == nil || !s.liveTraining(g) || !s.currentRequest(g) || s.activeRequest.activityReply != nil ||
+	if !s.liveTraining(g) || s.activeRequest.activityReply != nil ||
 		s.config.activityModel == nil || s.config.activitySpeech == nil || strings.TrimSpace(answer) == "" {
 		return false
 	}

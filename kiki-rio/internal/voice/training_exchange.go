@@ -19,11 +19,11 @@ type trainingExchange struct {
 }
 
 func (s *voiceService) trainingActive() bool {
-	return s.activities.selection.ID == ReservedTrainingActivity && s.lessonMaterials != nil && s.lessonMaterials.router != nil
+	return s.currentExercise(s.lessonMaterials)
 }
 
 func (s *voiceService) routeTraining(g *generation, final string) {
-	if !s.liveTraining(g) || !s.currentRequest(g) || g.localMemory != nil {
+	if !s.liveTraining(g) || g.localMemory != nil {
 		return
 	}
 	l := s.lessonMaterials

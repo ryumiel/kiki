@@ -38,9 +38,12 @@ For Memory propose only an offered Memory tool for that explicit task. Use its n
 
 func (s *voiceService) beginTrainingTurn(r *trainingRouter, final string) *trainingTurn {
 	g := s.generation
-	if !s.liveTraining(g) || g.token <= r.last || strings.TrimSpace(final) == "" {
+	if !s.liveTraining(g) || r != s.lessonMaterials.router || g.token <= r.last || strings.TrimSpace(final) == "" {
 		return nil
 	}
+	// Bind only routed Training work. An unrelated admission may outlive a
+	// local replacement that keeps the same Activity revision.
+	s.activeRequest.exercise = s.lessonMaterials
 	r.last = g.token
 	t := &trainingTurn{router: r, generation: g, final: final}
 	t.definition.Instructions = trainingIntent
@@ -54,9 +57,8 @@ func (s *voiceService) beginTrainingTurn(r *trainingRouter, final string) *train
 }
 
 func (s *voiceService) liveTraining(g *generation) bool {
-	return g != nil && s.generation == g && !g.retired && !g.progress.terminal &&
-		s.current != nil && g.origin == s.current && g.epoch != nil && g.epoch == s.current.epoch && !g.epoch.revoked.Load() &&
-		s.operation != nil && s.operation.ctx.Err() == nil && s.activities.selection.ID == ReservedTrainingActivity && g.clientTurn == nil
+	return s.trainingActive() && s.currentRequest(g) && !g.progress.terminal &&
+		s.current != nil && g.epoch != nil && s.operation.ctx.Err() == nil && g.clientTurn == nil
 }
 
 // Test both orders because a word in the answer may also occur in the request.

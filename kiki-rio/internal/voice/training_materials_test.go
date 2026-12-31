@@ -183,6 +183,7 @@ func TestTrainingMaterials(t *testing.T) {
 	oldService := s
 	s = f.voiceService
 	s.endFallonActivity()
+	s.activities.selection = oldService.activities.selection
 	s.memory, s.lessonMaterials = oldService.memory, a
 	f.router = a.router
 	clock := newInterruptionClock()
@@ -690,6 +691,7 @@ func TestTrainingMaterials(t *testing.T) {
 	// A failed replacement must leave a graded attempt in A intact.
 	owner := newLessonFixture(t)
 	owner.endFallonActivity()
+	owner.activities.selection = s.activities.selection
 	owner.memory, owner.lessonMaterials, owner.router = s.memory, a, a.router
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", first)
 	owner.brief()
