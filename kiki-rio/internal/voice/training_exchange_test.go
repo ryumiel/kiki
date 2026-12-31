@@ -21,24 +21,29 @@ import (
 
 func fallonSource(t *testing.T) *memory.Source {
 	t.Helper()
-	return lessonSource(t, false)
+	return lessonSource(t, lessonDocuments(t, false))
 }
 
-func lessonSource(t *testing.T, legacy bool) *memory.Source {
+func lessonSource(t *testing.T, docs []gitDocument) *memory.Source {
 	t.Helper()
 	src := stationFiles(t, "fallon", "ordinary")
-	for _, doc := range lessonDocuments(t, legacy) {
+	memoryGit(t, src.Root, "init", "-q", "-b", "main")
+	commitLesson(t, src, docs)
+	grantInstructions(t, src, "training", fallonInstructions()...)
+	return src
+}
+
+func commitLesson(t *testing.T, src *memory.Source, docs []gitDocument) {
+	t.Helper()
+	for _, doc := range docs {
 		dest := filepath.Join(src.Root, doc.path)
 		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 			t.Fatal(err)
 		}
 		memoryWrite(t, dest, doc.text)
 	}
-	memoryGit(t, src.Root, "init", "-q", "-b", "main")
 	memoryGit(t, src.Root, "add", ".")
 	memoryGit(t, src.Root, "commit", "-qm", "lesson")
-	grantInstructions(t, src, "training", fallonInstructions()...)
-	return src
 }
 
 func lessonDocuments(t *testing.T, legacy bool) []gitDocument {
@@ -94,7 +99,7 @@ func TestTrainingProduct(t *testing.T) {
 	}
 }
 func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
-	src := lessonSource(t, legacy)
+	src := lessonSource(t, lessonDocuments(t, legacy))
 	clearanceLine, completionLine := sampleClearance, sampleCompletion
 	if alternate {
 		clearanceLine = "Gunfighter 11, Navy Fallon Tower. Wind three zero zero at eight knots. Cleared for takeoff, runway three one left. After departure fly heading zero four zero and contact Departure on three six zero point two."
