@@ -289,6 +289,7 @@ func TestTrainingProductMemory(t *testing.T) {
 		if mode == "paired" {
 			cases = append(cases, "limit-low", "limit-high", "prior-normal", "prior-withdraw", "prior-current", "prior-target", "compare", "forget-during-setup")
 		}
+		cases = append(cases, "prior-dependent")
 		for _, intent := range cases {
 			t.Run(mode+"/"+intent, func(t *testing.T) {
 				exerciseTrainingMemory(t, mode == "standalone", intent)
@@ -646,6 +647,12 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 
 		installFixtureSession(cfg)
+		if intent == "prior-dependent" || intent == "prior-normal" || intent == "prior-target" {
+			model := cfg.activityModel
+			cfg.trainingSession = func(*trainingMaterials) trainingSession {
+				return &historyFixtureSession{fixtureSession: fixtureSession{model}}
+			}
+		}
 		if intent == "save" || intent == "mixed" {
 			cfg.memoryRequest = func(_ *memory.Job, _ context.Context, name, raw string) object {
 				if name != "memory_change" || raw != recordFeedback {
@@ -734,7 +741,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			}
 		}
 		close(release)
-		if intent == "prior-current" {
+		if intent == "prior-current" || intent == "prior-dependent" {
 			p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
 			return
 		}

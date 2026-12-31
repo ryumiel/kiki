@@ -21,6 +21,24 @@ func (f fixtureSession) decide(ctx context.Context, in trainingInput, d interact
 
 func (fixtureSession) published(*primaryDecision, *generation, string) bool { return true }
 
+// Model a Primary decision made with the previous public announcement
+// in context, while keeping the Memory continuation itself isolated.
+type historyFixtureSession struct {
+	fixtureSession
+	primary trainingPrimary
+}
+
+func (f *historyFixtureSession) published(_ *primaryDecision, g *generation, _ string) bool {
+	f.primary.retainSources(g.memoryContext)
+	return true
+}
+
+func (f *historyFixtureSession) decide(ctx context.Context, in trainingInput, d interaction.Definition, text string) (*primaryDecision, error) {
+	result, err := f.fixtureSession.decide(ctx, in, d, text)
+	result.history = f.primary.history
+	return result, err
+}
+
 func installFixtureSession(cfg *serviceConfig) {
 	model := cfg.activityModel
 	cfg.trainingSession = func(*trainingMaterials) trainingSession { return fixtureSession{model} }

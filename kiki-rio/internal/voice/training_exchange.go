@@ -77,5 +77,9 @@ func (s *voiceService) acceptTrainingDecision(x *activityMemory, result object, 
 		s.failActivityReply(r)
 		return
 	}
+	// The proposal used the Primary conversation. Keep its access checks
+	// through Memory work, isolated continuation and queued speech.
+	m.scope.retainAccess(r.decision.history)
+	r.memory = m.scope
 	s.onProvider(providerFact{kind: factRioConversationTool, token: g.token, response: g.response, part: g.progress.part, memoryCall: true, tool: call})
 }

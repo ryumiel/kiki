@@ -192,9 +192,22 @@ func (p *trainingPrimary) retainSources(scope *memoryScope) {
 		return
 	}
 	next := &memoryScope{registry: scope.registry, activity: scope.activity, lifetime: scope.lifetime, guidance: scope.guidance, audience: scope.audience}
-	if prior := p.history; prior != nil {
-		next.references.Store(prior.references.Load())
-		next.documents.Store(prior.documents.Load())
+	next.retainAccess(p.history)
+	next.retainAccess(scope)
+	p.history = next
+}
+
+// Merge access dependencies only. The receiver keeps its own lifetime,
+// audience and verified edit targets. Never copy a previous citation.
+func (next *memoryScope) retainAccess(scope *memoryScope) {
+	if scope == nil {
+		return
+	}
+	if next.references.Load() == nil && next.documents.Load() == nil {
+		// Both collections are immutable snapshots, extended by copy.
+		next.references.Store(scope.references.Load())
+		next.documents.Store(scope.documents.Load())
+		return
 	}
 	if refs := scope.references.Load(); refs != nil {
 		for _, ref := range *refs {
@@ -213,7 +226,6 @@ func (p *trainingPrimary) retainSources(scope *memoryScope) {
 		}
 		next.documents.Store(&keys)
 	}
-	p.history = next
 }
 
 func (p *trainingPrimary) write(ctx context.Context, event object) bool {
