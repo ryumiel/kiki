@@ -27,6 +27,7 @@ func fallonInstructions() []instructionRef {
 type trainingMaterials struct {
 	selectionRevision    uint64
 	router               *trainingRouter
+	primary              *trainingPrimary
 	snapshot             training.Snapshot
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
