@@ -2,7 +2,58 @@
 
 **Status:** Standalone and paired clients use the
 [Rio ownership decision](../adr/standalone-training-state-ownership.md).
-The following cases define transition and regression coverage.
+The [Radio Training requirements](radio-training.md) and the regression cases
+from [Who proves each change](#who-proves-each-change) onward remain in force
+until [product activation](https://github.com/ryumiel/kiki/issues/1667).
+
+## Proposed conversational practice
+
+This proposal leaves current merge and release checks intact. On both paths,
+the learner explicitly starts Training without Core or DCS. Selection and
+Start open no microphone and produce no speech. Start voice separately.
+Explicit End retires pending work and returns to General. General and Training
+keep separate model contexts. Device handoff, access checks, cancellation,
+audio deadlines and [RT-06](radio-training.md#rt-06--desktop-radio-response-latency)
+continue to apply.
+
+| Current rule | Proposed behavior |
+| --- | --- |
+| RT-01 and RT-02: Rio enforces the Fallon sequence and assigns a speaker by action and stage. | Kiki supplies scenario facts, role guidance and correction examples in the pinned lesson. One Primary Agent chooses the role and wording. Rio runs the Activity and provider session, validates the reply and plays one line at a time. Instructor keeps the instructor voice; Ground, Tower and Departure share the radio voice. |
+| RT-02 and RT-03: ordinary decisions exclude previous attempts. Explicit review reads a stored assessment. | Radio → Instructor → radio stays in one Training conversation. Earlier public turns, including the issued clearance, give the Agent context within provider limits. The learner can ask for an explanation or correction directly, without a stored grade or review tool. |
+| RT-03: corrections require a complete retry; a successful readback leads to completion under RT-02. | Coach the current finalized readback against the lesson. The learner may retry, ask a question or continue. No mandatory full retry or completion gate controls the next turn. |
+| RT-04: verified playback advances the stage. An interrupted clearance stays pending for a full repeat. | Playback reports delivery only. It cannot establish which words the learner heard or authorize progress. After interruption, pass the next question to the Agent normally. An explicit repeat is a fresh Agent request. Never resume or replay retired audio. |
+
+For example, suppose a learner gave the correct heading on the first
+[Fallon readback](radio-training-fallon-departure.md#model-exchange) but
+omits it on the second. The Agent can explain why the heading matters and
+repeat the assigned value on request. Neither the clearance nor the first
+attempt supplies the missing heading in the second readback.
+
+### What changes together at activation
+
+- Update the [ownership decision](../adr/standalone-training-state-ownership.md)
+  clauses on advancement, retry and completion and the
+  [Rio boundary](../arch/rio-boundary.md#intended-activity-and-capability-transition)
+  rules for decisions, speakers, review and playback. Align RT-01 lesson
+  inputs, RT-02–04, RT-05 decision checks, the lesson card, shipped materials
+  and desktop guidance with the same product behavior.
+- Revise the [acceptance scenarios](radio-training.md#acceptance-and-verification),
+  teaching checks and physical journey together with the cases below.
+  Replace stage, stored verdict and playback credit assertions in the
+  [lesson](../../kiki-rio/internal/training/lesson_test.go) and
+  [Activity tests](../../kiki-rio/internal/voice/training_activity_test.go).
+  Interrupt an instruction, ask “Why?”, then request a repeat. Use a distinct
+  scripted reply to verify that the new line reaches synthesis.
+- Run the [product tests](../../kiki-rio/internal/voice/training_exchange_test.go)
+  with Fallon and a taxi-only lesson at the same six paths. Inspect requests
+  for earlier public turns across role changes and for any departure rules
+  injected into taxi practice. Check both voices, End and isolation on return
+  to General. Replace mixed answer and save expectations in the
+  [routing tests](../../kiki-rio/internal/voice/training_turn_test.go) with
+  explicit standalone Memory requests and clarification of ambiguous input.
+  Walk through correction, explanation, interruption, repeat and optional
+  retry. Report coaching quality separately from scripted routing and history
+  checks. Retain physical audio qualification.
 
 ## Who proves each change
 
