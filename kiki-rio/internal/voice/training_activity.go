@@ -3,7 +3,6 @@ package voice
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
@@ -158,11 +157,7 @@ func (s *voiceService) respondTraining(g *generation, answer string, decision ob
 	}
 	if coaching {
 		text, _ := decision["line"].(string)
-		if strings.TrimSpace(text) == "" || !utf8.ValidString(text) || utf8.RuneCountInString(text) > 1600 {
-			s.failActivityReply(reply)
-		} else {
-			s.speakActivityReply(reply, text, "instructor")
-		}
+		s.speakTrainingLine(reply, trainingLine{SpeakerRole: "instructor", Line: text})
 		return true
 	}
 	r, fresh := j.Input(training.Request{Lesson: router.lesson, Turn: g.token, ID: g.token}, answer)
@@ -190,7 +185,7 @@ func (s *voiceService) respondTraining(g *generation, answer string, decision ob
 			return false
 		}
 		reply.slow = d.Slow
-		s.speakActivityReply(reply, d.Line, speaker)
+		s.speakTrainingLine(reply, trainingLine{SpeakerRole: speaker, Line: d.Line})
 		return true
 	}
 	actions := map[string]training.Action{"brief": training.Brief, "clarify": training.Clarify, "correct_error": training.Clarify, "clear": training.Clear, "finish": training.Finish}
@@ -213,6 +208,6 @@ func (s *voiceService) respondTraining(g *generation, answer string, decision ob
 		s.failActivityReply(reply)
 		return true
 	}
-	s.speakActivityReply(reply, text, speaker)
+	s.speakTrainingLine(reply, trainingLine{SpeakerRole: speaker, Line: text})
 	return true
 }
