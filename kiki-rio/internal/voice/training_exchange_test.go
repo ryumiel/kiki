@@ -292,7 +292,7 @@ func TestTrainingProductMemory(t *testing.T) {
 		cases = append(cases, "prior-dependent")
 		for _, intent := range cases {
 			t.Run(mode+"/"+intent, func(t *testing.T) {
-				exerciseTrainingMemory(t, mode == "standalone", intent)
+				exerciseTrainingMemory(t, mode == "standalone", intent, nil)
 			})
 		}
 	}
@@ -327,7 +327,17 @@ func saveGeneralNickname(t *testing.T, primary *memory.Source) {
 	}
 }
 
-func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
+func TestConfiguredMemoryAnnouncement(t *testing.T) {
+	for name, output := range map[string]conversationOutput{
+		"narrator": {Voices: map[string]string{"narrator": "instructor", "dispatch": "tower"}, Announcement: "narrator"},
+		"single":   {},
+		"mapped":   {Voices: map[string]string{"narrator": "instructor", "dispatch": "tower"}, Announcement: "dispatch"},
+	} {
+		t.Run(name, func(t *testing.T) { exerciseTrainingMemory(t, false, "empty", &output) })
+	}
+}
+
+func exerciseTrainingMemory(t *testing.T, standalone bool, intent string, output *conversationOutput) {
 	t.Helper()
 	queued, release := make(chan struct{}, 1), make(chan struct{})
 	defer func() {
@@ -420,11 +430,20 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 		cfg.fixtureMemory = reg
 		cfg.clientPolicy = true
+		if output != nil {
+			cfg.conversationLoader = func(ctx context.Context, r *memory.Registry) (*conversationBundle, error) {
+				bundle, err := loadTrainingConversation(ctx, r)
+				if err == nil {
+					bundle.output = *output
+				}
+				return bundle, err
+			}
+		}
 		speak := activityOwnerFixtureConfig().activitySpeech
 		cfg.activitySpeech = func(ctx context.Context, line string, slow bool) ([]byte, error) {
 
-			if !instructorVoice(ctx) {
-				t.Error("Memory announcement used radio voice")
+			if instructorVoice(ctx) != (output == nil || output.Announcement == "narrator") {
+				t.Error("Memory announcement used wrong voice")
 			}
 			if intent == "empty" && line != "No matches." {
 				t.Error("incorrect empty search response")

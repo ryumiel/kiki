@@ -22,7 +22,7 @@ type primaryScript struct {
 
 func newPrimaryScript(t *testing.T) *primaryScript {
 	f := newSetupFixture(t, setupFixtureOptions{})
-	l := &trainingMaterials{}
+	l := &trainingMaterials{output: radioFixtureOutput()}
 	l.ctx, l.cancel = context.WithCancelCause(f.ctx)
 	t.Cleanup(func() { l.cancel(context.Canceled) })
 	l.guidance.Store(&instructionSet{})
@@ -30,11 +30,12 @@ func newPrimaryScript(t *testing.T) *primaryScript {
 }
 
 type scriptedPrimaryTurn struct {
-	noRadio  bool
-	cancel   context.CancelFunc
-	reply    *activityReply
-	response object
-	done     chan *primaryDecision
+	lineSchema object
+	noRadio    bool
+	cancel     context.CancelFunc
+	reply      *activityReply
+	response   object
+	done       chan *primaryDecision
 }
 
 func (f *primaryScript) connect() {
@@ -100,6 +101,7 @@ func (f *primaryScript) start(text string, memory bool) *scriptedPrimaryTurn {
 	q.noRadio = strings.Contains(response["instructions"].(string), noRadioHistory)
 	_, explicit := response["input"]
 	tools := response["tools"].([]any)
+	q.lineSchema = tools[0].(object)["parameters"].(object)
 	if explicit || response["conversation"] != "none" || response["tool_choice"] != "required" ||
 		response["parallel_tool_calls"] != false || tools[0].(object)["name"] != "final_line" ||
 		memory && (len(tools) != 2 || tools[1].(object)["name"] != "memory_search") || !memory && len(tools) != 1 {
@@ -123,6 +125,51 @@ func (f *primaryScript) start(text string, memory bool) *scriptedPrimaryTurn {
 
 func primaryCall(name, args string) object {
 	return object{"id": "fn-" + name, "type": "function_call", "name": name, "arguments": args, "status": "completed"}
+}
+
+func TestConfiguredPrimaryOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		output conversationOutput
+		args   string
+		valid  bool
+	}{
+		{"single", conversationOutput{}, `{"line":"Check filter."}`, true},
+		{"unexpected role", conversationOutput{}, `{"line":"Check filter.","speaker_role":"tower"}`, false},
+		{"blank", conversationOutput{}, `{"line":"  "}`, false},
+		{"mixed", conversationOutput{}, `{"line":"Stop.","tool":"memory_search","arguments":"{}"}`, false},
+		{"missing role", radioFixtureOutput(), `{"line":"Stop."}`, false},
+		{"mapped", conversationOutput{map[string]string{"coach": "instructor", "dispatch": "tower"}, "coach"}, `{"speaker_role":"dispatch","line":"Stop."}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPrimaryScript(t)
+			f.lesson.output = tc.output
+			q := f.start("Check lamp", true)
+			properties := q.lineSchema["properties"].(object)
+			required := q.lineSchema["required"].([]any)
+			if properties["line"] == nil || q.lineSchema["additionalProperties"] != false || !slices.Contains(required, any("line")) {
+				t.Fatal(q.lineSchema)
+			}
+			if tc.output.Voices == nil {
+				if len(properties) != 1 || len(required) != 1 {
+					t.Fatal("single voice required a role", q.lineSchema)
+				}
+			} else {
+				roles := properties["speaker_role"].(object)["enum"].([]any)
+				if !slices.Contains(required, any("speaker_role")) || len(roles) != len(tc.output.Voices) {
+					t.Fatal(q.lineSchema)
+				}
+				for role := range tc.output.Voices {
+					if !slices.Contains(roles, any(role)) {
+						t.Fatal(q.lineSchema)
+					}
+				}
+			}
+			if got := f.finish(q, primaryCall("final_line", tc.args)); (got != nil) != tc.valid {
+				t.Fatal("unexpected line admission", got)
+			}
+		})
+	}
 }
 
 func (f *primaryScript) finish(q *scriptedPrimaryTurn, calls ...object) *primaryDecision {

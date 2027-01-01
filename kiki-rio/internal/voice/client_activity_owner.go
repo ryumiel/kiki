@@ -76,6 +76,7 @@ type clientActivityJob struct {
 	modelLease  *clientActivityModelLease
 	publicModel int
 	role        string
+	voice       string
 	modelAudio  *clientActivityModelAudio
 	err         error
 }
@@ -443,7 +444,7 @@ func (s *voiceService) launchClientActivitySpeech(job clientActivityJob, text st
 		defer cancel()
 		if s.claimClientActivityJob(ctx, job) {
 			speechCtx := job.sourceContext(ctx)
-			if job.local != nil && job.role == "instructor" {
+			if job.local != nil && job.voice == "instructor" {
 				speechCtx = context.WithValue(speechCtx, instructorVoiceKey{}, true)
 			}
 			job.audio, job.err = s.config.activitySpeech(speechCtx, text, slow)

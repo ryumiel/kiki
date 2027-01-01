@@ -194,9 +194,9 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 	s.deliverActivitySpeech(job)
 }
 
-func (s *voiceService) speakActivityReply(r *activityReply, text, role string) {
+func (s *voiceService) speakActivityReply(r *activityReply, text, role, voice string) {
 	g := r.generation
-	job := clientActivityJob{local: r, memory: r.memory, turn: g.token, role: role, text: text, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
+	job := clientActivityJob{local: r, memory: r.memory, turn: g.token, role: role, voice: voice, text: text, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
 	s.finishGeneration()
 	if !s.reserveClientActivitySpeech(&job, 0) {
 		s.failActivityReply(r)

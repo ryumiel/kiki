@@ -14,6 +14,7 @@ func (f *lessonFixture) speakLine(line trainingLine) {
 	l := f.lessonMaterials
 	reply := &activityReply{ctx: l.ctx, guidance: &l.guidance, generation: g, request: f.activeRequest}
 	f.activeRequest.activityReply = reply
+	f.activeRequest.exercise = l
 	f.speakTrainingLine(reply, line)
 }
 
@@ -52,6 +53,61 @@ func TestTrainingLineDelivery(t *testing.T) {
 				t.Fatalf("speech calls=%d transcripts=%v", len(f.spoken), transcripts)
 			}
 		})
+	}
+}
+
+func TestConfiguredSpeechAndTranscript(t *testing.T) {
+	mapped := conversationOutput{map[string]string{"coach": "instructor", "dispatch": "tower"}, "dispatch"}
+	for _, tc := range []struct {
+		role       string
+		output     conversationOutput
+		instructor bool
+	}{
+		{"", conversationOutput{}, false},
+		{"coach", mapped, true},
+		{"dispatch", mapped, false},
+	} {
+		t.Run("role="+tc.role, func(t *testing.T) {
+			f := newLessonFixture(t)
+			f.lessonMaterials.output = tc.output
+			f.current.activityFeatures = []string{clientActivityModelAudioFeature}
+			var transcript object
+			f.current.send = func(m object) error {
+				if e, ok := m["event"].(object); ok && e["type"] == "transcript" {
+					transcript = e
+				}
+				return nil
+			}
+			speak := f.config.activitySpeech
+			f.config.activitySpeech = func(ctx context.Context, text string, slow bool) ([]byte, error) {
+				if instructorVoice(ctx) != tc.instructor {
+					t.Error("role did not select the configured voice")
+				}
+				return speak(ctx, text, slow)
+			}
+			result := object{"line": "Check filter."}
+			if tc.role != "" {
+				result["speaker_role"] = tc.role
+			}
+			f.turn("Amber?", result)
+			f.audio()
+			f.heard()
+			role, present := transcript["speaker_role"]
+			if len(f.spoken) != 1 || f.spoken[0] != "Check filter." || transcript["text"] != f.spoken[0] ||
+				present != (tc.role != "") || present && role != tc.role {
+				t.Fatal("public line or role changed", transcript)
+			}
+		})
+	}
+}
+
+func TestConfiguredVoiceUnavailable(t *testing.T) {
+	f := newLessonFixture(t)
+	f.lessonMaterials.output.Voices["instructor"] = ""
+	f.speakLine(trainingLine{"instructor", "No fallback."})
+	f.workers.Wait()
+	if len(f.spoken) != 0 || f.generation != nil || f.current.output != 0 {
+		t.Fatal("missing configured voice fell back to default")
 	}
 }
 

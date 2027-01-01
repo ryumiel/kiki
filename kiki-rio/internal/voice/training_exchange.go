@@ -48,7 +48,7 @@ func (s *voiceService) dispatchTraining(l *trainingMaterials, r *activityReply, 
 	x := newActivityMemory(s, r)
 	g.localMemory = x
 	x.request = final
-	x.resume = func() { s.speakTrainingLine(r, trainingLine{"instructor", x.announcement}) }
+	x.resume = func() { s.speakTrainingLine(r, trainingLine{l.output.Announcement, x.announcement}) }
 	def := trainingDefinition(g)
 	r.continueModel = func(result object) { s.acceptTrainingDecision(x, result, def) }
 	s.activityModelRequest(r, activityPrompt{decide: func(ctx context.Context) (*primaryDecision, error) {
@@ -59,14 +59,17 @@ func (s *voiceService) dispatchTraining(l *trainingMaterials, r *activityReply, 
 func (s *voiceService) acceptTrainingDecision(x *activityMemory, result object, def interaction.Definition) {
 	r := x.reply
 	g := r.generation
-	if !s.liveTraining(g) || len(result) != 2 || r.decision == nil || !r.decision.history.valid() {
+	if !s.liveTraining(g) || r.decision == nil || !r.decision.history.valid() {
 		s.failActivityReply(r)
 		return
 	}
-	if role, ok := result["speaker_role"].(string); ok {
+	if line, ok := r.request.exercise.output.line(result); ok {
 		r.memory = r.decision.history
-		text, _ := result["line"].(string)
-		s.speakTrainingLine(r, trainingLine{role, text})
+		s.speakTrainingLine(r, line)
+		return
+	}
+	if len(result) != 2 {
+		s.failActivityReply(r)
 		return
 	}
 	call, ok := x.proposal(result, def)
