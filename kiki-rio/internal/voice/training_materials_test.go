@@ -151,7 +151,7 @@ func TestTrainingMaterials(t *testing.T) {
 	// independent of the declaration and require only one read of common.md.
 	const material = "lessons/intro/material.md"
 	const rubric = "assessment/rubric.md"
-	paths := []string{"common.md", "instructor.md", "lessons/intro/guidance.md", rubric, "curriculum.md", material}
+	paths := []string{"activity.yaml", "common.md", "instructor.md", "lessons/intro/guidance.md", rubric, "curriculum.md", material}
 	docs := map[string]gitDocument{}
 	for i, path := range paths {
 		file := filepath.Join("../../training/fallon", path)
@@ -279,7 +279,7 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
 	director, err := a.input()
-	if err != nil || director.instructions == "" || !strings.Contains(director.curriculum, "Radio practice") || !strings.Contains(director.material, "Fallon departure lesson card") {
+	if err != nil || director.instructions == "" || !strings.Contains(director.referenceData, "Radio practice") || !strings.Contains(director.referenceData, "Fallon departure lesson card") {
 		t.Fatal("missing first lesson", err)
 	}
 	close(release)
@@ -787,7 +787,7 @@ func TestTrainingMaterials(t *testing.T) {
 		t.Helper()
 		g.Expect(root, 1, "commit\n", "cat-file", "-t", rev)
 		in, err := l.input()
-		if err != nil || !strings.Contains(in.material, facts) {
+		if err != nil || !strings.Contains(in.referenceData, facts) {
 			t.Fatal("lesson input", err)
 		}
 		for _, part := range []string{common, guide, brief, private} {
@@ -797,7 +797,7 @@ func TestTrainingMaterials(t *testing.T) {
 		}
 	}
 	check(a, first, "Radio practice roles", "Fallon coaching", "Flight Instructor", "Private coaching examples", "Fallon departure lesson card")
-	if a.snapshot.Revision != first || strings.Contains(a.material, "RevisionBravo") {
+	if a.snapshot.Revision != first || strings.Contains(a.references[1].Text, "RevisionBravo") {
 		t.Fatal("A changed")
 	}
 	// A failed replacement must leave a live conversation in A intact.
@@ -832,7 +832,7 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	docs[material] = card
 	b := start()
-	if b.selectionRevision == 0 || b.snapshot.Revision != second || !strings.Contains(b.material, "RevisionBravo") {
+	if b.selectionRevision == 0 || b.snapshot.Revision != second || !strings.Contains(b.references[1].Text, "RevisionBravo") {
 		t.Fatal("B not selected", b.snapshot)
 	}
 	if a.ctx.Err() == nil {

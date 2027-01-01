@@ -7,8 +7,9 @@ latency and physical qualification require separate evidence.
 
 Practice radio calls, ask an instructor about a clearance and try again
 without Core or DCS. Kiki supplies the [Fallon lesson card](radio-training-fallon-departure.md)
-and coaching instructions. The installed exercise can change through content
-at the same six paths. There is no scenario picker, scoring service or
+and coaching instructions. Authors can change the exercise by editing the
+[activity definition](rio-memory-sources.md#explicit-activity-definition)
+and its Markdown. There is no scenario picker, scoring service or
 Training history store. All examples are fictional training traffic.
 
 Reuse the [General voice baseline](general-voice-chat.md) and
@@ -30,8 +31,10 @@ The [Rio distribution and grant procedure](../../kiki-rio/README.md#local-fallon
 packages this card as ordinary lesson material alongside the curriculum
 and required [role documents](radio-training-transition.md#lesson-inputs-and-review).
 Installation supplies files only. The operator incorporates them into an
-existing Secondary. The Rio lesson reads all six files at the same
-authorized commit.
+existing Secondary before upgrading. `flight_training` selects the root
+`activity.yaml` in `fallon` under the `training` scope. Rio pins that file
+and the Markdown it selects to one authorized commit. Missing or invalid
+definitions leave the selection unchanged and return `unavailable`.
 The Training model receives the private rubric under the existing evaluator grant. The
 [product test](../../kiki-rio/internal/voice/training_exchange_test.go)
 uses a temporary local Git checkout with the shipped files.
@@ -70,7 +73,9 @@ and the Training conversation to select one of these results:
 
 The same exercise connection carries the learner's finalized messages and
 published assistant lines across role changes, within provider limits.
-The next response can refer to the issued clearance. Never put private
+Each multi-role history item carries the public line and its speaker role.
+Only a controller transmission that issued a clearance establishes it.
+Instructor examples and reference material cannot do so. Never put private
 proposals, citations from internal tool exchanges or raw results in that
 history. General uses its own provider context and existing recovery budget.
 Public [conversation history](shared-rio-conversation.md#conversation-voice-and-activities)

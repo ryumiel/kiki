@@ -2,6 +2,8 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -21,19 +23,22 @@ func radioFixtureOutput() conversationOutput {
 	return conversationOutput{Voices: map[string]string{"instructor": "instructor", "tower": "tower"}, Announcement: "instructor"}
 }
 
-func taxiDocuments() []gitDocument {
+func taxiDocuments(t *testing.T) []gitDocument {
+	def := lessonDocuments(t)[6]
+	def.text = strings.Replace(def.text, "lessons/intro/material.md", "surface.md", 1)
 	return []gitDocument{
 		{path: "common.md", text: "Practice taxi instructions with Ground and the instructor."},
 		{path: "instructor.md", text: "Explain that hold short means stop before the runway holding position marking."},
 		{path: "lessons/intro/guidance.md", text: "If the learner says Bravo, say “Check the taxiway. Ground assigned Alpha.”"},
 		{path: "assessment/rubric.md", text: "For “Taxi via Alpha” alone, ask “Where must you stop?”"},
 		{path: "curriculum.md", text: "Surface movement: taxi routes and runway holding positions."},
-		{path: "lessons/intro/material.md", text: "Ground: Taxi via Alpha, hold short of runway 27."},
+		{path: "surface.md", text: "Ground: Taxi via Alpha, hold short of runway 27."},
+		def,
 	}
 }
 
 func TestTrainingLessonFixtures(t *testing.T) {
-	departure, taxi := lessonDocuments(t), taxiDocuments()
+	departure, taxi := lessonDocuments(t), taxiDocuments(t)
 	src := lessonSource(t, departure)
 	s := &voiceService{ctx: t.Context(), memory: memoryFixture(t, src)}
 	s.shared.Open()
@@ -60,18 +65,20 @@ func TestTrainingLessonFixtures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		var references []activityReference
+		if json.Unmarshal([]byte(in.referenceData), &references) != nil || len(references) != 2 {
+			t.Fatal("wrong reference list")
+		}
 		for _, doc := range docs {
 			var instruction bool
 			switch doc.path {
 			case "common.md", "instructor.md", "lessons/intro/guidance.md", "assessment/rubric.md":
 				instruction = true
-			case "curriculum.md":
-				if in.curriculum != doc.text {
-					t.Error("wrong curriculum")
-				}
-			case "lessons/intro/material.md":
-				if in.material != doc.text {
-					t.Error("wrong lesson material")
+			case "activity.yaml":
+				continue
+			case "curriculum.md", "lessons/intro/material.md", "surface.md":
+				if !slices.Contains(references, activityReference{doc.path, doc.text}) {
+					t.Error("wrong reference", doc.path)
 				}
 			default:
 				t.Fatalf("unexpected lesson path %s", doc.path)

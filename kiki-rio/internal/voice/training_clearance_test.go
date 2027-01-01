@@ -18,14 +18,11 @@ func TestTrainingClearanceHistory(t *testing.T) {
 	const ready = "Fallon Tower, Gunfighter One One, holding short of Runway 31 Left, ready for takeoff."
 	f := newLessonFixture(t)
 	f.endFallonActivity()
-	docs := append(lessonDocuments(t), gitDocument{path: "activity.yaml"})
+	docs := lessonDocuments(t)
 	for i := range docs {
 		root := os.Getenv("KIKI_TEST_FALLON_PACKAGE")
 		if root == "" {
-			if docs[i].path != "activity.yaml" {
-				continue
-			}
-			root = "../../training/fallon"
+			break
 		}
 		data, err := os.ReadFile(filepath.Join(root, docs[i].path))
 		if err != nil {
@@ -34,9 +31,6 @@ func TestTrainingClearanceHistory(t *testing.T) {
 		docs[i].text = string(data)
 	}
 	f.memory = memoryFixture(t, lessonSource(t, docs))
-	f.config.conversationLoader = func(ctx context.Context, r *memory.Registry) (*conversationBundle, error) {
-		return readActivityBundle(ctx, r, definitionBinding{"training", "fallon", "activity.yaml", fallonInstructions()})
-	}
 	agent := &primaryScript{setupFixture: newSetupFixture(t, setupFixtureOptions{})}
 	f.config.trainingSession = func(l *trainingMaterials) trainingSession {
 		return l.newPrimary(agent.setup.openTrainingPrimary)
@@ -59,7 +53,7 @@ func TestTrainingClearanceHistory(t *testing.T) {
 		request := agent.wsCommand("response.create")["response"].(object)
 		instructions := request["instructions"].(string)
 		if _, explicit := request["input"]; explicit || request["conversation"] != "none" ||
-			strings.Contains(instructions, noRadioHistory) || strings.Contains(instructions, legacyCoaching) ||
+			strings.Contains(instructions, "prior radio transmission") ||
 			!strings.Contains(instructions, "Only a controller transmission") ||
 			!strings.Contains(instructions, "Fallon departure lesson card") ||
 			!strings.Contains(instructions, "before Tower has issued a clearance") {

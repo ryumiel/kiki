@@ -17,6 +17,7 @@ func TestActivityDefinition(t *testing.T) {
 	src := lessonSource(t, []gitDocument{
 		{path: binding.path, text: guideDefinition},
 		{path: "common.md", text: "privateMarker"},
+		{path: "instructor.md", text: "omittedMarker"},
 		{path: "guide/lamps.md", text: "amberMarker"},
 	})
 	r := memoryFixture(t, src)
@@ -57,6 +58,7 @@ func TestActivityDefinition(t *testing.T) {
 		next.output.Voices["radio"] != "tower" || next.output.Announcement != "coach" {
 		t.Fatal("new definition", err)
 	}
+	checkedSearch(t, r.Lookup(binding.scope), "omittedMarker", 0)
 	for name, bad := range map[string]string{
 		"empty announcement": guideDefinition + "announcement_role: \"\"\n",
 		"blank announcement": guideDefinition + "announcement_role: '  '\n",
@@ -73,7 +75,6 @@ func TestActivityDefinition(t *testing.T) {
 		"unsupported":        guideDefinition + "voices: {coach: missing}\nannouncement_role: coach\n",
 		"announcement":       guideDefinition + "voices: {coach: instructor}\nannouncement_role: other\n",
 		"missing":            strings.ReplaceAll(guideDefinition, "lamps.md", "missing.md"),
-		"excluded":           strings.ReplaceAll(guideDefinition, "guide/lamps.md", "instructor.md"),
 		"role":               strings.ReplaceAll(guideDefinition, "instructor}", "assistant}"),
 		"escape":             strings.ReplaceAll(guideDefinition, "guide/", "../"),
 	} {
@@ -82,6 +83,10 @@ func TestActivityDefinition(t *testing.T) {
 				t.Fatal("admitted incomplete bundle")
 			}
 		})
+	}
+	omitted := strings.ReplaceAll(guideDefinition, "guide/lamps.md", "instructor.md")
+	if bundle, err := resolveActivity(ctx, r, binding, pin, []byte(omitted)); err != errInstructionPermission || bundle != nil {
+		t.Fatal("omitted instruction admitted as reference or wrong rejection", err)
 	}
 	r.Limits.Output = len(data) - 1
 	if bundle, err := readActivityBundle(ctx, r, binding); err == nil || bundle != nil {
