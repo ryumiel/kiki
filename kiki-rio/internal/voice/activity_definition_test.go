@@ -58,16 +58,18 @@ func TestActivityDefinition(t *testing.T) {
 		t.Fatal("new definition", err)
 	}
 	for name, bad := range map[string]string{
-		"syntax":         "instructions: [",
-		"tool":           guideDefinition + "tools: [activate]\n",
-		"activity":       guideDefinition + "activity: another\n",
-		"extra document": guideDefinition + "---\n" + guideDefinition,
-		"unsupported":    guideDefinition + "voices: {coach: missing}\nannouncement_role: coach\n",
-		"announcement":   guideDefinition + "voices: {coach: instructor}\nannouncement_role: other\n",
-		"missing":        strings.ReplaceAll(guideDefinition, "lamps.md", "missing.md"),
-		"excluded":       strings.ReplaceAll(guideDefinition, "guide/lamps.md", "instructor.md"),
-		"role":           strings.ReplaceAll(guideDefinition, "instructor}", "assistant}"),
-		"escape":         strings.ReplaceAll(guideDefinition, "guide/", "../"),
+		"blank instruction": strings.Replace(guideDefinition, "references:", "  -\nreferences:", 1),
+		"null reference":    strings.Replace(guideDefinition, "lamps.md]", "lamps.md, null]", 1),
+		"syntax":            "instructions: [",
+		"tool":              guideDefinition + "tools: [activate]\n",
+		"activity":          guideDefinition + "activity: another\n",
+		"extra document":    guideDefinition + "---\n" + guideDefinition,
+		"unsupported":       guideDefinition + "voices: {coach: missing}\nannouncement_role: coach\n",
+		"announcement":      guideDefinition + "voices: {coach: instructor}\nannouncement_role: other\n",
+		"missing":           strings.ReplaceAll(guideDefinition, "lamps.md", "missing.md"),
+		"excluded":          strings.ReplaceAll(guideDefinition, "guide/lamps.md", "instructor.md"),
+		"role":              strings.ReplaceAll(guideDefinition, "instructor}", "assistant}"),
+		"escape":            strings.ReplaceAll(guideDefinition, "guide/", "../"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if bundle, err := resolveActivity(ctx, r, binding, pin, []byte(bad)); err == nil || bundle != nil {

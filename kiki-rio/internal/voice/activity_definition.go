@@ -23,8 +23,9 @@ type conversationOutput struct {
 }
 
 type conversationDefinition struct {
-	Instructions []struct{ Path, Role string }
-	References   []string
+	// Keep null sequence entries visible so a blank item fails the whole read.
+	Instructions []*struct{ Path, Role string }
+	References   []*string
 	Output       conversationOutput `yaml:",inline"`
 }
 
@@ -89,13 +90,23 @@ func resolveActivity(ctx context.Context, r *memory.Registry, binding definition
 	}
 	var refs []instructionRef
 	for _, entry := range def.Instructions {
+		if entry == nil {
+			return nil, errInstructionRead
+		}
 		ref := instructionRef{Source: binding.source, Path: entry.Path, Role: entry.Role}
 		if !slices.Contains(binding.designations, ref) || !r.Excluded(ref.Source, ref.Path) {
 			return nil, errInstructionPermission
 		}
 		refs = append(refs, ref)
 	}
-	return readConversationDocuments(ctx, r, binding.scope, pin, refs, def.References, def.Output, r.Limits.Output-len(data))
+	var paths []string
+	for _, path := range def.References {
+		if path == nil {
+			return nil, errInstructionRead
+		}
+		paths = append(paths, *path)
+	}
+	return readConversationDocuments(ctx, r, binding.scope, pin, refs, paths, def.Output, r.Limits.Output-len(data))
 }
 
 func readConversationDocuments(ctx context.Context, r *memory.Registry, scope string, pin memory.Reference, refs []instructionRef, paths []string, output conversationOutput, remaining int) (*conversationBundle, error) {
