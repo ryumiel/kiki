@@ -468,10 +468,26 @@ func insideFeedback(dir string) bool {
 }
 
 func (s *Source) document(ctx context.Context, path, rev string, limit int) ([]byte, string, error) {
-	if !s.permits(path) || limit < 1 || ctx.Err() != nil {
+	if !s.permits(path) {
 		return nil, "", errMemory
 	}
-	if rev == "" {
+	return s.regularBlob(ctx, path, rev, limit)
+}
+
+// ActivityDefinition is a separate, explicit read. It never supplies a
+// document handle to search, citation or maintenance.
+func (ref Reference) ActivityDefinition(ctx context.Context, path string, limit int) ([]byte, error) {
+	s := ref.source
+	if s == nil || s.Kind != "git" || !s.AllowInstructions || !ref.Valid() ||
+		!sources.ValidPath(path) || filepath.Base(path) != "activity.yaml" {
+		return nil, errMemory
+	}
+	b, _, err := s.regularBlob(ctx, path, ref.revision, limit)
+	return b, err
+}
+
+func (s *Source) regularBlob(ctx context.Context, path, rev string, limit int) ([]byte, string, error) {
+	if rev == "" || limit < 1 || ctx.Err() != nil {
 		return nil, "", errMemory
 	}
 	entry, err := s.git(ctx, 32768, "ls-tree", "-z", rev, "--", path)
