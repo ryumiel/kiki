@@ -30,6 +30,7 @@ func newPrimaryScript(t *testing.T) *primaryScript {
 }
 
 type scriptedPrimaryTurn struct {
+	noRadio  bool
 	cancel   context.CancelFunc
 	reply    *activityReply
 	response object
@@ -96,6 +97,7 @@ func (f *primaryScript) start(text string, memory bool) *scriptedPrimaryTurn {
 	f.message("user", text)
 	create := f.wsCommand("response.create")
 	response := create["response"].(object)
+	q.noRadio = strings.Contains(response["instructions"].(string), noRadioHistory)
 	_, explicit := response["input"]
 	tools := response["tools"].([]any)
 	if explicit || response["conversation"] != "none" || response["tool_choice"] != "required" ||
@@ -437,12 +439,25 @@ func TestTrainingPrimaryConnectionFailure(t *testing.T) {
 	f := newPrimaryScript(t)
 	old, g := f.line("first request", "tower", "Old output", false)
 	q := f.start("second request", false)
+	if !q.noRadio {
+		t.Fatal("unpublished radio line counted as history")
+	}
+	f.finish(q, primaryCall("final_line", `{"speaker_role":"instructor","line":"Try again."}`))
+	f.line("ready now", "tower", sampleClearance, true)
+	q = f.start("repeat please", false)
+	if q.noRadio {
+		t.Fatal("lost published radio line")
+	}
 	f.wire.CloseNow()
 	if <-q.done != nil {
 		t.Fatal("decision after connection failure")
 	}
 	f.wire = nil
-	f.line("fresh request", "instructor", "Fresh output", true)
+	q = f.start("fresh request", false)
+	if !q.noRadio {
+		t.Fatal("radio context survived connection loss")
+	}
+	f.finish(q, primaryCall("final_line", `{"speaker_role":"instructor","line":"Fresh output"}`))
 	if f.published(old, g, "Old output") || f.upgradeCount.Load() != 2 {
 		t.Fatal("retired connection reused")
 	}
