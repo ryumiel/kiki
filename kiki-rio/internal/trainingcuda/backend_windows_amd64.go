@@ -82,6 +82,17 @@ const (
 
 var nativeActive atomic.Bool
 
+// nativeActive serializes initialization and every subsequent user. Keep the
+// ORT environment and its dependencies loaded until process exit: the CUDA
+// provider has thread-local caches and Go workers can outlive many sessions.
+// A role owns its session, never the process-wide provider stack.
+var processRuntime struct {
+	dir  string
+	dlls dllRefs
+}
+
+type dllRefs []C.HMODULE
+
 // Config identifies explicitly provisioned, trusted local directories.
 type Config struct {
 	Instructor bool   // Select the pinned af_heart voice instead of Tower.
@@ -97,9 +108,8 @@ type Backend struct {
 	lifetime   context.Context
 	cancel     context.CancelFunc
 	ownsNative bool
-	dlls       []C.HMODULE
+	dlls       dllRefs
 	espeak     bool
-	ort        bool
 	session    *ort.DynamicAdvancedSession
 	pipeline   voicePipeline
 }
@@ -130,13 +140,13 @@ func open(cfg Config, profile string) (_ *Backend, err error) {
 	if err := b.loadAssets(cfg.AssetDir, cfg.Instructor); err != nil {
 		return nil, fmt.Errorf("Training voice assets: %w", err)
 	}
-	if err := b.loadRuntime(cfg.RuntimeDir); err != nil {
+	if err := ensureRuntime(cfg.RuntimeDir); err != nil {
 		return nil, fmt.Errorf("CUDA initialization: %w", err)
 	}
 	if err := b.openEnglish(cfg.EnglishDir); err != nil {
 		return nil, fmt.Errorf("English initialization: %w", err)
 	}
-	if err := b.openCUDA(filepath.Join(cfg.RuntimeDir, "onnxruntime.dll"), model, cfg.DeviceID, profile); err != nil {
+	if err := b.openCUDA(model, cfg.DeviceID, profile); err != nil {
 		return nil, fmt.Errorf("CUDA initialization: %w", err)
 	}
 	b.pipeline.phonemize = phonemize
@@ -205,7 +215,7 @@ func (b *Backend) loadAssets(dir string, instructor bool) error {
 	return nil
 }
 
-func (b *Backend) loadDLL(path string) (C.HMODULE, error) {
+func (refs *dllRefs) load(path string) (C.HMODULE, error) {
 	name, err := syscall.UTF16FromString(path)
 	if err != nil {
 		return nil, err
@@ -215,11 +225,26 @@ func (b *Backend) loadDLL(path string) (C.HMODULE, error) {
 	if dll == nil {
 		return nil, fmt.Errorf("load %s: %w", filepath.Base(path), syscall.Errno(code))
 	}
-	b.dlls = append(b.dlls, dll)
+	*refs = append(*refs, dll)
 	return dll, nil
 }
 
-func (b *Backend) loadRuntime(dir string) error {
+func (refs *dllRefs) release() {
+	for i := len(*refs) - 1; i >= 0; i-- {
+		C.FreeLibrary((*refs)[i])
+	}
+	*refs = nil
+}
+
+func ensureRuntime(dir string) error {
+	dir = filepath.Clean(dir)
+	if processRuntime.dir != "" {
+		if dir != processRuntime.dir {
+			return errors.New("restart Rio before changing the Training CUDA runtime directory")
+		}
+		return nil
+	}
+	var refs dllRefs
 	// ORT loads its CUDA provider after registering the provider host API.
 	// Preload its local dependencies without loading the provider ahead of ORT.
 	for _, name := range []string{
@@ -228,15 +253,23 @@ func (b *Backend) loadRuntime(dir string) error {
 		"cudnn_heuristic64_9.dll", "cudnn_ops64_9.dll", "cudnn_cnn64_9.dll", "cudnn_adv64_9.dll",
 		"onnxruntime.dll",
 	} {
-		if _, err := b.loadDLL(filepath.Join(dir, name)); err != nil {
+		if _, err := refs.load(filepath.Join(dir, name)); err != nil {
+			refs.release()
 			return err
 		}
 	}
+	ort.SetSharedLibraryPath(filepath.Join(dir, "onnxruntime.dll"))
+	if err := ort.InitializeEnvironment(); err != nil {
+		refs.release()
+		return err
+	}
+	processRuntime.dir = dir
+	processRuntime.dlls = refs
 	return nil
 }
 
 func (b *Backend) openEnglish(dir string) error {
-	dll, err := b.loadDLL(filepath.Join(dir, "espeak-ng.dll"))
+	dll, err := b.dlls.load(filepath.Join(dir, "espeak-ng.dll"))
 	if err != nil {
 		return err
 	}
@@ -306,12 +339,7 @@ func appendPhones(result *strings.Builder, text string) error {
 	return nil
 }
 
-func (b *Backend) openCUDA(library, model string, device int, profile string) error {
-	ort.SetSharedLibraryPath(library)
-	if err := ort.InitializeEnvironment(); err != nil {
-		return err
-	}
-	b.ort = true
+func (b *Backend) openCUDA(model string, device int, profile string) error {
 	options, err := ort.NewSessionOptions()
 	if err != nil {
 		return err
@@ -476,18 +504,11 @@ func (b *Backend) Close() {
 		_ = b.session.Destroy()
 		b.session = nil
 	}
-	if b.ort {
-		_ = ort.DestroyEnvironment()
-		b.ort = false
-	}
 	if b.espeak {
 		C.finish_espeak()
 		b.espeak = false
 	}
-	for i := len(b.dlls) - 1; i >= 0; i-- {
-		C.FreeLibrary(b.dlls[i])
-	}
-	b.dlls = nil
+	b.dlls.release()
 	b.ownsNative = false
 	nativeActive.Store(false)
 }

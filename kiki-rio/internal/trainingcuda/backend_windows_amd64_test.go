@@ -11,8 +11,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
+
+	ort "github.com/yalue/onnxruntime_go"
 )
 
 func TestCloseCancelsAndWaitsForActiveSynthesis(t *testing.T) {
@@ -235,6 +239,84 @@ func saveWAV(path string, pcm []int16) error {
 		wav = binary.LittleEndian.AppendUint16(wav, uint16(sample))
 	}
 	return os.WriteFile(path, wav, 0600)
+}
+
+func TestCUDARuntimeLifetime(t *testing.T) {
+	dir := os.Getenv("KIKI_TRAINING_CUDA_QUALIFY")
+	if dir == "" {
+		t.Skip("requires local Training CUDA resources")
+	}
+	cfg := Config{RuntimeDir: filepath.Join(dir, "runtime"), EnglishDir: filepath.Join(dir, "english"), AssetDir: filepath.Join(dir, "assets")}
+	// Query without taking another DLL reference. Check while the lease is
+	// idle; matching addresses across two opens would not exclude reuse.
+	loaded := syscall.NewLazyDLL("kernel32.dll").NewProc("GetModuleHandleW")
+	if !ort.IsInitialized() {
+		// Exercise rollback after the first preload, before ORT takes ownership.
+		partial := cfg
+		partial.RuntimeDir = t.TempDir()
+		const first = "cudart64_12.dll"
+		data, err := os.ReadFile(filepath.Join(cfg.RuntimeDir, first))
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyPath := filepath.Join(partial.RuntimeDir, first)
+		if err := os.WriteFile(copyPath, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		failed, err := Open(partial)
+		if failed != nil {
+			failed.Close()
+			t.Fatal("opened incomplete runtime")
+		}
+		if err == nil || !strings.Contains(err.Error(), "cublas64_12.dll") || nativeActive.Load() || processRuntime.dir != "" || ort.IsInitialized() {
+			t.Fatalf("partial runtime did not roll back: %v", err)
+		}
+		path, err := syscall.UTF16PtrFromString(copyPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h, _, _ := loaded.Call(uintptr(unsafe.Pointer(path))); h != 0 {
+			t.Fatal("partial preload still resident")
+		}
+		t.Log("partial preload rolled back before first successful open")
+	}
+	for i, instructor := range []bool{true, false, false, true} {
+		cfg.Instructor = instructor
+		b, err := Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pcm, err := b.Synthesize(t.Context(), "Runway Three One Left. Call the tower.", false)
+		b.Close()
+		if err != nil || !slices.ContainsFunc(pcm, func(s int16) bool { return s != 0 }) {
+			t.Fatalf("turn %d: invalid synthesis: %v", i, err)
+		}
+		if b.session != nil || b.espeak || len(b.dlls) != 0 || nativeActive.Load() || !ort.IsInitialized() {
+			t.Fatalf("turn %d: expected retired role and live runtime", i)
+		}
+		for _, name := range []string{"onnxruntime.dll", "onnxruntime_providers_shared.dll", "onnxruntime_providers_cuda.dll"} {
+			path, err := syscall.UTF16PtrFromString(filepath.Join(cfg.RuntimeDir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h, _, _ := loaded.Call(uintptr(unsafe.Pointer(path))); h == 0 {
+				t.Fatalf("turn %d: %s absent after Close", i, name)
+			}
+		}
+		t.Logf("turn %d: session closed; ORT and both providers resident", i)
+		if i == 0 {
+			other := cfg
+			other.RuntimeDir = t.TempDir()
+			failed, err := Open(other)
+			if failed != nil {
+				failed.Close()
+				t.Fatal("accepted a different runtime directory")
+			}
+			if err == nil || !strings.Contains(err.Error(), "restart Rio") || nativeActive.Load() {
+				t.Fatalf("runtime change did not fail closed and release lease: %v", err)
+			}
+		}
+	}
 }
 
 func TestCUDAInferenceRetirement(t *testing.T) {
