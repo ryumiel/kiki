@@ -34,10 +34,11 @@ type activityReference struct {
 }
 
 type conversationBundle struct {
-	guidance   *instructionSet
-	references []activityReference
-	output     conversationOutput
-	revision   string
+	legacyLesson bool
+	guidance     *instructionSet
+	references   []activityReference
+	output       conversationOutput
+	revision     string
 }
 
 var outputRole = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)

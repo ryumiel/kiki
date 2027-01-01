@@ -6,7 +6,7 @@ dest=${1:?expected distribution directory}
 stage=$(mktemp -d "$dest/.fallon-XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/fallon/lessons/intro" "$stage/fallon/assessment"
-guides=(curriculum.md common.md instructor.md lessons/intro/guidance.md assessment/rubric.md)
+guides=(activity.yaml curriculum.md common.md instructor.md lessons/intro/guidance.md assessment/rubric.md)
 for file in "${guides[@]}"; do
   cp "$rio/training/fallon/$file" "$stage/fallon/$file"
 done

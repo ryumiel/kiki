@@ -31,7 +31,6 @@ func newPrimaryScript(t *testing.T) *primaryScript {
 
 type scriptedPrimaryTurn struct {
 	lineSchema object
-	noRadio    bool
 	cancel     context.CancelFunc
 	reply      *activityReply
 	response   object
@@ -51,6 +50,12 @@ func (f *primaryScript) connect() {
 func (f *primaryScript) message(role, text string) {
 	f.t.Helper()
 	f.receiveMessage(role, text)()
+}
+
+func (f *primaryScript) assistant(role, text string) {
+	f.t.Helper()
+	body, _ := json.Marshal(lessonResult(role, text))
+	f.message("assistant", string(body))
 }
 
 func (f *primaryScript) receiveMessage(role, text string) func() {
@@ -85,7 +90,7 @@ func (f *primaryScript) start(text string, memory bool) *scriptedPrimaryTurn {
 	}
 	go func() {
 		d, err := f.decide(clientActivityJob{local: r}.sourceContext(ctx), trainingInput{
-			instructions: "pinned-guide", curriculum: "reference-index", material: "reference-facts",
+			instructions: "pinned-guide", referenceData: `[{"path":"reference-index","text":"reference-facts"}]`,
 		}, def, text)
 		if (err == nil) != (d != nil) {
 			f.t.Error("decision and error disagree")
@@ -98,7 +103,6 @@ func (f *primaryScript) start(text string, memory bool) *scriptedPrimaryTurn {
 	f.message("user", text)
 	create := f.wsCommand("response.create")
 	response := create["response"].(object)
-	q.noRadio = strings.Contains(response["instructions"].(string), noRadioHistory)
 	_, explicit := response["input"]
 	tools := response["tools"].([]any)
 	q.lineSchema = tools[0].(object)["parameters"].(object)
@@ -113,7 +117,7 @@ func (f *primaryScript) start(text string, memory bool) *scriptedPrimaryTurn {
 		}
 	}
 	raw, _ := json.Marshal(create)
-	for _, private := range []string{text, "private-query", "raw-result", "never-published"} {
+	for _, private := range []string{text, "private-query", "raw-result", "never-published", "Old output", sampleClearance, noRadioHistory} {
 		if strings.Contains(string(raw), private) {
 			f.t.Fatalf("unexpected explicit input %q: %s", private, raw)
 		}
@@ -216,11 +220,12 @@ func TestTrainingPrimaryItemCompletion(t *testing.T) {
 				t.Fatal("matching conversation completion lost the response")
 			}
 			g := q.output()
+			g.activityOutput.role = "tower"
 			const line = "Fly heading zero four zero."
 			if !d.accept(g, line) || !f.published(d, g, line) {
 				t.Fatal("missing publication")
 			}
-			f.message("assistant", line)
+			f.assistant("tower", line)
 			f.line("Why?", "instructor", "For separation.", true)
 			if f.upgradeCount.Load() != 1 || len(f.history) != 4 {
 				t.Fatal("lost history or repeated output")
@@ -300,7 +305,7 @@ func TestTrainingPrimaryCancelledItemCompletion(t *testing.T) {
 }
 
 func (q *scriptedPrimaryTurn) output() *generation {
-	return &generation{activityOutput: &clientActivityOutput{local: q.reply}}
+	return &generation{activityOutput: &clientActivityOutput{local: q.reply, role: "instructor"}}
 }
 
 func (f *primaryScript) line(input, role, line string, publish bool) (*primaryDecision, *generation) {
@@ -309,6 +314,7 @@ func (f *primaryScript) line(input, role, line string, publish bool) (*primaryDe
 	args, _ := json.Marshal(object{"speaker_role": role, "line": line})
 	d := f.finish(q, primaryCall("final_line", string(args)))
 	g := q.output()
+	g.activityOutput.role = role
 	if d == nil || d.result["speaker_role"] != role || d.result["line"] != line ||
 		d.accept(&generation{}, line) || !d.accept(g, line) || d.accept(g, line) {
 		f.t.Fatal("failed to reserve a single matching output")
@@ -317,7 +323,7 @@ func (f *primaryScript) line(input, role, line string, publish bool) (*primaryDe
 		if f.published(d, q.output(), line) || f.published(d, g, "wrong text") || !f.published(d, g, line) || f.published(d, g, line) {
 			f.t.Fatal("publication identity or single-use check failed")
 		}
-		f.message("assistant", line)
+		f.assistant(role, line)
 	}
 	return d, g
 }
@@ -329,9 +335,9 @@ func TestTrainingPrimaryPublicHistory(t *testing.T) {
 	f.line("why that heading?", "instructor", "It keeps traffic separated", true)
 	f.line("heading two seven zero", "tower", "Readback correct", true)
 	if !slices.Equal(f.history, []string{
-		"user:request clearance", "assistant:Fly heading 270",
-		"user:why that heading?", "assistant:It keeps traffic separated",
-		"user:heading two seven zero", "assistant:Readback correct",
+		"user:request clearance", `assistant:{"line":"Fly heading 270","speaker_role":"tower"}`,
+		"user:why that heading?", `assistant:{"line":"It keeps traffic separated","speaker_role":"instructor"}`,
+		"user:heading two seven zero", `assistant:{"line":"Readback correct","speaker_role":"tower"}`,
 	}) {
 		t.Fatal(f.history)
 	}
@@ -348,7 +354,7 @@ func TestTrainingPrimaryPublicHistory(t *testing.T) {
 	if !d.accept(output, "Found one note") || !f.published(d, output, "Found one note") {
 		t.Fatal("missing announcement")
 	}
-	f.message("assistant", "Found one note")
+	f.assistant("instructor", "Found one note")
 	f.line("resume radio", "tower", "Go ahead", true)
 	if f.upgradeCount.Load() != 1 || len(f.history) != 11 {
 		t.Fatal("session reset or private output persisted", f.history)
@@ -486,13 +492,13 @@ func TestTrainingPrimaryConnectionFailure(t *testing.T) {
 	f := newPrimaryScript(t)
 	old, g := f.line("first request", "tower", "Old output", false)
 	q := f.start("second request", false)
-	if !q.noRadio {
+	if len(f.history) != 2 {
 		t.Fatal("unpublished radio line counted as history")
 	}
 	f.finish(q, primaryCall("final_line", `{"speaker_role":"instructor","line":"Try again."}`))
 	f.line("ready now", "tower", sampleClearance, true)
 	q = f.start("repeat please", false)
-	if q.noRadio {
+	if len(f.history) != 5 {
 		t.Fatal("lost published radio line")
 	}
 	f.wire.CloseNow()
@@ -500,8 +506,9 @@ func TestTrainingPrimaryConnectionFailure(t *testing.T) {
 		t.Fatal("decision after connection failure")
 	}
 	f.wire = nil
+	f.history = nil
 	q = f.start("fresh request", false)
-	if !q.noRadio {
+	if !slices.Equal(f.history, []string{"user:fresh request"}) {
 		t.Fatal("radio context survived connection loss")
 	}
 	f.finish(q, primaryCall("final_line", `{"speaker_role":"instructor","line":"Fresh output"}`))
@@ -535,7 +542,7 @@ func TestTrainingPrimarySyncedAnnouncement(t *testing.T) {
 	if d == nil || !d.accept(g, "Red bench.") || !f.published(d, g, "Red bench.") {
 		t.Fatal("missing announcement")
 	}
-	f.message("assistant", "Red bench.")
+	f.assistant("instructor", "Red bench.")
 	unchanged, _ := f.line("repeat that", "instructor", "Red bench.", false)
 	if unchanged.history == nil || f.upgradeCount.Load() != 1 {
 		t.Fatal("dropped current history")
@@ -575,7 +582,7 @@ func TestTrainingPrimaryWithdrawnAnnouncement(t *testing.T) {
 	if d == nil || !d.accept(g, "Found it.") || !f.published(d, g, "Found it.") {
 		t.Fatal("announcement missing")
 	}
-	f.message("assistant", "Found it.")
+	f.assistant("instructor", "Found it.")
 	next, _ := f.line("repeat that", "instructor", "Found it.", false)
 	if next.history == nil || !next.history.valid() || next.history.targets.Load() != nil {
 		t.Fatal("wrong history scope")

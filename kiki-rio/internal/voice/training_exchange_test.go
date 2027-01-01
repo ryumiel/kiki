@@ -264,7 +264,7 @@ func exerciseTrainingProduct(t *testing.T, standalone, taxi bool) {
 			// The next provider message must be the new user request.
 			continue
 		}
-		agent.message("assistant", step.line)
+		agent.assistant(step.role, step.line)
 		p.untilWithout("output_audio", nil, "client_activity_fact")
 		done := p.until("output_done", nil)
 		if i == 3 {

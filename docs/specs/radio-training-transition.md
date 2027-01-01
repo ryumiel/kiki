@@ -48,7 +48,7 @@ explicit conversation restart discards the exercise. Keep the
 
 ## Lesson inputs and review
 
-Review and commit the [six files](../../kiki-rio/README.md#local-fallon-materials)
+Review and commit the [complete bundle](../../kiki-rio/README.md#local-fallon-materials)
 together in an existing Git Secondary. Keep the existing instructor and
 evaluator grants. The Primary Agent receives the four approved instruction
 documents and two reference documents. Neither ordinary lookup nor a Memory

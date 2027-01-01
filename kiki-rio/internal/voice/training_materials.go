@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
@@ -24,14 +25,19 @@ type conversationLoader func(context.Context, *memory.Registry) (*conversationBu
 
 // Kiki's six-file binding remains the product entry until the bundle cutover.
 func loadTrainingConversation(ctx context.Context, r *memory.Registry) (*conversationBundle, error) {
-	return loadConfiguredConversation(ctx, r, "training", fallonInstructions(),
+	bundle, err := loadConfiguredConversation(ctx, r, "training", fallonInstructions(),
 		[]string{"curriculum.md", "lessons/intro/material.md"},
 		conversationOutput{Voices: map[string]string{"instructor": "instructor", "tower": "tower"}, Announcement: "instructor"})
+	if err == nil {
+		bundle.legacyLesson = true
+	}
+	return bundle, err
 }
 
 // The service loop owns the lesson. Pending consumers inherit its context,
 // never the registry or another recipient's instructions.
 type trainingMaterials struct {
+	legacyLesson         bool
 	selectionRevision    uint64
 	exercise             training.Exercise
 	session              trainingSession
@@ -54,6 +60,7 @@ func (s *voiceService) currentExercise(l *trainingMaterials) bool {
 }
 
 type trainingInput struct {
+	referenceData        string
 	curriculum, material string
 	instructions         string
 }
@@ -97,9 +104,9 @@ func (s *voiceService) startOwnedConversation(parent context.Context) (*training
 		bundle.revision == "" || len(bundle.references) == 0 || !bundle.output.valid() {
 		return nil, errInstructionRead
 	}
-	lesson := &trainingMaterials{references: bundle.references, output: bundle.output}
+	lesson := &trainingMaterials{references: bundle.references, output: bundle.output, legacyLesson: bundle.legacyLesson}
 	// Preserve the existing model input until configured references take over.
-	if len(bundle.references) == 2 {
+	if bundle.legacyLesson {
 		lesson.curriculum, lesson.material = bundle.references[0].Text, bundle.references[1].Text
 	}
 	lesson.guidance.Store(bundle.guidance)
@@ -140,6 +147,21 @@ func (l *trainingMaterials) input() (trainingInput, error) {
 		return trainingInput{}, err
 	}
 	set := l.guidance.Load()
+	if !l.legacyLesson {
+		data, err := json.Marshal(l.references)
+		if err != nil {
+			return trainingInput{}, err
+		}
+		var instructions string
+		seen := make(map[string]bool)
+		for _, ref := range set.refs {
+			if !seen[ref.Role] {
+				instructions = set.compose(ref.Role, instructions)
+				seen[ref.Role] = true
+			}
+		}
+		return trainingInput{instructions: instructions, referenceData: string(data)}, nil
+	}
 	return trainingInput{material: l.material, curriculum: l.curriculum,
 		instructions: set.compose("evaluator", set.compose("instructor", ""))}, nil
 }
