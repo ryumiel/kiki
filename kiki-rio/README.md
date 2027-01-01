@@ -933,6 +933,18 @@ below. Build with `go build -tags training_cuda ./cmd/kiki-rio` and start
 `kiki-rio.exe -provider openai -pairing-profile training`
 with the [Training provider configuration](#fallon-training).
 
+Rio keeps the first successfully initialized ONNX Runtime environment and
+its CUDA dependencies loaded until process exit. Restart Rio before changing
+the runtime directory or replacing DLLs. Each role still opens and closes
+its own model session and English frontend. This avoids unloading providers
+between turns at the cost of retaining DLL mappings and runtime memory
+while idle. It does not establish the cause of earlier access violations.
+To check provider residency
+between roles, cancellation and recovery, set `KIKI_TRAINING_CUDA_QUALIFY`
+as below and run
+`go test -count=1 -tags training_cuda -v ./internal/trainingcuda -run '^TestCUDA(RuntimeLifetime|InferenceRetirement)$'`.
+Stop all testing on the first access violation. Do not retry.
+
 Create a local qualification directory with the following layout.
 
 | Path | Required contents |
