@@ -17,6 +17,10 @@ func (s *voiceService) beginFallonActivity() bool {
 
 func (s *voiceService) endFallonActivity() { s.endOwnedConversation() }
 
+func radioFixtureOutput() conversationOutput {
+	return conversationOutput{Voices: map[string]string{"instructor": "instructor", "tower": "tower"}, Announcement: "instructor"}
+}
+
 func taxiDocuments() []gitDocument {
 	return []gitDocument{
 		{path: "common.md", text: "Practice taxi instructions with Ground and the instructor."},

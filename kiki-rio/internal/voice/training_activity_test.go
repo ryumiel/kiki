@@ -162,6 +162,7 @@ func (f *lessonFixture) startLesson(card string) {
 	ctx, cancel := context.WithCancelCause(f.ctx)
 	f.t.Cleanup(func() { cancel(context.Canceled) })
 	l := &trainingMaterials{ctx: ctx, cancel: cancel, curriculum: "CURRICULUM", material: card, snapshot: training.Snapshot{Revision: "A"}}
+	l.output = radioFixtureOutput()
 	l.guidance.Store(&instructionSet{text: map[string]string{"evaluator": "RUBRIC_SECRET", "instructor": "COACH_GUIDE"}})
 	f.lessonMaterials = l
 	if !f.beginFallonActivity() || f.beginFallonActivity() {

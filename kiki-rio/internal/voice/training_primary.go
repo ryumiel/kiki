@@ -301,11 +301,7 @@ const noRadioHistory = `There is no prior radio transmission from a controller i
 
 func (p *trainingPrimary) exchange(ioCtx, requestCtx context.Context, in trainingInput, def interaction.Definition) (object, error) {
 	const line = "final_line"
-	tools := []object{{"type": "function", "name": line, "parameters": object{
-		"type": "object", "additionalProperties": false, "required": []string{"speaker_role", "line"},
-		"properties": object{"speaker_role": object{"type": "string", "enum": []string{"instructor", "tower"}},
-			"line": object{"type": "string", "maxLength": 1600}},
-	}}}
+	tools := []object{{"type": "function", "name": line, "parameters": p.lesson.output.lineSchema()}}
 	for _, tool := range def.Tools {
 		name, _ := tool["name"].(string)
 		if _, offered := def.LocalProposals[name]; offered && memoryName(name) && tool["type"] == "function" {
@@ -387,7 +383,7 @@ func (p *trainingPrimary) exchange(ioCtx, requestCtx context.Context, in trainin
 			if err != nil || notified && args != completion {
 				return nil, errPrivateTextTask
 			}
-			return primaryResult(call.Name, args, tools)
+			return p.lesson.output.primaryResult(call.Name, args, tools)
 		}
 		// ConversationItemDone identifies the item, without a response_id.
 		// It can precede or follow response.output_item.done. Only the
@@ -446,16 +442,14 @@ func primaryItemCompletion(raw json.RawMessage, items isolatedItems, name string
 	return args, true
 }
 
-func primaryResult(name, args string, tools []object) (object, error) {
+func (out conversationOutput) primaryResult(name, args string, tools []object) (object, error) {
 	var fields object
 	if !realtimeTranscript(args).hasPairedSurrogates() || !uniqueCapabilityFields([]byte(args)) ||
 		json.Unmarshal([]byte(args), &fields) != nil || fields == nil {
 		return nil, errPrivateTextTask
 	}
 	if name == tools[0]["name"] {
-		role, _ := fields["speaker_role"].(string)
-		_, text := fields["line"].(string)
-		if len(fields) == 2 && text && (role == "instructor" || role == "tower") {
+		if _, valid := out.line(fields); valid {
 			return fields, nil
 		}
 		return nil, errPrivateTextTask
