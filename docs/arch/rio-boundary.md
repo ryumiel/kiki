@@ -681,11 +681,13 @@ final input to the [Primary conversation](../../kiki-rio/internal/voice/training
 The Agent chooses a speaker and line or one offered Memory function. Rio
 checks the complete result before speech or execution. The connection
 receives published assistant text for the matching live exercise and
-reservation. Private function output stays outside model history.
+reservation. A multi-role conversation keeps the speaker role in that
+same history item. Private function output stays outside model history.
 General uses a separate connection. Instructor has its own local voice;
 Ground, Tower and Departure share the radio voice.
 Rio maps the selected
-`flight_training` Activity to the existing `training` source scope.
+`flight_training` Activity to the [pinned definition](../specs/rio-memory-sources.md#explicit-activity-definition)
+in the `fallon` Secondary under the existing `training` source scope.
 The [Memory worker](../../kiki-rio/internal/voice/memory_turn.go) verifies
 citations for local Activity model requests using the same checks as the
 realtime writer. The common voice path carries the result scope through

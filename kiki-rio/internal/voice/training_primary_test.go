@@ -117,7 +117,7 @@ func (f *primaryScript) start(text string, memory bool) *scriptedPrimaryTurn {
 		}
 	}
 	raw, _ := json.Marshal(create)
-	for _, private := range []string{text, "private-query", "raw-result", "never-published", "Old output", sampleClearance, noRadioHistory} {
+	for _, private := range []string{text, "private-query", "raw-result", "never-published", "Old output", sampleClearance, "prior radio transmission"} {
 		if strings.Contains(string(raw), private) {
 			f.t.Fatalf("unexpected explicit input %q: %s", private, raw)
 		}

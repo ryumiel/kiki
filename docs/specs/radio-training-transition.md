@@ -22,7 +22,9 @@ a driven owner for Training. Preserve the [generic owner tests](../../kiki-rio/i
 2. In Fallon practice issue a clearance, omit the heading on readback and
    ask “why?” after the correction. Switch from radio to instructor and
    back on the same connection. Check every published assistant message
-   against the line sent to synthesis. Instructor has its own voice; Ground,
+   against the line sent to synthesis and its actual role. After Ground says
+   “Hold position”, compare identical clearances demonstrated by the instructor
+   and issued by Tower. Instructor has its own voice; Ground,
    Tower and Departure use the shared radio voice.
 3. Interrupt a radio instruction. Ask what it means, then ask for a repeat.
    Supply a distinct line on the new request and check it reaches synthesis.
@@ -53,10 +55,18 @@ together in an existing Git Secondary. Keep the existing instructor and
 evaluator grants. The Primary Agent receives the four approved instruction
 documents and two reference documents. Neither ordinary lookup nor a Memory
 continuation can see private guidance. Use a unique marker to verify this.
-Replace only content with the [taxi fixture](../../kiki-rio/internal/voice/training_fixture_test.go).
-Verify the next exercise uses all six replacements. Inspect the actual
+Before upgrading, install `activity.yaml` with the revised Markdown.
+Try the previous six-file checkout and a malformed definition. Both must
+return `unavailable` without starting practice or changing the selection.
+Replace the bundle with the [taxi fixture](../../kiki-rio/internal/voice/training_fixture_test.go).
+Verify the running exercise keeps its pin and the next Start reads
+`surface.md` on the same build. Inspect the actual
 provider request for injected departure facts, required readback fields,
 grading actions and review tools. Repeat the dialogue with Ground.
+
+Use `TestSingleVoiceGuideHistory` for the equipment guide. Check the
+follow-up uses the same provider conversation, plain assistant text and
+default speech. The guide adds no public selection.
 
 ### Revision and permission cases
 

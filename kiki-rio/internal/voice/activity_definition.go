@@ -34,11 +34,10 @@ type activityReference struct {
 }
 
 type conversationBundle struct {
-	legacyLesson bool
-	guidance     *instructionSet
-	references   []activityReference
-	output       conversationOutput
-	revision     string
+	guidance   *instructionSet
+	references []activityReference
+	output     conversationOutput
+	revision   string
 }
 
 var outputRole = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -62,8 +61,16 @@ func readActivityBundle(parent context.Context, r *memory.Registry, binding defi
 	ctx, cancel := context.WithTimeout(parent, time.Duration(r.Limits.Millis)*time.Millisecond)
 	defer cancel()
 	for _, src := range r.Sources {
-		if src.ID != binding.source || src.Activity != binding.scope || src.Kind != "git" || !src.AllowInstructions {
+		if src.ID != binding.source || src.Activity != binding.scope || src.Kind != "git" || src.Disabled || !src.AllowInstructions {
 			continue
+		}
+		// Every valid definition needs at least one authorized instruction.
+		// Check the selected subset in full after reading the definition.
+		if !slices.ContainsFunc(binding.designations, func(ref instructionRef) bool {
+			approved, _ := r.InstructionSource(binding.scope, ref)
+			return approved == src
+		}) {
+			return nil, errInstructionPermission
 		}
 		pins := r.SnapshotSources(ctx, binding.scope, []*memory.Source{src})
 		pin, ok := pins[src]
@@ -127,12 +134,8 @@ func readConversationDocuments(ctx context.Context, r *memory.Registry, scope st
 	if err != nil {
 		return nil, err
 	}
-	return readConversationReferences(ctx, r, pin, set, paths, output)
-}
-
-func readConversationReferences(ctx context.Context, r *memory.Registry, pin memory.Reference, set *instructionSet, paths []string, output conversationOutput) (*conversationBundle, error) {
 	bundle := &conversationBundle{guidance: set, output: output, revision: pin.Revision()}
-	remaining := set.remaining
+	remaining = set.remaining
 	for _, path := range paths {
 		if r.Excluded(pin.Source().ID, path) {
 			return nil, errInstructionPermission

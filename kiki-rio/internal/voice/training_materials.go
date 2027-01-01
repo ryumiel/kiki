@@ -3,7 +3,6 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/training"
@@ -23,31 +22,26 @@ func fallonInstructions() []instructionRef {
 
 type conversationLoader func(context.Context, *memory.Registry) (*conversationBundle, error)
 
-// Kiki's six-file binding remains the product entry until the bundle cutover.
+// Kiki selects one definition. Its full designation set stays reserved even
+// when the pinned definition selects only some of the approved instructions.
 func loadTrainingConversation(ctx context.Context, r *memory.Registry) (*conversationBundle, error) {
-	bundle, err := loadConfiguredConversation(ctx, r, "training", fallonInstructions(),
-		[]string{"curriculum.md", "lessons/intro/material.md"},
-		conversationOutput{Voices: map[string]string{"instructor": "instructor", "tower": "tower"}, Announcement: "instructor"})
-	if err == nil {
-		bundle.legacyLesson = true
-	}
-	return bundle, err
+	return readActivityBundle(ctx, r, definitionBinding{
+		scope: "training", source: "fallon", path: "activity.yaml", designations: fallonInstructions(),
+	})
 }
 
 // The service loop owns the lesson. Pending consumers inherit its context,
 // never the registry or another recipient's instructions.
 type trainingMaterials struct {
-	legacyLesson         bool
-	selectionRevision    uint64
-	exercise             training.Exercise
-	session              trainingSession
-	snapshot             training.Snapshot
-	ctx                  context.Context
-	cancel               context.CancelCauseFunc
-	guidance             activityInstructions
-	references           []activityReference
-	output               conversationOutput
-	curriculum, material string
+	selectionRevision uint64
+	exercise          training.Exercise
+	session           trainingSession
+	snapshot          training.Snapshot
+	ctx               context.Context
+	cancel            context.CancelCauseFunc
+	guidance          activityInstructions
+	references        []activityReference
+	output            conversationOutput
 }
 
 // Each Start allocates a distinct instance, even for the same pinned version.
@@ -60,35 +54,8 @@ func (s *voiceService) currentExercise(l *trainingMaterials) bool {
 }
 
 type trainingInput struct {
-	referenceData        string
-	curriculum, material string
-	instructions         string
-}
-
-func loadConfiguredConversation(parent context.Context, r *memory.Registry, scope string, refs []instructionRef, paths []string, output conversationOutput) (*conversationBundle, error) {
-	if !r.IsCurrent() || len(refs) == 0 || len(paths) == 0 || !output.valid() {
-		return nil, errInstructionPermission
-	}
-	ctx, cancel := context.WithTimeout(parent, time.Duration(r.Limits.Millis)*time.Millisecond)
-	defer cancel()
-	for _, ref := range refs {
-		if !r.Excluded(ref.Source, ref.Path) {
-			return nil, errInstructionPermission
-		}
-	}
-	set, err := loadInstructions(r, ctx, scope, refs)
-	if err != nil {
-		return nil, err
-	}
-	// Use the loader's exact pin even if sync completes between reads.
-	if len(set.pins) != 1 {
-		return nil, errInstructionRead
-	}
-	var pin memory.Reference
-	for _, p := range set.pins {
-		pin = p
-	}
-	return readConversationReferences(ctx, r, pin, set, paths, output)
+	referenceData string
+	instructions  string
 }
 
 func (s *voiceService) startOwnedConversation(parent context.Context) (*trainingMaterials, error) {
@@ -104,11 +71,7 @@ func (s *voiceService) startOwnedConversation(parent context.Context) (*training
 		bundle.revision == "" || len(bundle.references) == 0 || !bundle.output.valid() {
 		return nil, errInstructionRead
 	}
-	lesson := &trainingMaterials{references: bundle.references, output: bundle.output, legacyLesson: bundle.legacyLesson}
-	// Preserve the existing model input until configured references take over.
-	if bundle.legacyLesson {
-		lesson.curriculum, lesson.material = bundle.references[0].Text, bundle.references[1].Text
-	}
+	lesson := &trainingMaterials{references: bundle.references, output: bundle.output}
 	lesson.guidance.Store(bundle.guidance)
 	lesson.snapshot = training.Snapshot{Revision: bundle.revision}
 	lesson.ctx, lesson.cancel = context.WithCancelCause(parent)
@@ -147,23 +110,19 @@ func (l *trainingMaterials) input() (trainingInput, error) {
 		return trainingInput{}, err
 	}
 	set := l.guidance.Load()
-	if !l.legacyLesson {
-		data, err := json.Marshal(l.references)
-		if err != nil {
-			return trainingInput{}, err
-		}
-		var instructions string
-		seen := make(map[string]bool)
-		for _, ref := range set.refs {
-			if !seen[ref.Role] {
-				instructions = set.compose(ref.Role, instructions)
-				seen[ref.Role] = true
-			}
-		}
-		return trainingInput{instructions: instructions, referenceData: string(data)}, nil
+	data, err := json.Marshal(l.references)
+	if err != nil {
+		return trainingInput{}, err
 	}
-	return trainingInput{material: l.material, curriculum: l.curriculum,
-		instructions: set.compose("evaluator", set.compose("instructor", ""))}, nil
+	var instructions string
+	seen := make(map[string]bool)
+	for _, ref := range set.refs {
+		if !seen[ref.Role] {
+			instructions = set.compose(ref.Role, instructions)
+			seen[ref.Role] = true
+		}
+	}
+	return trainingInput{instructions: instructions, referenceData: string(data)}, nil
 }
 
 func (s *voiceService) endOwnedConversation() {

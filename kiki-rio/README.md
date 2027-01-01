@@ -279,10 +279,12 @@ initial setup. Ordinary read access alone does not reserve private paths.
    `lessons/intro/material.md` and the private
    rubric. Compare them with any existing content before copying them into
    the Secondary root. Preserve the relative paths and reconcile local edits.
-2. Before upgrading to a build that reads `activity.yaml`, commit it and
-   all six revised Markdown files together on the intended local
+2. Before upgrading Rio, commit `activity.yaml` and all six revised
+   Markdown files together on the intended local
    branch using your normal Git workflow. Installation never performs this
    step or grants access. Rio reads only the approved committed revision.
+   Missing or invalid YAML makes Flight Training unavailable. A checkout
+   with only the old six files cannot start practice.
 3. In the registry named by `KIKI_RIO_MEMORY_SOURCES`, configure the source
    as shown below. Use the absolute checkout root and actual local branch.
    Keep other registrations intact. The distribution folder cannot serve

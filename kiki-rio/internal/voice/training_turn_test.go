@@ -14,7 +14,7 @@ type fixtureSession struct{ model clientActivityModel }
 
 func (f fixtureSession) decide(ctx context.Context, in trainingInput, d interaction.Definition, text string) (*primaryDecision, error) {
 	input, _ := json.Marshal(object{"utterance": text, "tools": d.Tools})
-	r, err := f.model(ctx, 0, d.Instructions+in.instructions+in.curriculum+in.material, string(input), nil, nil)
+	r, err := f.model(ctx, 0, d.Instructions+in.instructions+in.referenceData, string(input), nil, nil)
 	reply, _ := ctx.Value(activitySourceKey{}).(*activityReply)
 	return &primaryDecision{result: r, reply: reply}, err
 }

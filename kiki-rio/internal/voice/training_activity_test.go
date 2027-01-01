@@ -32,8 +32,9 @@ func TestOwnedConversationStart(t *testing.T) {
 	g.Check()
 	guide := gitDocument{"guide/explain.md", strings.Repeat("1", 40), "Explain the panel."}
 	data := gitDocument{"panel/lamps.md", strings.Repeat("2", 40), "Amber: check filter."}
+	def := gitDocument{"activity.yaml", strings.Repeat("3", 40), "instructions: [{path: guide/explain.md, role: assistant}]\nreferences: [panel/lamps.md]\n"}
 	load := func(ctx context.Context, r *memory.Registry) (*conversationBundle, error) {
-		return loadConfiguredConversation(ctx, r, "training", refs, []string{data.path}, conversationOutput{})
+		return readActivityBundle(ctx, r, definitionBinding{"training", src.ID, def.path, refs})
 	}
 	s, selector := requestFixture(t)
 	s.activities.selection.End("dcs")
@@ -49,6 +50,7 @@ func TestOwnedConversationStart(t *testing.T) {
 	before := s.activities.selection
 	expect := func() {
 		g.Expect(src.Root, 1, "commit\n", "cat-file", "-t", pin)
+		g.document(src.Root, pin, def)
 		g.document(src.Root, pin, guide)
 	}
 	expect()
@@ -161,10 +163,9 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 func (f *lessonFixture) startLesson(card string) {
 	ctx, cancel := context.WithCancelCause(f.ctx)
 	f.t.Cleanup(func() { cancel(context.Canceled) })
-	l := &trainingMaterials{ctx: ctx, cancel: cancel, curriculum: "CURRICULUM", material: card, snapshot: training.Snapshot{Revision: "A"}}
+	l := &trainingMaterials{ctx: ctx, cancel: cancel, references: []activityReference{{"card.md", card}}, snapshot: training.Snapshot{Revision: "A"}}
 	l.output = radioFixtureOutput()
-	l.legacyLesson = true
-	l.guidance.Store(&instructionSet{text: map[string]string{"evaluator": "RUBRIC_SECRET", "instructor": "COACH_GUIDE"}})
+	l.guidance.Store(&instructionSet{refs: []instructionRef{{Role: "instructor"}, {Role: "evaluator"}}, text: map[string]string{"evaluator": "RUBRIC_SECRET", "instructor": "COACH_GUIDE"}})
 	f.lessonMaterials = l
 	if !f.beginFallonActivity() || f.beginFallonActivity() {
 		f.t.Fatal("start")
@@ -363,7 +364,7 @@ func TestRioTrainingEnd(t *testing.T) {
 func TestRioTrainingExerciseIdentity(t *testing.T) {
 	f := newLessonFixture(t)
 	l := f.lessonMaterials
-	f.startLesson(l.material)
+	f.startLesson(l.references[0].Text)
 	if f.currentExercise(l) || l.ctx.Err() != nil || l.selectionRevision != f.lessonMaterials.selectionRevision {
 		t.Fatal("a matching selection and pin identified a different instance")
 	}
@@ -410,7 +411,7 @@ func TestRioTrainingRestartDuringSynthesis(t *testing.T) {
 	if !f.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{}) {
 		t.Fatal("restart")
 	}
-	f.startLesson(old.material)
+	f.startLesson(old.references[0].Text)
 	if !f.trainingActive() || f.currentExercise(old) || f.lessonMaterials == old ||
 		f.lessonMaterials.selectionRevision == old.selectionRevision || f.lessonMaterials.snapshot != old.snapshot {
 		t.Fatal("restart did not bind a distinct exercise at the same pin")

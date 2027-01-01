@@ -49,7 +49,7 @@ func commitLesson(t *testing.T, src *memory.Source, docs []gitDocument) {
 func lessonDocuments(t *testing.T) []gitDocument {
 	t.Helper()
 	var docs []gitDocument
-	for i, path := range []string{"common.md", "instructor.md", "lessons/intro/guidance.md", "assessment/rubric.md", "curriculum.md", "lessons/intro/material.md"} {
+	for i, path := range []string{"common.md", "instructor.md", "lessons/intro/guidance.md", "assessment/rubric.md", "curriculum.md", "lessons/intro/material.md", "activity.yaml"} {
 		from := filepath.Join("../../training/fallon", path)
 		if path == "lessons/intro/material.md" {
 			from = "../../../docs/specs/radio-training-fallon-departure.md"
@@ -76,6 +76,35 @@ func (l lessonFrontendListener) Accept() (net.Conn, error) {
 	return newSupervisedFrontendConn(l.ctx, c), nil
 }
 
+func TestTrainingDefinitionRequired(t *testing.T) {
+	for name, definition := range map[string]string{
+		"six files only":            "",
+		"malformed":                 "instructions: [",
+		"omitted private reference": "instructions: [{path: common.md, role: instructor}]\nreferences: [instructor.md]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			docs := lessonDocuments(t)[:6]
+			if definition != "" {
+				docs = append(docs, gitDocument{path: "activity.yaml", text: definition})
+			}
+			s, p := requestFixture(t)
+			s.activities.selection.End("dcs")
+			s.config = activityOwnerFixtureConfig()
+			installFixtureSession(&s.config)
+			s.memory = memoryFixture(t, lessonSource(t, docs))
+			before := s.activities.selection
+			revision := strconv.FormatUint(before.Revision, 10)
+			var reply object
+			p.send = func(m object) error { reply = m; return nil }
+			request := object{"op": "start", "activity": ReservedTrainingActivity, "conversation_id": s.shared.ID(), "activity_revision": revision, "request_id": float64(1)}
+			if err := s.handleActivityRequest(p, request); err != nil || reply["type"] != "activity_reply" || reply["result"] != "unavailable" ||
+				reply["activity_revision"] != revision || s.activities.selection != before || s.lessonMaterials != nil {
+				t.Fatal("failed practice start changed selection or hid failure", reply, err)
+			}
+		})
+	}
+}
+
 func TestTrainingProduct(t *testing.T) {
 	for _, mode := range []string{"paired", "standalone"} {
 		for _, lesson := range []string{"departure", "taxi"} {
@@ -87,7 +116,7 @@ func TestTrainingProduct(t *testing.T) {
 func exerciseTrainingProduct(t *testing.T, standalone, taxi bool) {
 	docs := lessonDocuments(t)
 	if taxi {
-		docs = taxiDocuments()
+		docs = taxiDocuments(t)
 	}
 	src := lessonSource(t, docs)
 	primary, _ := changeRepositories(t)
@@ -229,8 +258,11 @@ func exerciseTrainingProduct(t *testing.T, standalone, taxi bool) {
 			t.Fatal("history or tool choice", response)
 		}
 		for _, doc := range docs {
+			if doc.path == "activity.yaml" {
+				continue
+			}
 			marker := strings.TrimSpace(doc.text)
-			if doc.path == "curriculum.md" || doc.path == "lessons/intro/material.md" {
+			if doc.path == "curriculum.md" || doc.path == "lessons/intro/material.md" || doc.path == "surface.md" {
 				quoted, _ := json.Marshal(doc.text)
 				marker = string(quoted)
 			}
@@ -916,7 +948,7 @@ func newTrainingMemoryGit(t *testing.T, intent string) (*memory.Registry, *train
 	for _, doc := range lessonDocuments(t) {
 		g.document(src.Root, lesson, doc)
 	}
-	guide := gitDocument{"guide.md", strings.Repeat("7", 40), "# Station\n\n## Lobby\nordinary\n"}
+	guide := gitDocument{"guide.md", strings.Repeat("8", 40), "# Station\n\n## Lobby\nordinary\n"}
 	note := gitDocument{"memories/nickname.md", strings.Repeat("1", 40), "# Station\n\n## Lobby\nCall me Indigo\n"}
 	// Each turn pins both sources at admission and checks lesson guidance.
 	turns := 1
