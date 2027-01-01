@@ -1,9 +1,21 @@
 package voice
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
+
+// The lifetime fixtures also exercise replacement before selection commits.
+func (s *voiceService) startFallon(ctx context.Context) (*trainingMaterials, error) {
+	return s.startOwnedConversation(ctx)
+}
+
+func (s *voiceService) beginFallonActivity() bool {
+	return s.bindOwnedConversation(s.lessonMaterials)
+}
+
+func (s *voiceService) endFallonActivity() { s.endOwnedConversation() }
 
 func taxiDocuments() []gitDocument {
 	return []gitDocument{

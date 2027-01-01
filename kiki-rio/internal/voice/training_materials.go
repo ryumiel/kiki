@@ -2,9 +2,7 @@ package voice
 
 import (
 	"context"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/training"
@@ -22,6 +20,15 @@ func fallonInstructions() []instructionRef {
 	}
 }
 
+type conversationLoader func(context.Context, *memory.Registry) (*conversationBundle, error)
+
+// Kiki's six-file binding remains the product entry until the bundle cutover.
+func loadTrainingConversation(ctx context.Context, r *memory.Registry) (*conversationBundle, error) {
+	return loadConfiguredConversation(ctx, r, "training", fallonInstructions(),
+		[]string{"curriculum.md", "lessons/intro/material.md"},
+		conversationOutput{Voices: map[string]string{"instructor": "instructor", "tower": "tower"}, Announcement: "instructor"})
+}
+
 // The service loop owns the lesson. Pending consumers inherit its context,
 // never the registry or another recipient's instructions.
 type trainingMaterials struct {
@@ -32,6 +39,8 @@ type trainingMaterials struct {
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
 	guidance             activityInstructions
+	references           []activityReference
+	output               conversationOutput
 	curriculum, material string
 }
 
@@ -49,20 +58,18 @@ type trainingInput struct {
 	instructions         string
 }
 
-func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, error) {
-	r := s.memory
-	if !r.IsCurrent() {
+func loadConfiguredConversation(parent context.Context, r *memory.Registry, scope string, refs []instructionRef, paths []string, output conversationOutput) (*conversationBundle, error) {
+	if !r.IsCurrent() || len(refs) == 0 || len(paths) == 0 || !output.valid() {
 		return nil, errInstructionPermission
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(r.Limits.Millis)*time.Millisecond)
 	defer cancel()
-	refs := fallonInstructions()
 	for _, ref := range refs {
 		if !r.Excluded(ref.Source, ref.Path) {
 			return nil, errInstructionPermission
 		}
 	}
-	set, err := loadInstructions(r, ctx, "training", refs)
+	set, err := loadInstructions(r, ctx, scope, refs)
 	if err != nil {
 		return nil, err
 	}
@@ -74,38 +81,35 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	for _, p := range set.pins {
 		pin = p
 	}
-	remaining := set.remaining
-	read := func(path string) (string, error) {
-		if r.Excluded(pin.Source().ID, path) {
-			return "", errInstructionPermission
-		}
-		b, _, err := pin.Document(ctx, path, remaining)
-		if err != nil || !utf8.Valid(b) || strings.TrimSpace(string(b)) == "" {
-			return "", errInstructionRead
-		}
-		remaining -= len(b)
-		return string(b), nil
+	return readConversationReferences(ctx, r, pin, set, paths, output)
+}
+
+func (s *voiceService) startOwnedConversation(parent context.Context) (*trainingMaterials, error) {
+	load := s.config.conversationLoader
+	if load == nil {
+		load = loadTrainingConversation
 	}
-	curriculum, err := read("curriculum.md")
+	bundle, err := load(parent, s.memory)
 	if err != nil {
 		return nil, err
 	}
-	material, err := read("lessons/intro/material.md")
-	if err != nil {
-		return nil, err
-	}
-	if ctx.Err() != nil || !set.valid() {
+	if parent.Err() != nil || bundle == nil || bundle.guidance == nil || !bundle.guidance.valid() ||
+		bundle.revision == "" || len(bundle.references) == 0 || !bundle.output.valid() {
 		return nil, errInstructionRead
 	}
-	lesson := &trainingMaterials{curriculum: curriculum, material: material}
-	lesson.guidance.Store(set)
-	lesson.snapshot = training.Snapshot{Revision: pin.Revision()}
+	lesson := &trainingMaterials{references: bundle.references, output: bundle.output}
+	// Preserve the existing model input until configured references take over.
+	if len(bundle.references) == 2 {
+		lesson.curriculum, lesson.material = bundle.references[0].Text, bundle.references[1].Text
+	}
+	lesson.guidance.Store(bundle.guidance)
+	lesson.snapshot = training.Snapshot{Revision: bundle.revision}
 	lesson.ctx, lesson.cancel = context.WithCancelCause(parent)
 	if old := s.lessonMaterials; old != nil {
 		// Replacing an active lesson must commit the new Start before
 		// releasing the existing conversation and pinned materials.
 		if s.currentExercise(old) {
-			if !s.bindFallonActivity(lesson) {
+			if !s.bindOwnedConversation(lesson) {
 				s.closeLesson(lesson, errInstructionRead)
 				return nil, errInstructionRead
 			}
@@ -140,7 +144,7 @@ func (l *trainingMaterials) input() (trainingInput, error) {
 		instructions: set.compose("evaluator", set.compose("instructor", ""))}, nil
 }
 
-func (s *voiceService) endFallonActivity() {
+func (s *voiceService) endOwnedConversation() {
 	if l := s.lessonMaterials; l != nil && l.selectionRevision != 0 {
 		s.closeLesson(l, context.Canceled)
 		s.lessonMaterials = nil

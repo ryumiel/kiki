@@ -126,8 +126,12 @@ func readConversationDocuments(ctx context.Context, r *memory.Registry, scope st
 	if err != nil {
 		return nil, err
 	}
+	return readConversationReferences(ctx, r, pin, set, paths, output)
+}
+
+func readConversationReferences(ctx context.Context, r *memory.Registry, pin memory.Reference, set *instructionSet, paths []string, output conversationOutput) (*conversationBundle, error) {
 	bundle := &conversationBundle{guidance: set, output: output, revision: pin.Revision()}
-	remaining = set.remaining
+	remaining := set.remaining
 	for _, path := range paths {
 		if r.Excluded(pin.Source().ID, path) {
 			return nil, errInstructionPermission

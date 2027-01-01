@@ -10,8 +10,92 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
+
+func TestOwnedConversationStart(t *testing.T) {
+	g := newGitRequests(t)
+	src := stationFiles(t, "equipment", "unused")
+	gitDirectory(t, src)
+	refs := []instructionRef{{Source: src.ID, Path: "guide/explain.md", Role: "assistant"}}
+	grantInstructions(t, src, "training", refs...)
+	policy := instructionPolicy
+	policy.StaticDesignations = map[string][]instructionRef{"training": refs}
+	pin := strings.Repeat("a", 40)
+	g.Bind(src.Root, src.Branch)
+	g.Tip(src.Root, src.Branch, pin, 1)
+	reg, err := memory.Open(g.context(), memoryConfig(t, src), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Check()
+	guide := gitDocument{"guide/explain.md", strings.Repeat("1", 40), "Explain the panel."}
+	data := gitDocument{"panel/lamps.md", strings.Repeat("2", 40), "Amber: check filter."}
+	load := func(ctx context.Context, r *memory.Registry) (*conversationBundle, error) {
+		return loadConfiguredConversation(ctx, r, "training", refs, []string{data.path}, conversationOutput{})
+	}
+	s, selector := requestFixture(t)
+	s.activities.selection.End("dcs")
+	s.current, s.operation = nil, nil
+	left, right := net.Pipe()
+	defer right.Close()
+	selector.conn = left
+	s.memory, s.config = reg, activityOwnerFixtureConfig()
+	s.config.conversationLoader = load
+	installFixtureSession(&s.config)
+	start := object{"op": "start", "activity": ReservedTrainingActivity}
+	end := object{"op": "end", "activity": ReservedTrainingActivity}
+	before := s.activities.selection
+	expect := func() {
+		g.Expect(src.Root, 1, "commit\n", "cat-file", "-t", pin)
+		g.document(src.Root, pin, guide)
+	}
+	expect()
+	g.Expect(src.Root, 1, "", "ls-tree", "-z", pin, "--", data.path)
+	if s.applyActivity(selector, start) != "unavailable" || s.activities.selection != before || s.lessonMaterials != nil {
+		t.Fatal("partial selection after missing reference")
+	}
+	g.Check()
+	expect()
+	g.document(src.Root, pin, data)
+	s.config.trainingSession = func(*trainingMaterials) trainingSession { return nil }
+	if s.applyActivity(selector, start) != "unavailable" || s.activities.selection != before || s.lessonMaterials != nil {
+		t.Fatal("selection not restored when session binding failed")
+	}
+	g.Check()
+	installFixtureSession(&s.config)
+	begin := func(p *voiceAttachment) *trainingMaterials {
+		t.Helper()
+		expect()
+		g.document(src.Root, pin, data)
+		if got := s.applyActivity(p, start); got != "ok" {
+			t.Fatal(got)
+		}
+		g.Check()
+		l := s.lessonMaterials
+		if !s.currentExercise(l) || l.session == nil || s.operation != nil || s.activities.client != nil ||
+			l.snapshot.Revision != pin || l.output.Voices != nil || len(l.references) != 1 ||
+			l.references[0] != (activityReference{data.path, data.text}) ||
+			l.guidance.Load().compose("assistant", "") != "\n\n"+guide.text {
+			t.Fatal("wrong binding, voice started, or client ownership installed")
+		}
+		return l
+	}
+	first := begin(selector)
+	s.detach(selector)
+	if !s.currentExercise(first) {
+		t.Fatal("selector disconnect retired the Rio conversation")
+	}
+	if s.applyActivity(nil, end) != "ok" || first.ctx.Err() == nil || s.lessonMaterials != nil {
+		t.Fatal("End retained the running instance")
+	}
+	second := begin(nil)
+	if second == first || first.selectionRevision == second.selectionRevision || s.currentExercise(first) {
+		t.Fatal("same revision reused a retired instance")
+	}
+	s.applyActivity(nil, end)
+}
 
 // Synthetic responses for state tests. Nothing reads these lines from the lesson.
 const sampleClearance = "Gunfighter One One, Navy Fallon Tower, wind 300 at 8 knots. Runway 31 Left, cleared for takeoff. After departure fly 040 and contact Departure on 360.2."
