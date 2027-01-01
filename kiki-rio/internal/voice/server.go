@@ -53,6 +53,7 @@ type serviceConfig struct {
 	requiredActivity          string
 	activityModel             clientActivityModel
 	trainingSession           func(*trainingMaterials) trainingSession
+	conversationLoader        conversationLoader
 	activitySpeech            clientActivitySpeech
 	activityAudio             func(context.Context) (activityAudioSession, error)
 	activityFixtureTranscript func([]byte) string
@@ -638,7 +639,7 @@ func (s *Transport) attachVerified(conn net.Conn) {
 }
 
 func (s *Transport) Stop() {
-	s.endFallonActivity()
+	s.endOwnedConversation()
 	s.clearPendingFrontend()
 	s.listenerErr = s.listener.Close()
 	s.end()

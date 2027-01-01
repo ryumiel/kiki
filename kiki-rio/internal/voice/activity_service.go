@@ -139,11 +139,11 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 			if s.config.mode != "general" || !s.supportsClientActivityOwner() || s.config.trainingSession == nil || s.memory == nil {
 				return "unavailable"
 			}
-			lesson, err := s.startFallon(s.ctx)
+			lesson, err := s.startOwnedConversation(s.ctx)
 			if err != nil {
 				return "unavailable"
 			}
-			if !selection.Start(id, activityCoreBinding{}) || !s.beginFallonActivity() {
+			if !selection.Start(id, activityCoreBinding{}) || !s.bindOwnedConversation(lesson) {
 				*selection = before
 				s.closeLesson(lesson, errInstructionRead)
 				s.lessonMaterials = nil
@@ -251,7 +251,7 @@ func activityStartStatus(r activityStartResult) string {
 
 func (s *voiceService) activitySelectionChanged() {
 	if s.activities.selection.ID != ReservedTrainingActivity {
-		s.endFallonActivity()
+		s.endOwnedConversation()
 	}
 	s.requestScopeChanged()
 	if s.guidance != nil && s.guidance.activity != s.activities.selection.ID {
@@ -290,7 +290,7 @@ func (s *voiceService) revokeActivityEnrollment(enrollment <-chan struct{}) {
 }
 
 func (s *voiceService) resetActivities() {
-	s.endFallonActivity()
+	s.endOwnedConversation()
 	s.maintenance.endActivity()
 	s.expireMemoryActivity()
 	if a := s.activities.client; a != nil && a.cancel != nil {
