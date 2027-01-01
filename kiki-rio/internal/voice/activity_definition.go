@@ -86,7 +86,7 @@ func validDefinitionNode(n *yaml.Node, depth int) bool {
 	}
 	switch n.Kind {
 	case yaml.ScalarNode:
-		return n.ShortTag() == "!!str"
+		return n.ShortTag() == "!!str" && strings.TrimSpace(n.Value) != ""
 	case yaml.DocumentNode, yaml.MappingNode, yaml.SequenceNode:
 		for _, child := range n.Content {
 			if !validDefinitionNode(child, depth+1) {
