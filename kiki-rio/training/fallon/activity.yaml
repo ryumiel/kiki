@@ -1,0 +1,18 @@
+instructions:
+  - path: common.md
+    role: instructor
+  - path: instructor.md
+    role: instructor
+  - path: lessons/intro/guidance.md
+    role: instructor
+  - path: common.md
+    role: evaluator
+  - path: assessment/rubric.md
+    role: evaluator
+references:
+  - curriculum.md
+  - lessons/intro/material.md
+voices:
+  instructor: instructor
+  tower: tower
+announcement_role: instructor

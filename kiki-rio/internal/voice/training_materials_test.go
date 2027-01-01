@@ -126,7 +126,7 @@ func TestTrainingPrimaryPendingRegistration(t *testing.T) {
 				}
 				f.audio()
 				f.heard()
-				agent.message("assistant", "For separation.")
+				agent.assistant("instructor", "For separation.")
 				if len(f.spoken) != 1 || len(agent.history) != 2 || agent.upgradeCount.Load() != 1 {
 					t.Fatal("reply did not resume exactly once")
 				}

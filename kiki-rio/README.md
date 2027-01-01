@@ -259,7 +259,7 @@ device, or physical qualification.
 
 #### Local Fallon materials
 
-The macOS build includes six Markdown files in `fallon-materials/` beside
+The macOS build includes `activity.yaml` and six Markdown files in `fallon-materials/` beside
 the executable. This directory is a copy for review. Installation leaves
 existing materials and operator repositories alone. If the bundled files
 have changed, build into a fresh directory. To inspect just the materials,
@@ -275,10 +275,12 @@ Use an existing [operator-managed Secondary](../docs/tools/kiki-rio-sources.md).
 No separate content download or new checkout is required. Stop Rio during
 initial setup. Ordinary read access alone does not reserve private paths.
 
-1. Review all six files, including `lessons/intro/material.md` and the private
+1. Review all seven files, including the [activity definition](../docs/specs/rio-memory-sources.md#explicit-activity-definition),
+   `lessons/intro/material.md` and the private
    rubric. Compare them with any existing content before copying them into
    the Secondary root. Preserve the relative paths and reconcile local edits.
-2. Review and commit the selected files together on the intended local
+2. Before upgrading to a build that reads `activity.yaml`, commit it and
+   all six revised Markdown files together on the intended local
    branch using your normal Git workflow. Installation never performs this
    step or grants access. Rio reads only the approved committed revision.
 3. In the registry named by `KIKI_RIO_MEMORY_SOURCES`, configure the source
