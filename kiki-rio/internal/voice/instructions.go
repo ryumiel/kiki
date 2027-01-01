@@ -103,6 +103,16 @@ func loadInstructions(r *memory.Registry, parent context.Context, activity strin
 	if !r.IsCurrent() {
 		return nil, errInstructionPermission
 	}
+	return loadPinnedInstructions(r, parent, activity, refs, nil, r.Limits.Output)
+}
+
+func loadPinnedInstructions(r *memory.Registry, parent context.Context, activity string, refs []instructionRef, all memory.Snapshot, remaining int) (*instructionSet, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if !r.IsCurrent() {
+		return nil, errInstructionPermission
+	}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(r.Limits.Millis)*time.Millisecond)
 	defer cancel()
 	var sources []*memory.Source
@@ -117,9 +127,10 @@ func loadInstructions(r *memory.Registry, parent context.Context, activity strin
 			selected[ref.Source] = source
 		}
 	}
-	all := r.SnapshotSources(ctx, activity, sources)
+	if all == nil {
+		all = r.SnapshotSources(ctx, activity, sources)
+	}
 	set := &instructionSet{activity: activity, pins: memory.Snapshot{}, text: map[string]string{}}
-	remaining := r.Limits.Output
 	documents := map[instructionKey]string{}
 	for _, ref := range refs {
 		if slices.Contains(set.refs, ref) {

@@ -110,6 +110,47 @@ Primary, an undesignated Secondary and a designated Secondary. Only the
 last can supply the designated role. Names, folders, embedded commands,
 links and model choices cannot select documents or expand their roles.
 
+### Explicit Activity definition
+
+An Activity binding can select a single `activity.yaml` at a specified
+path in its approved Git Secondary. Rio reads that file and the selected
+Markdown at one pinned commit within the same timeout and result byte
+budget. Missing, empty, invalid or unauthorized inputs fail the whole read.
+The definition cannot register an Activity, enable tools or grant access.
+Ordinary Memory search, reads and citations remain Markdown-only.
+
+Use one YAML document with string keys and string values in its lists
+and mappings. Omit unused fields. Rio rejects nulls and YAML aliases.
+Both lists require at least one entry. Paths start
+at the Secondary root, even when the definition is in a subdirectory.
+Each `instructions` pair must match a designation and operator grant for
+`assistant`, `instructor` or `evaluator`. Entries in `references` supply
+ordinary data. All designated paths remain excluded from that list and
+from lookup, including those omitted from the definition.
+
+For radio practice, map output role names to the existing `instructor`
+or `tower` voice. Use lowercase ASCII letters, digits and underscores
+for names, starting with a letter, up to 64 characters. Set
+`announcement_role` to a key in `voices` for final Memory announcements.
+
+```yaml
+instructions:
+  - {path: instructor.md, role: instructor}
+  - {path: assessment/rubric.md, role: evaluator}
+references: [curriculum.md, lessons/intro/material.md]
+voices: {instructor: instructor, tower: tower}
+announcement_role: instructor
+```
+
+For a single default voice, omit both speech fields. Example with a
+separately designated equipment guide:
+
+```yaml
+instructions:
+  - {path: explain.md, role: assistant}
+references: [equipment/lamps.md]
+```
+
 ### Ordinary lookup and role isolation
 
 A valid designation excludes the **source ID and repository-relative path**
