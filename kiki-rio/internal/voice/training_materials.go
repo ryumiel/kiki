@@ -26,8 +26,8 @@ func fallonInstructions() []instructionRef {
 // never the registry or another recipient's instructions.
 type trainingMaterials struct {
 	selectionRevision    uint64
-	router               *trainingRouter
-	primary              *trainingPrimary
+	exercise             training.Exercise
+	session              trainingSession
 	snapshot             training.Snapshot
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
@@ -103,7 +103,7 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	lesson.ctx, lesson.cancel = context.WithCancelCause(parent)
 	if old := s.lessonMaterials; old != nil {
 		// Replacing an active lesson must commit the new Start before
-		// releasing the current attempt, review and pinned materials.
+		// releasing the existing conversation and pinned materials.
 		if s.currentExercise(old) {
 			if !s.bindFallonActivity(lesson) {
 				s.closeLesson(lesson, errInstructionRead)
@@ -119,10 +119,6 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 
 func (s *voiceService) closeLesson(l *trainingMaterials, reason error) {
 	s.retireActivityModels(&l.guidance)
-	if l.router != nil {
-		l.router.job.Close()
-		l.router = nil
-	}
 	l.guidance.held = nil
 	l.guidance.Load().retire()
 	l.cancel(reason)

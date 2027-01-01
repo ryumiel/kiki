@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// Supply a final line on the same admission as a lesson turn, without a
-// stage decision. Both roles must work even at the initial briefing.
+// Supply a final line on the same admission as a lesson turn.
 func (f *lessonFixture) speakLine(line trainingLine) {
 	f.nextToken++
 	g := f.reserveGeneration(f.nextToken, f.current)

@@ -136,7 +136,7 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 			return "already_selected"
 		}
 		if id == ReservedTrainingActivity {
-			if s.config.mode != "general" || !s.supportsClientActivityOwner() || s.memory == nil {
+			if s.config.mode != "general" || !s.supportsClientActivityOwner() || s.config.trainingSession == nil || s.memory == nil {
 				return "unavailable"
 			}
 			lesson, err := s.startFallon(s.ctx)

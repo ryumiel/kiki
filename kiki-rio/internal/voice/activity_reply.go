@@ -3,7 +3,6 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sync/atomic"
 )
 
@@ -21,6 +20,26 @@ type activityBinding struct {
 }
 
 func (a *activityInstructions) Load() *instructionSet { return a.current.Load().instructionSet }
+
+// Only adapter workers may wait. The service loop installs the replacement
+// binding or cancels the lesson when the original grant cannot be retained.
+func (a *activityInstructions) awaitGrant(ctx context.Context) bool {
+	for ctx.Err() == nil {
+		b := a.current.Load()
+		if b.valid() {
+			return ctx.Err() == nil
+		}
+		if b.retired.Load() || !b.pending() && b == a.current.Load() {
+			return false
+		}
+		select {
+		case <-b.changed:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return false
+}
 
 func (a *activityInstructions) Store(set *instructionSet) {
 	if old := a.current.Swap(&activityBinding{set, make(chan struct{})}); old != nil {
@@ -61,12 +80,10 @@ type activityReply struct {
 	ctx           context.Context
 	guidance      *activityInstructions
 	memory        *memoryScope
-	slow          bool
 	request       *voiceRequest
 	generation    *generation
 	continueModel func(object)
-	afterPlayback func()
-	playback      func(bool)
+	decision      *primaryDecision
 }
 
 func (r *activityReply) admitted() bool {
@@ -75,13 +92,6 @@ func (r *activityReply) admitted() bool {
 
 func (r *activityReply) live() bool {
 	return r.admitted() && r.guidance.Load().valid()
-}
-
-func (r *activityReply) settle(played bool) {
-	if notify := r.playback; notify != nil {
-		r.playback = nil
-		notify(played)
-	}
 }
 
 // A local replacement keeps the Activity revision and connection. Retire
@@ -104,6 +114,7 @@ func (s *voiceService) retireActivityReply(previous *activityInstructions) {
 }
 
 type activityPrompt struct {
+	decide              func(context.Context) (*primaryDecision, error)
 	instructions, input string
 	schema              object
 }
@@ -117,6 +128,7 @@ func (s *voiceService) activityModelRequest(r *activityReply, prompt activityPro
 	}
 	s.activities.localModels[job.modelLease] = r.guidance
 	g.cancelActivitySpeech = job.modelLease.cancel
+	job.decide = prompt.decide
 	s.launchActivityModel(job, prompt.instructions, prompt.input, prompt.schema)
 }
 
@@ -156,6 +168,9 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 		}
 		if next := r.continueModel; next != nil {
 			r.continueModel = nil
+			if job.decision != nil {
+				r.decision = job.decision
+			}
 			next(job.result)
 			return
 		}
@@ -173,12 +188,6 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 		return
 	}
 	if job.err != nil || !validClientActivityOutput(job) {
-		// A failed synthesis never supplied playback to interrupt. Retire
-		// its receipt callback before the common failure path cancels the
-		// request. A revoked or unclaimed dispatch still follows cancellation.
-		if job.audioGen.createDispatch.started() && !errors.Is(job.err, context.Canceled) {
-			r.playback = nil
-		}
 		s.failActivityReply(r)
 		return
 	}
@@ -193,11 +202,14 @@ func (s *voiceService) speakActivityReply(r *activityReply, text, role string) {
 		s.failActivityReply(r)
 		return
 	}
-	s.launchClientActivitySpeech(job, text, r.slow)
+	if r.decision != nil && !r.decision.accept(job.audioGen, text) {
+		s.failActivityReply(r)
+		return
+	}
+	s.launchClientActivitySpeech(job, text, false)
 }
 
 func (s *voiceService) failActivityReply(r *activityReply) {
-	r.settle(false)
 	if s.activeRequest != r.request {
 		return
 	}
@@ -213,17 +225,8 @@ func (s *voiceService) failActivityReply(r *activityReply) {
 // A later capture can cancel the request, but cannot undo that playback.
 func (s *voiceService) settleActivityReply(r *activityReply) {
 	if !s.ownsAdmission(r.request, r.request.origin) {
-		r.settle(false)
 		return
 	}
-	if notify := r.playback; notify != nil {
-		r.playback = nil
-		s.applyVerifiedPlayback(r, notify)
-	}
-}
-
-func (s *voiceService) applyVerifiedPlayback(r *activityReply, notify func(bool)) {
-	if s.acceptActivityResult(r, func() { s.applyVerifiedPlayback(r, notify) }) {
-		notify(true)
-	}
+	// A receipt can reveal a withdrawn source even after synthesis.
+	s.acceptActivityResult(r, func() {})
 }

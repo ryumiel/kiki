@@ -18,7 +18,7 @@ type activityMemory struct {
 	evidence              []object
 	registry              *calls.Registry
 	request, announcement string
-	resume, independent   func()
+	resume                func()
 }
 
 func newActivityMemory(s *voiceService, r *activityReply) *activityMemory {
@@ -64,17 +64,6 @@ func (x *activityMemory) proposal(result object, def interaction.Definition) (*c
 	return call, x.registry.Register(g.token, id, call, false)
 }
 
-// A failed lookup may discard its own output without cancelling an
-// independent part of the same request. Mutations retain their normal
-// receipt and operation lifetime.
-func (x *activityMemory) resumeIndependent(name string) bool {
-	if x == nil || x.independent == nil || !memoryRead(name) {
-		return false
-	}
-	x.independent()
-	return true
-}
-
 func (x *activityMemory) memoryResult(s *voiceService, e memoryCompletion) {
 	g, m := e.generation, e.turn
 	r := x.reply
@@ -98,11 +87,7 @@ For a further call supply tool and JSON arguments as strings with an empty line.
 		x.evidence = append(x.evidence, e.result)
 	}
 	r.continueModel = func(result object) {
-		fail := func() {
-			if !x.resumeIndependent(e.call.Name) {
-				s.failActivityReply(r)
-			}
-		}
+		fail := func() { s.failActivityReply(r) }
 		if !m.scope.valid() {
 			fail()
 			return

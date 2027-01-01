@@ -1880,7 +1880,7 @@ A driven registration for this identifier returns `unavailable`. Voice Start
 remains separate. A profile requiring Training rejects voice Start until
 the lesson exists. The selected device sends normal input and playback
 frames. A device switch retires delivery and preserves the lesson.
-Send `end` for the current Activity revision to discard progress.
+Send `end` for the current Activity revision to retire the exercise and return to General.
 
 ## Provider and client migration requirements
 

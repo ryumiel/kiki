@@ -116,7 +116,7 @@ references through the [shared relay](../ipc/rio-voice-v4.md#dcs-core-relay).
 | Decision | Owner and boundary |
 | --- | --- |
 | Admit a source | The operator explicitly allows a Git Secondary. Rio excludes the designated source ID and document path from ordinary Memory lookup. Other registrations retain their own grants. |
-| Select and load | The authorized Activity definition supplies source ID, path, role and replacement point. Rio validates the complete pinned set or refuses entry. Training owns lesson and evaluator policy. |
+| Select and load | The authorized Activity definition supplies source ID, path, role and replacement point. Rio validates the complete pinned set or refuses entry. Kiki supplies lesson facts and coaching guidance. |
 | Assemble a request | Rio preserves common policy and the admitted definition, adds only the role's guidance in declared order and keeps Activity context, observations and ordinary references as data. Provider adapters preserve that separation on continuations. |
 | Authorize an effect | Rio still checks the current user request, Activity and capabilities. Guidance can shape style and teaching. It cannot select Activities, grant access, expose or run tools, authorize Memory changes or Git transfers, finalize grades or advance stages. |
 | Retire a scope | Rio stops pending delivery and uses the existing termination path on withdrawal. Ending DCS discards its condition watches and unspoken alerts. Timers retain their own lifetime. Activity end alone does not end a mission or Rio voice job. |
@@ -140,7 +140,7 @@ offers authorized at that stage.
 | General conversation and application tools | The [native Frontend](../../crates/kiki-desktop/src/client_base_definition.rs) publishes tool bindings and the output profile with empty instructions. Rio validates primitive bindings and captures the admitted revision. |
 | Flight notes | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Rio schedules scoped notices. |
 | Mission reminders | [Rio](../../kiki-rio/internal/voice/mission_timers.go) owns the deadline, cancellation and pending speech. Integration authorizes start and cancel through the verified Core write gate. |
-| Training composition | The [Rio Training Activity](../../kiki-rio/internal/voice/training_activity.go) owns role inputs, scene and progression. Rio runs model tasks, speech synthesis and playback receipt validation. |
+| Training composition | The [Rio Training Activity](../../kiki-rio/internal/voice/training_activity.go) binds the pinned materials and Primary conversation to an exercise. Rio runs model tasks, speech synthesis and playback receipt validation. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 | Response and playback | Rio queues output completion when the provider terminal and audio part completion agree. The attachment retains delivery state through playback so an interruption can correct history at the confirmed offset. The [response and delivery transitions](../../kiki-rio/internal/voice/response_progress.go) run in the existing service loop. |
 
@@ -579,13 +579,13 @@ re-enrollment with identical names. No local read exception is introduced
 by this transition. [#1249](https://github.com/ryumiel/kiki/issues/1249)
 owns that review.
 
-For a mixed utterance, admit one request. Route the model's distinct
+Where mixed utterances are supported, admit one request. Route the model's distinct
 Memory and Activity intents separately and report each outcome once.
 Memory receives the explicit operation, target, origin and Activity,
 checks source permissions and never branches on Activity names. Under
 [#1278](https://github.com/ryumiel/kiki/issues/1278), Primary is readable
 across Activities and Secondary retains its registered scope. A failed
-save cannot replay Activity input. Training owns grading and progression.
+save cannot replay Activity input. Training accepts standalone Memory requests.
 The Rio job retains the lesson across device changes without personal identity.
 
 For [Activity instructions](https://github.com/ryumiel/kiki/issues/1252),
@@ -676,36 +676,36 @@ execution rules.
 [Radio Training](../specs/radio-training.md) runs independently of Core.
 The [standalone and paired paths](../../kiki-rio/README.md#fallon-training)
 use the same [Rio lesson](../../kiki-rio/internal/training/lesson.go).
-The [exchange](../../kiki-rio/internal/voice/training_exchange.go) makes one
-[Training decision](../../kiki-rio/internal/voice/training_activity.go)
-using the approved lesson inputs. It proposes an action, line and optional
-assessment. Rio assigns the speaker from the action and stage.
-Only explicit user requests enter common Memory handling. Review explains the retained result without regrading.
-The common speech adapter selects the local Kokoro voice for the action.
+The [exchange](../../kiki-rio/internal/voice/training_exchange.go) sends
+final input to the [Primary conversation](../../kiki-rio/internal/voice/training_primary.go).
+The Agent chooses a speaker and line or one offered Memory function. Rio
+checks the complete result before speech or execution. The connection
+receives published assistant text for the matching live exercise and
+reservation. Private function output stays outside model history.
+General uses a separate connection. Instructor has its own local voice;
+Ground, Tower and Departure share the radio voice.
 Rio maps the selected
 `flight_training` Activity to the existing `training` source scope.
 The [Memory worker](../../kiki-rio/internal/voice/memory_turn.go) verifies
 citations for local Activity model requests using the same checks as the
 realtime writer. The common voice path carries the result scope through
-synthesis and delivery. A separate Memory announcement has
-no playback credit. See the [ownership decision](../adr/standalone-training-state-ownership.md)
+synthesis and delivery. Isolated Memory continuations receive the entire
+request. Only the final announcement goes to instructor synthesis.
+See the [ownership decision](../adr/standalone-training-state-ownership.md)
 and [device tests](../../kiki-rio/internal/voice/training_exchange_test.go).
 The common Activity
 path owns model work, request cancellation, output scheduling, deadlines,
-device selection and playback checks. The lesson accepts a final decision
-for one response. Only a verified completion for that response can change
-the scene. An interruption invalidates the response and preserves the
-required instruction for the next turn.
+device selection and playback checks. Playback measures delivery only.
 
 | Event in Training | Result |
 | --- | --- |
-| Start and finalized answer | Pin one lesson per selection. Retain the original answer and stage per attempt. A fresh retry gets a new attempt. |
-| Explicit feedback on the last attempt | Only this request may read the current lesson’s last result. One explanation from the same model has no tools or playback credit. Keep prior results out of later decisions. |
-| Final decision and complete measured playback | Award credit once for the matching response. Completion leaves the lesson available for review. Private assessment updates only its own attempt. |
+| Start and finalized input | Pin one lesson per selection. Open the exercise connection lazily. Admit each finalized turn once. |
+| Feedback and retry | Use the same conversation within provider limits. Earlier instructions inform coaching; prior attempts cannot supply omitted content. |
+| Interrupted speech | Retire delivery. Send a question, retry or repeat request to the Agent on its own turn. |
 | A leaves while B has voice | Continue on B. Losing B retires its delivery and holds the lesson without a reconnect deadline. Selecting voice again allows an explicit repeat with a fresh reservation. |
 | End or required Instruction revocation | End the affected lesson even offline. Reject outstanding work and release lesson state. |
 | Conversation restart, job end or Rio restart | Discard the lesson. A new job starts empty. |
-| Temporary model or speech failure, or playback timeout | Report the failure and keep the stage. Retry or repeat in the same Rio lesson. |
+| Temporary model or speech failure, or playback timeout | Report the failure. Allow a new request in the same exercise. Reconnection can lose context. |
 
 The [remote guide](../ipc/remote-client.md#verification-and-qualification)
 records scoped Mac and iOS results. The iOS client uses native Swift media

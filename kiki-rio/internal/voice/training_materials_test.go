@@ -13,8 +13,127 @@ import (
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
-	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
+
+func TestTrainingPrimaryPendingRegistration(t *testing.T) {
+	for _, phase := range []string{"transcript", "setup", "message", "response"} {
+		for _, change := range []string{"unchanged", "disabled", "cancelled"} {
+			t.Run(phase+"/"+change, func(t *testing.T) {
+				f := newLessonFixture(t)
+				f.endFallonActivity()
+				src := fallonSource(t)
+				f.memory = memoryFixture(t, src)
+				agent := &primaryScript{setupFixture: newSetupFixture(t, setupFixtureOptions{})}
+				f.config.trainingSession = func(l *trainingMaterials) trainingSession {
+					return l.newPrimary(agent.setup.openTrainingPrimary)
+				}
+				lesson, err := f.startFallon(f.ctx)
+				if err != nil || !f.beginFallonActivity() {
+					t.Fatal("start", err)
+				}
+				t.Cleanup(func() { f.endFallonActivity() })
+				path := f.memory.Path()
+				replace := func() {
+					src.Disabled = change == "disabled"
+					raw, err := json.Marshal(object{"sources": []*memory.Source{src}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					memoryWrite(t, path+".next", string(raw))
+					if err := os.Rename(path+".next", path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.nextToken++
+				g := f.reserveGeneration(f.nextToken, f.current)
+				if phase == "transcript" {
+					replace()
+				}
+				f.decide(g, "Why?", nil)
+				var resp object
+				startResponse := func() {
+					command := agent.wsCommand("response.create")
+					resp = object{"id": "response", "metadata": command["response"].(object)["metadata"]}
+					agent.provider(object{"type": "response.created", "response": resp})
+				}
+				finish := func() {
+					agent.sendOrderedResult(resp, "before", primaryCall("final_line", `{"speaker_role":"instructor","line":"For separation."}`))
+					f.event()
+				}
+				if phase == "transcript" {
+					if len(lesson.guidance.held) != 1 || !f.currentRequest(g) || len(f.activities.localModels) != 0 {
+						t.Fatal("final transcript lost or dispatched during registration")
+					}
+				} else {
+					agent.commands = make(chan object, 32)
+					agent.watch(agent.peers)
+					session := agent.wsCommand("session.update")["session"]
+					ack := func() { agent.provider(object{"type": "session.updated", "session": session}) }
+					if phase != "setup" {
+						ack()
+						ack = agent.receiveMessage("user", "Why?")
+					}
+					if phase == "response" {
+						ack()
+						startResponse()
+						replace()
+						finish()
+						if len(lesson.guidance.held) != 1 || len(f.current.out) != 0 || len(f.spoken) != 0 {
+							t.Fatal("result not held for loader")
+						}
+					} else {
+						replace()
+						ack()
+						select {
+						case lesson.guidance.current.Load().changed <- struct{}{}:
+						case <-f.events:
+							t.Fatal("worker abandoned pending grant")
+						case <-agent.commands:
+							t.Fatal("worker dispatched before grant confirmation")
+						case <-time.After(5 * time.Second):
+							t.Fatal("worker did not await grant")
+						}
+					}
+				}
+				if change == "cancelled" {
+					f.cancelRequest()
+				}
+				next, err := reloadMemory(f.ctx, path, f.memory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.installMemoryRegistry(next)
+				if change != "unchanged" {
+					f.workers.Wait()
+					if phase == "transcript" && agent.upgradeCount.Load() != 0 || len(agent.commands) != 0 || len(f.spoken) != 0 || len(f.current.out) != 0 || len(lesson.guidance.held) != 0 ||
+						change == "disabled" && f.trainingActive() {
+						t.Fatal("released a retired decision")
+					}
+					return
+				}
+				if phase == "transcript" {
+					agent.connect()
+				}
+				if phase == "setup" || phase == "transcript" {
+					agent.message("user", "Why?")
+				}
+				if phase != "response" {
+					startResponse()
+					finish()
+				}
+				if f.generation == nil {
+					t.Fatal("lost completed decision after same-grant rebind")
+				}
+				f.audio()
+				f.heard()
+				agent.message("assistant", "For separation.")
+				if len(f.spoken) != 1 || len(agent.history) != 2 || agent.upgradeCount.Load() != 1 {
+					t.Fatal("reply did not resume exactly once")
+				}
+			})
+		}
+	}
+}
 
 func TestTrainingMaterials(t *testing.T) {
 	g := newGitRequests(t)
@@ -177,7 +296,7 @@ func TestTrainingMaterials(t *testing.T) {
 	if _, err := a.input(); err != nil {
 		t.Fatal("unchanged grants lost the lesson", err)
 	}
-	// Reload the actual registration while the common media and assessment
+	// Reload the actual registration while the common media and response
 	// callbacks still refer to the lesson admitted during remote discovery.
 	f := newLessonFixture(t)
 	oldService := s
@@ -185,7 +304,7 @@ func TestTrainingMaterials(t *testing.T) {
 	s.endFallonActivity()
 	s.activities.selection = oldService.activities.selection
 	s.memory, s.lessonMaterials = oldService.memory, a
-	f.router = a.router
+
 	clock := newInterruptionClock()
 	s.config.activityPlaybackNow = clock.now
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
@@ -209,7 +328,7 @@ func TestTrainingMaterials(t *testing.T) {
 			t.Fatal("dispatch did not wait for the loader")
 		}
 	}
-	f.turn("begin", object{"action": "brief", "line": "Call the tower."}, false)
+	f.turn("begin", lessonResult("instructor", "Call the tower."))
 	waitForFrontendSignal(t, ready, "missing briefing")
 	resume <- struct{}{}
 	f.event()
@@ -220,9 +339,9 @@ func TestTrainingMaterials(t *testing.T) {
 	reload()
 	f.audio()
 	f.heard()
-	f.stage(training.InitialCall)
+
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-	f.turn("call", object{"action": "clear", "line": sampleClearance}, false)
+	f.turn("call", lessonResult("tower", sampleClearance))
 	waitForFrontendSignal(t, ready, "missing first model")
 
 	replace()
@@ -245,24 +364,24 @@ func TestTrainingMaterials(t *testing.T) {
 	if !delivery.activityPlayed || peer.output != 0 || s.operation.activityPlaybackDeadline != nil {
 		t.Fatal("clearance did not drain")
 	}
-	f.stage(training.InitialCall)
+
 	if err := peer.handle(command{kind: "utterance_start", data: object{
 		"operation_id": peer.id(), "request_id": float64(35), "utterance_id": float64(2),
 		"interruption": object{"kind": "none"},
 	}}); err != nil || s.input == nil || original.Live() {
 		t.Fatal("next capture not admitted", err)
 	}
-	f.stage(training.InitialCall)
+
 	reload()
 	if err := f.receipt(clearance, 2, "complete"); err != nil {
 		t.Fatal("retired receipt should be ignored", err)
 	}
 	peer.admit, peer.busy, peer.interrupt = admit, busy, interrupt
-	if stage, _ := a.router.job.Scene(a.router.lesson); stage != training.Readback || s.operation.activityPlaybackDeadline != nil {
+	if s.operation.activityPlaybackDeadline != nil {
 		t.Error("valid playback lost or deadline left active after rebind")
 	}
-	if attempt, _ := a.router.job.Review(a.router.lesson); attempt.Assessment != "correct" || attempt.Attempt != 1 || len(f.publicInput) != 2 || len(f.spoken) != 2 {
-		t.Error("assessment left pending after rebind")
+	if len(f.publicInput) != 2 || len(f.spoken) != 2 {
+		t.Error("response left pending after rebind")
 	}
 	clock.nanos.Add(int64(61 * time.Second))
 	if s.activityPlaybackTimedOut() {
@@ -270,25 +389,20 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	// This time both outcomes arrive before the replacement is installed.
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-	// Supply the already separated answer on that same input admission.
+	// Supply the finalized answer on that same input admission.
 	readback := s.generationFor(s.input.request)
 	s.input, peer.input = nil, 0
-	f.decide(readback, "confirmed readback", object{"action": "finish", "line": sampleCompletion}, false)
+	f.decide(readback, "confirmed readback", lessonResult("instructor", sampleCompletion))
 	f.audio()
 	replace()
 	f.heard()
-	f.stage(training.Readback)
-	if attempt, _ := f.router.job.Review(f.router.lesson); attempt.Assessment != "correct" {
-		t.Fatal("lost completed assessment during replacement")
-	}
+
 	reload()
-	f.stage(training.Complete)
-	if attempt, _ := f.router.job.Review(f.router.lesson); attempt.Attempt != 2 || attempt.Answer != "confirmed readback" ||
-		attempt.Assessment != "correct" || len(f.spoken) != 3 || f.spoken[2] != sampleCompletion {
-		t.Fatal("lost deferred assessment")
+	if len(f.spoken) != 3 || f.spoken[2] != sampleCompletion {
+		t.Fatal("lost deferred response")
 	}
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-	f.turn("help", object{"line": "Try again."}, true)
+	f.turn("help", lessonResult("instructor", "Try again."))
 	f.publishPCM()
 	p := f.current
 	output := p.output
@@ -372,10 +486,10 @@ func TestTrainingMaterials(t *testing.T) {
 	refuse(errInstructionPermission)
 	reload()
 	if in, err := unavailable.input(); !errors.Is(err, errInstructionPermission) || in != (trainingInput{}) {
-		t.Fatal("healthy registration revived the previous assessment", err)
+		t.Fatal("healthy registration revived the previous response", err)
 	}
 
-	// A lesson that has ended must not release a late assessment.
+	// A lesson that has ended must not release a late response.
 	parent, stop := context.WithCancel(ctx)
 	expectLoad()
 	stopped, err := s.startFallon(parent)
@@ -384,7 +498,7 @@ func TestTrainingMaterials(t *testing.T) {
 		t.Fatal(err)
 	}
 	if in, err := stopped.input(); !errors.Is(err, context.Canceled) || in != (trainingInput{}) {
-		t.Fatal("ended lesson released an assessment", err)
+		t.Fatal("ended lesson released a response", err)
 	}
 
 	// A current registration can lose its checkout before the commit
@@ -435,7 +549,7 @@ func TestTrainingMaterials(t *testing.T) {
 			}
 		}
 		if in, err := lost.input(); !errors.Is(err, errInstructionRead) || in != (trainingInput{}) {
-			t.Fatal("restored checkout revived the old assessment", loss, err)
+			t.Fatal("restored checkout revived the old response", loss, err)
 		}
 		expectLoad()
 		fresh, err := active.startFallon(ctx)
@@ -448,7 +562,7 @@ func TestTrainingMaterials(t *testing.T) {
 
 	// Observe checkout loss after dispatch, on the service loop. A stale
 	// result has no authority to end a lesson, even when the pin is gone.
-	for _, phase := range []string{"model", "speech", "played", "assessment", "canceled", "previous", "restored"} {
+	for _, phase := range []string{"model", "speech", "played", "response", "canceled", "previous", "restored"} {
 		active := newLessonFixture(t)
 		active.endFallonActivity()
 		lesson := start()
@@ -456,15 +570,14 @@ func TestTrainingMaterials(t *testing.T) {
 		if !active.beginFallonActivity() {
 			t.Fatal("cannot start", phase)
 		}
-		active.router = lesson.router
+
 		g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-		if phase == "assessment" {
+		if phase == "response" {
 			active.brief()
 			g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-			active.turn("call", object{"action": "clear", "line": sampleClearance}, false)
-
+			active.turn("call", lessonResult("tower", sampleClearance))
 		} else {
-			active.turn("begin", object{"action": "brief", "line": "Begin."}, false)
+			active.turn("begin", lessonResult("instructor", "Begin."))
 		}
 		var result any
 		if phase == "played" {
@@ -487,7 +600,6 @@ func TestTrainingMaterials(t *testing.T) {
 			if !active.activities.selection.Start(ReservedTrainingActivity, activityCoreBinding{}) || !active.beginFallonActivity() {
 				t.Fatal("replacement lesson")
 			}
-			active.router = lesson.router
 		}
 		original := filepath.Join(t.TempDir(), "original")
 		if err := os.Rename(root, original); err != nil {
@@ -517,7 +629,7 @@ func TestTrainingMaterials(t *testing.T) {
 		case "restored":
 			active.audio()
 			active.heard()
-			active.stage(training.InitialCall)
+
 		default:
 			if !errors.Is(context.Cause(lesson.ctx), errInstructionRead) || active.activities.selection.ID != "" ||
 				active.lessonMaterials != nil || active.activeRequest != nil || active.current.output != 0 {
@@ -538,14 +650,14 @@ func TestTrainingMaterials(t *testing.T) {
 		if !active.beginFallonActivity() {
 			t.Fatal(phase)
 		}
-		active.router = lesson.router
+
 		if phase == "pcm" {
 			active.config.activitySpeech = func(context.Context, string, bool) ([]byte, error) {
 				return append([]byte{1, 2}, make([]byte, 2*maxFrame)...), nil
 			}
 		}
 		g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-		active.turn("begin", object{"action": "brief", "line": "Begin."}, false)
+		active.turn("begin", lessonResult("instructor", "Begin."))
 		active.event()
 		active.event()
 		p := active.current
@@ -684,19 +796,19 @@ func TestTrainingMaterials(t *testing.T) {
 			}
 		}
 	}
-	check(a, first, "Radio practice roles", "Fallon coaching", "Flight Instructor", "Private attempt assessment", "Fallon departure lesson card")
+	check(a, first, "Radio practice roles", "Fallon coaching", "Flight Instructor", "Private coaching examples", "Fallon departure lesson card")
 	if a.snapshot.Revision != first || strings.Contains(a.material, "RevisionBravo") {
 		t.Fatal("A changed")
 	}
-	// A failed replacement must leave a graded attempt in A intact.
+	// A failed replacement must leave a live conversation in A intact.
 	owner := newLessonFixture(t)
 	owner.endFallonActivity()
 	owner.activities.selection = s.activities.selection
-	owner.memory, owner.lessonMaterials, owner.router = s.memory, a, a.router
+	owner.memory, owner.lessonMaterials = s.memory, a
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", first)
 	owner.brief()
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", first)
-	owner.turn("call", object{"action": "clear", "line": sampleClearance}, false)
+	owner.turn("call", lessonResult("tower", sampleClearance))
 	owner.audio()
 	owner.heard()
 	history := owner.shared.Snapshot()
@@ -713,14 +825,14 @@ func TestTrainingMaterials(t *testing.T) {
 		if s.lessonMaterials != a || a.ctx.Err() != nil || a.snapshot.Revision != first {
 			t.Fatal("failed Start displaced A")
 		}
-		owner.stage(training.Readback)
-		if attempt, ok := a.router.job.Review(a.router.lesson); !ok || attempt.Attempt != 1 || attempt.Assessment != "correct" {
-			t.Fatal("failed Start lost review", attempt)
+
+		if !owner.currentExercise(a) {
+			t.Fatal("failed Start lost exercise")
 		}
 	}
 	docs[material] = card
 	b := start()
-	if b.router == nil || b.snapshot.Revision != second || !strings.Contains(b.material, "RevisionBravo") {
+	if b.selectionRevision == 0 || b.snapshot.Revision != second || !strings.Contains(b.material, "RevisionBravo") {
 		t.Fatal("B not selected", b.snapshot)
 	}
 	if a.ctx.Err() == nil {
@@ -745,7 +857,7 @@ func TestTrainingMaterials(t *testing.T) {
 			}
 			continue
 		}
-		f.turn("begin", object{"action": "brief", "line": "Start A."}, false)
+		f.turn("begin", lessonResult("instructor", "Start A."))
 		switch phase {
 		case "speech":
 			f.event() // synthesis result has not reached the service loop
@@ -769,10 +881,9 @@ func TestTrainingMaterials(t *testing.T) {
 					t.Fatal("failed replacement disturbed A")
 				}
 			} else {
-				if err != nil || next.router == nil || next.snapshot.Revision != second || old.ctx.Err() == nil {
+				if err != nil || next.selectionRevision == 0 || next.snapshot.Revision != second || old.ctx.Err() == nil {
 					t.Fatal("failed to replace A", err)
 				}
-				f.router = next.router
 			}
 		}
 		if phase == "speech" {
@@ -794,7 +905,7 @@ func TestTrainingMaterials(t *testing.T) {
 				t.Fatal("lost A completion", phase, wire)
 			}
 			f.heard()
-			f.stage(training.InitialCall)
+
 			continue
 		}
 		wantAbort := 0
@@ -809,20 +920,19 @@ func TestTrainingMaterials(t *testing.T) {
 			f.voiceSelectionBlock() != "" || op.activityPlaybackDeadline != nil || f.activityPlaybackTimedOut() {
 			t.Fatal("A blocked B", phase)
 		}
-		f.stage(training.Briefing)
+
 		g.Expect(root, 1, "commit\n", "cat-file", "-t", second)
-		f.turn("begin", object{"action": "brief", "line": "Start B."}, false)
+		f.turn("begin", lessonResult("instructor", "Start B."))
 		f.audio()
 		id := p.output
 		if oldID != 0 && f.receipt(oldID, 2, "complete") == nil {
 			t.Fatal("late A receipt accepted")
 		}
-		f.stage(training.Briefing)
+
 		f.heard()
 		if f.receipt(id, 2, "complete") == nil {
 			t.Fatal("duplicate B receipt accepted")
 		}
-		f.stage(training.InitialCall)
 	}
 	// A worker can be between its last context check and dispatch.start.
 	// The lease owner must already reject that claim when retirement returns.
@@ -838,7 +948,7 @@ func TestTrainingMaterials(t *testing.T) {
 			case <-t.Context().Done():
 			}
 		}
-		f.turn("call", object{"action": "clear", "line": sampleClearance}, false)
+		f.turn("call", lessonResult("tower", sampleClearance))
 		waitForFrontendSignal(t, ready, "lesson model")
 
 		f.config.beforeActivityDispatch = nil
@@ -861,11 +971,11 @@ func TestTrainingMaterials(t *testing.T) {
 			f.withdrawLesson(f.lessonMaterials, errInstructionPermission)
 		case "replace":
 			expectLoad()
-			next, err := f.startFallon(ctx)
+			_, err := f.startFallon(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			f.router = next.router
+
 		case "reject":
 			bad := card
 			bad.text = "   "
@@ -892,8 +1002,8 @@ func TestTrainingMaterials(t *testing.T) {
 		if phase == "reject" {
 			f.audio()
 			f.heard()
-			if a, ok := f.router.job.Review(f.router.lesson); !ok || a.Attempt != 1 || a.Assessment != "correct" {
-				t.Fatal("lost original assessment", a)
+			if len(f.spoken) != 2 || f.spoken[1] != sampleClearance {
+				t.Fatal("lost original response")
 			}
 			continue
 		}
@@ -901,8 +1011,8 @@ func TestTrainingMaterials(t *testing.T) {
 		if len(f.activities.localModels) != 0 || len(f.publicInput) != 1 {
 			t.Fatal("retired model entered adapter", phase)
 		}
-		if phase == "replace" {
-			f.stage(training.Briefing)
+		if phase == "replace" && !f.trainingActive() {
+			t.Fatal("retired model displaced replacement exercise")
 		}
 	}
 	delete(docs, rubric)
@@ -919,7 +1029,7 @@ func TestTrainingMaterials(t *testing.T) {
 	})
 	checkExcluded()
 	if !errors.Is(context.Cause(b.ctx), errInstructionPermission) {
-		t.Fatal("rubric revocation did not cancel late assessment")
+		t.Fatal("rubric revocation did not cancel late response")
 	}
 	reload()
 	if _, err := b.input(); !errors.Is(err, errInstructionPermission) {
@@ -929,7 +1039,7 @@ func TestTrainingMaterials(t *testing.T) {
 	reload()
 	checkExcluded()
 	if _, err := b.input(); !errors.Is(err, errInstructionPermission) {
-		t.Fatal("late assessment allowed after withdrawal")
+		t.Fatal("late response allowed after withdrawal")
 	}
 	refuse(errInstructionPermission)
 	if len(s.shared.Snapshot()) != 0 {

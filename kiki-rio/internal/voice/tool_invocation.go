@@ -54,9 +54,6 @@ func (s *voiceService) cancelRequest() {
 			s.programRequest = nil
 		}
 		old.Cancel()
-		if reply := old.activityReply; reply != nil {
-			reply.settle(false)
-		}
 	}
 }
 

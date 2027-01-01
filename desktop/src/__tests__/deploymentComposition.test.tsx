@@ -1238,6 +1238,12 @@ describe("deployment composition", () => {
     ).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByText(`Core actions: ${label}`)).toBeDefined();
+    if (mode === "training") {
+      expect(
+        screen.getByText(/hold PTT to begin radio practice/),
+      ).toBeVisible();
+      expect(screen.queryByText(/Fallon departure/)).toBeNull();
+    }
     expect(screen.getByLabelText("Rio Host")).toHaveAccessibleDescription(
       "Enter the address of the host running Rio.",
     );

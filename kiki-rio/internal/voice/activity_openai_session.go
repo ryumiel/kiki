@@ -32,7 +32,9 @@ func (s personalSetup) openActivityText(ctx context.Context, access string, conf
 func configureActivitySession(ctx context.Context, conn *websocket.Conn, expected object) error {
 	conn.SetReadLimit(maxLine)
 	update, err := json.Marshal(object{"type": "session.update", "session": expected})
-	if err != nil || setupExpiredAt(ctx, time.Now()) || !activitySourcesValid(ctx) || conn.Write(ctx, websocket.MessageText, update) != nil {
+	r, _ := ctx.Value(activitySourceKey{}).(*activityReply)
+	if err != nil || r != nil && (!r.guidance.awaitGrant(ctx) || !r.admitted() || !r.memory.valid()) ||
+		setupExpiredAt(ctx, time.Now()) || conn.Write(ctx, websocket.MessageText, update) != nil {
 		return errPersonalSetup
 	}
 	for !setupExpiredAt(ctx, time.Now()) {

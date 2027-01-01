@@ -52,6 +52,7 @@ type serviceConfig struct {
 	privateTaskHooks          *privateTaskHooks
 	requiredActivity          string
 	activityModel             clientActivityModel
+	trainingSession           func(*trainingMaterials) trainingSession
 	activitySpeech            clientActivitySpeech
 	activityAudio             func(context.Context) (activityAudioSession, error)
 	activityFixtureTranscript func([]byte) string
@@ -1259,7 +1260,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 			s.programReadBackDrained(p)
 			s.resumeToolAfterAudio(p)
 		},
-		afterDrain:    func() { s.refreshSavedProgramIfChanged(); s.resumeActivityOutput(p) },
+		afterDrain:    s.refreshSavedProgramIfChanged,
 		validateDrain: func(n int) bool { return p.delivery.validDrain(n) },
 		deferDrain:    func() bool { return p.delivery.deferDrain() },
 		revoke:        func(ending bool) error { return s.revoke(p, ending) },
@@ -1765,9 +1766,6 @@ func (s *voiceService) retireActivityDelivery(p *voiceAttachment) {
 		// The delivery can outlive its generation while awaiting playback.
 		s.stopActivityPlaybackTimer(op)
 		delivery.settleActivityPlayback(p.played, p.played)
-		if r := delivery.activityOutput.local; r != nil {
-			r.settle(false)
-		}
 	}
 }
 
@@ -3709,7 +3707,14 @@ func (s *voiceService) onProvider(f providerFact) {
 			observe(p.delivery)
 		}
 		if transcript != nil {
-			s.recordExchange(transcript, s.completedMemory(g.memoryContext), g.generalExchange)
+			if s.recordExchange(transcript, s.completedMemory(g.memoryContext), g.generalExchange) {
+				if output := g.activityOutput; output != nil && output.local != nil {
+					r := output.local
+					if l := r.request.exercise; r.decision != nil && s.currentExercise(l) {
+						l.session.published(r.decision, g, g.progress.finalTranscript)
+					}
+				}
+			}
 			// A transcript does not establish that a memory conflict was resolved.
 		}
 		if !g.tools.WaitingForAudio() {

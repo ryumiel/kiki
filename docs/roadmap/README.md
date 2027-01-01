@@ -258,7 +258,7 @@ sequence. The [remote client guide](../ipc/remote-client.md#verification-and-qua
 records TCP conformance, physical voice and recovery on the tested routes.
 [Native UI improvements](https://github.com/ryumiel/kiki/issues/353) are separate.
 
-[Rio owns Training progress](../adr/standalone-training-state-ownership.md) for
+[Rio owns the Training exercise](../adr/standalone-training-state-ownership.md) for
 standalone and paired clients. The historical hosted Mac result does not qualify
 protected Rio. Releasing Training requires a new
 [physical Mac journey](../specs/radio-training.md#release-qualification)
