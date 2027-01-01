@@ -100,6 +100,12 @@ continue. No stored grade, review lookup, mandatory retry or completion
 gate controls the next turn. Ask about unclear speech without assigning
 fault. Avoid inventing a previous exchange when context is missing.
 
+Before Tower issues a clearance, correct a wrong runway side from the lesson
+or ask for clarification. A readback alone never authorizes takeoff. Refer
+to a clearance only when the exercise conversation contains the radio call
+that issued it. End and a new Start clear that context even with the same
+lesson revision.
+
 Use earlier instructions to explain what was assigned. Check what the pilot
 actually said in this finalized transmission. Neither the clearance nor a
 previous attempt fills an omission. For example, if a second Fallon readback
