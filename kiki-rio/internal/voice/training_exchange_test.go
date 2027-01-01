@@ -339,24 +339,23 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	}()
 
 	var reg *memory.Registry
-	var src, primary *memory.Source
+	var primary *memory.Source
 	var before string
 	var withdrawal *setupWithdrawal
-	if intent == "forget-during-setup" {
-		reg, withdrawal = newSetupWithdrawal(t)
-	} else {
-		src = fallonSource(t)
+	var controlled *trainingMemoryGit
+	// Only integration cases cross from a General save to a fresh registry
+	// and inspect the resulting repository after a Training lookup and edit.
+	if intent == "correct" && !standalone || intent == "forget" && standalone {
+		src := fallonSource(t)
 		primary, _ = changeRepositories(t)
 		saveGeneralNickname(t, primary)
-		if intent == "partial" {
-			for _, name := range []string{"a.md", "b.md", "c.md"} {
-				memoryWrite(t, filepath.Join(src.Root, name), "checkpoint "+name)
-			}
-			memoryGit(t, src.Root, "add", ".")
-			memoryGit(t, src.Root, "commit", "-qm", "comparison")
-		}
 		reg = memoryFixture(t, src, primary)
 		before = memoryGit(t, primary.Root, "rev-parse", "HEAD")
+	} else {
+		reg, controlled = newTrainingMemoryGit(t, intent)
+		if intent == "forget-during-setup" {
+			withdrawal = &setupWithdrawal{controlled, make(chan error, 1)}
+		}
 	}
 	if intent == "partial" {
 		reg.Limits.Hits = 2
@@ -647,6 +646,9 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 
 		installFixtureSession(cfg)
+		if controlled != nil && (intent == "correct" || intent == "forget") {
+			cfg.memoryRequest = controlled.edit(t, intent)
+		}
 		if intent == "prior-dependent" || intent == "prior-normal" || intent == "prior-target" {
 			model := cfg.activityModel
 			cfg.trainingSession = func(*trainingMaterials) trainingSession {
@@ -725,9 +727,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		send(2, "again")
 		if intent == "prior-target" {
 			play()
-			if memoryGit(t, primary.Root, "rev-parse", "HEAD") != before {
-				t.Fatal("citation carried into new request")
-			}
+			controlled.unchanged(t, reg)
 			return
 		}
 		select {
@@ -736,9 +736,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			t.Fatal("no second read")
 		}
 		if intent != "prior-normal" {
-			if result := saveMemory(t.Context(), admittedJob(t, reg, "withdraw-old"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed || !reg.IsCurrent() {
-				t.Fatal(result)
-			}
+			controlled.forget(t, t.Context(), reg)
 		}
 		close(release)
 		if intent == "prior-current" || intent == "prior-dependent" {
@@ -769,9 +767,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("missing withdrawal point")
 		}
-		if result := saveMemory(t.Context(), admittedJob(t, reg, "withdraw-name"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed {
-			t.Fatal(result)
-		}
+		controlled.forget(t, t.Context(), reg)
 		close(release)
 		for {
 			status := p.untilWithout("status", nil, "output_audio", "output_done")
@@ -852,13 +848,20 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	}
 	status := p.until("status", object{"operation_id": nil})
 	if intent == "invalid" {
-		checkedSearch(t, reg.Lookup(""), "Indigo", 1)
-		if memoryGit(t, primary.Root, "rev-parse", "HEAD") != before {
-			t.Fatal("stale citation changed Primary")
+		controlled.unchanged(t, reg)
+		return
+	}
+	if status["reason"] != "operation_ended" {
+		t.Fatal(status)
+	}
+	if controlled != nil {
+		controlled.Check()
+		if reg.Sources[1].Baseline() != strings.Repeat("c", 40) {
+			t.Fatal("Training edit did not advance the Primary")
 		}
 		return
 	}
-	if status["reason"] != "operation_ended" || memoryGit(t, primary.Root, "rev-parse", "HEAD") == before {
+	if memoryGit(t, primary.Root, "rev-parse", "HEAD") == before {
 		t.Fatal(status, "edit not committed")
 	}
 	checkedSearch(t, reg.Lookup(""), "Indigo", 0)
@@ -868,14 +871,18 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 }
 
 type setupWithdrawal struct {
-	g        *gitRequests
-	note     gitDocument
+	*trainingMemoryGit
 	finished chan error
 }
 
-// A saved nickname and the lesson are already present at registration.
-// Keep Git process startup out of the interval between update and ACK.
-func newSetupWithdrawal(t *testing.T) (*memory.Registry, *setupWithdrawal) {
+type trainingMemoryGit struct {
+	*gitRequests
+	note gitDocument
+}
+
+// The saved nickname and lesson are present at registration. Only the reads
+// required by the scenario are allowed. Writes need separate expectations.
+func newTrainingMemoryGit(t *testing.T, intent string) (*memory.Registry, *trainingMemoryGit) {
 	t.Helper()
 	g := newGitRequests(t)
 	src := stationFiles(t, "fallon", "ordinary")
@@ -891,15 +898,97 @@ func newSetupWithdrawal(t *testing.T) (*memory.Registry, *setupWithdrawal) {
 		g.document(src.Root, lesson, doc)
 	}
 	guide := gitDocument{"guide.md", strings.Repeat("7", 40), "# Station\n\n## Lobby\nordinary\n"}
-	note := gitDocument{"guide.md", strings.Repeat("1", 40), "# Station\n\n## Lobby\nCall me Indigo\n"}
-	g.search(src.Root, lesson, false, guide)
-	g.search(p.Root, base, true, note)
-	g.read(p.Root, base, note)
-	g.enumerate(src.Root, lesson, true, guide)
-	g.read(src.Root, lesson, guide)
-	g.Expect(p.Root, 1, "commit\n", "cat-file", "-t", base)
-	g.Expect(src.Root, 2, "commit\n", "cat-file", "-t", lesson)
-	return r, &setupWithdrawal{g, note, make(chan error, 1)}
+	note := gitDocument{"memories/nickname.md", strings.Repeat("1", 40), "# Station\n\n## Lobby\nCall me Indigo\n"}
+	// Each turn pins both sources at admission and checks lesson guidance.
+	turns := 1
+	if strings.HasPrefix(intent, "prior-") || intent == "compare" {
+		turns++
+	}
+	if intent == "prior-target" {
+		g.Tip(p.Root, "main", base, 1)
+	}
+	g.Expect(p.Root, turns+1, "commit\n", "cat-file", "-t", base)
+	g.Expect(src.Root, turns*2+1, "commit\n", "cat-file", "-t", lesson)
+	switch intent {
+	case "bad-intent", "missing", "unknown", "oversize", "save", "mixed", "limit-low", "limit-high":
+		// Invalid inputs, list calls and dispatch checks must never read a blob.
+	case "empty", "fallon":
+		g.enumerate(src.Root, lesson, intent == "fallon", guide)
+	case "partial":
+		var docs []gitDocument
+		for i, path := range []string{"a.md", "b.md", "c.md"} {
+			docs = append(docs, gitDocument{path, strings.Repeat(strconv.Itoa(i+1), 40), "checkpoint " + path})
+		}
+		g.enumerate(src.Root, lesson, true, docs...)
+		g.read(src.Root, lesson, docs[0])
+		g.read(src.Root, lesson, docs[1])
+	default:
+		g.enumerate(src.Root, lesson, false, guide)
+		g.enumerate(p.Root, base, true, note)
+		if intent != "unpublished" && intent != "followup" {
+			g.read(p.Root, base, note)
+		}
+		switch intent {
+		case "prior-current":
+			g.enumerate(src.Root, lesson, false, guide)
+			g.enumerate(p.Root, base, true, note)
+			g.read(p.Root, base, note)
+		case "prior-dependent", "prior-normal", "prior-withdraw", "compare", "forget-during-setup":
+			g.enumerate(src.Root, lesson, true, guide)
+			g.read(src.Root, lesson, guide)
+		}
+		if intent == "compare" {
+			g.enumerate(src.Root, lesson, true, guide)
+		}
+	}
+	return r, &trainingMemoryGit{g, note}
+}
+
+func (g *trainingMemoryGit) unchanged(t *testing.T, reg *memory.Registry) {
+	t.Helper()
+	g.Check() // An attempted write already fails the recorder, even if it aborts.
+	if reg.Sources[1].Baseline() != strings.Repeat("b", 40) {
+		t.Fatal("stale citation changed the Primary baseline")
+	}
+}
+
+// Exercise the other attachment mode for each edit without a second repository.
+// Only the job and citation identifiers are dynamic. Rio builds the edit and
+// must publish the expected bytes through its ordinary permission checks.
+func (g *trainingMemoryGit) edit(t *testing.T, action string) func(*memory.Job, context.Context, string, string) object {
+	return func(job *memory.Job, ctx context.Context, name, raw string) object {
+		edit, ok := parseMemoryEdit(raw)
+		edited := editedGuide()
+		edited.path = g.note.path
+		want := memory.Edit{Action: action, Original: "Call me Indigo", Target: edit.Target}
+		if action == "correct" {
+			want.Text = "Call me Amber"
+			edited.text = strings.Replace(g.note.text, want.Original, want.Text, 1)
+		}
+		if !ok || name != "memory_change" || edit.Target == "" || edit != want {
+			t.Error("unexpected Training edit", name, raw)
+			return nil
+		}
+		g.publication(job, want, g.note, edited, strings.Repeat("c", 40), edited.entry())
+		copy := *job
+		return saveMemory(ctx, &copy, raw)
+	}
+}
+
+func (g *trainingMemoryGit) forget(t *testing.T, ctx context.Context, reg *memory.Registry) {
+	t.Helper()
+	p := reg.Sources[1]
+	g.Expect(p.Root, 1, "commit\n", "cat-file", "-t", p.Baseline())
+	job := admittedJob(t, reg, "withdraw-name")
+	g.enumerate(p.Root, job.Base(), true, g.note)
+	edited := editedGuide()
+	edited.path = g.note.path
+	next := strings.Repeat("c", 40)
+	g.publication(job, memory.Edit{Action: "forget", Original: "Call me Indigo"}, g.note, edited, next, edited.entry())
+	if result := saveMemory(ctx, job, `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed || p.Baseline() != next || !reg.IsCurrent() {
+		t.Fatal(result)
+	}
+	g.Check()
 }
 
 func (w *setupWithdrawal) check(t *testing.T, f *setupFixture, reg *memory.Registry) {
@@ -920,19 +1009,8 @@ func (w *setupWithdrawal) check(t *testing.T, f *setupFixture, reg *memory.Regis
 	if strings.Contains(instructions, "Indigo") || strings.Contains(instructions, "ordinary") {
 		t.Fatal("lookup text in session.update")
 	}
-	g := w.g
-	g.Check()
-	p := reg.Sources[1]
-	g.Expect(p.Root, 1, "commit\n", "cat-file", "-t", p.Baseline())
-	job := admittedJob(t, reg, "forget-during-setup")
-	g.enumerate(p.Root, job.Base(), true, w.note)
-	edited := editedGuide()
-	next := strings.Repeat("c", 40)
-	g.publication(job, memory.Edit{Action: "forget", Original: "Call me Indigo"}, w.note, edited, next, edited.entry())
-	if result := saveMemory(f.ctx, job, `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed || p.Baseline() != next {
-		t.Fatal(result)
-	}
-	g.Check()
+	w.Check()
+	w.forget(t, f.ctx, reg)
 	f.provider(object{"type": "session.updated", "session": session})
 	// Read the wire directly: the normal command watcher also closes its
 	// channel on malformed frames, cancellation and other read failures.
