@@ -119,7 +119,9 @@ budget. Missing, empty, invalid or unauthorized inputs fail the whole read.
 The definition cannot register an Activity, enable tools or grant access.
 Ordinary Memory search, reads and citations remain Markdown-only.
 
-Use one YAML document. Both lists require at least one entry. Paths start
+Use one YAML document with string keys and string values in its lists
+and mappings. Omit unused fields. Rio rejects nulls and YAML aliases.
+Both lists require at least one entry. Paths start
 at the Secondary root, even when the definition is in a subdirectory.
 Each `instructions` pair must match a designation and operator grant for
 `assistant`, `instructor` or `evaluator`. Entries in `references` supply

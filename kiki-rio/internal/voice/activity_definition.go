@@ -23,9 +23,8 @@ type conversationOutput struct {
 }
 
 type conversationDefinition struct {
-	// Keep null sequence entries visible so a blank item fails the whole read.
-	Instructions []*struct{ Path, Role string }
-	References   []*string
+	Instructions []struct{ Path, Role string }
+	References   []string
 	Output       conversationOutput `yaml:",inline"`
 }
 
@@ -79,34 +78,46 @@ func readActivityBundle(parent context.Context, r *memory.Registry, binding defi
 	return nil, errInstructionPermission
 }
 
+// Check the syntax tree before typed decoding can discard null keys or items.
+// The deepest value is an instruction field: document/map/list/map/string.
+func validDefinitionNode(n *yaml.Node, depth int) bool {
+	if depth > 4 {
+		return false
+	}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		return n.ShortTag() == "!!str"
+	case yaml.DocumentNode, yaml.MappingNode, yaml.SequenceNode:
+		for _, child := range n.Content {
+			if !validDefinitionNode(child, depth+1) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func resolveActivity(ctx context.Context, r *memory.Registry, binding definitionBinding, pin memory.Reference, data []byte) (*conversationBundle, error) {
-	var docs []conversationDefinition
-	if !utf8.Valid(data) || yaml.Load(data, &docs, yaml.WithKnownFields(), yaml.WithAllDocuments()) != nil || len(docs) != 1 {
+	var doc yaml.Node
+	var def conversationDefinition
+	if !utf8.Valid(data) || yaml.Load(data, &doc) != nil || !validDefinitionNode(&doc, 0) ||
+		doc.Load(&def, yaml.WithKnownFields()) != nil {
 		return nil, errInstructionRead
 	}
-	def := docs[0]
 	if !def.Output.valid() || len(def.Instructions) == 0 || len(def.References) == 0 {
 		return nil, errInstructionRead
 	}
 	var refs []instructionRef
 	for _, entry := range def.Instructions {
-		if entry == nil {
-			return nil, errInstructionRead
-		}
 		ref := instructionRef{Source: binding.source, Path: entry.Path, Role: entry.Role}
 		if !slices.Contains(binding.designations, ref) || !r.Excluded(ref.Source, ref.Path) {
 			return nil, errInstructionPermission
 		}
 		refs = append(refs, ref)
 	}
-	var paths []string
-	for _, path := range def.References {
-		if path == nil {
-			return nil, errInstructionRead
-		}
-		paths = append(paths, *path)
-	}
-	return readConversationDocuments(ctx, r, binding.scope, pin, refs, paths, def.Output, r.Limits.Output-len(data))
+	return readConversationDocuments(ctx, r, binding.scope, pin, refs, def.References, def.Output, r.Limits.Output-len(data))
 }
 
 func readConversationDocuments(ctx context.Context, r *memory.Registry, scope string, pin memory.Reference, refs []instructionRef, paths []string, output conversationOutput, remaining int) (*conversationBundle, error) {

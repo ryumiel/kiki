@@ -58,6 +58,10 @@ func TestActivityDefinition(t *testing.T) {
 		t.Fatal("new definition", err)
 	}
 	for name, bad := range map[string]string{
+		"null voice key":    guideDefinition + "voices: {coach: instructor, null: unsupported}\nannouncement_role: coach\n",
+		"null voice map":    guideDefinition + "voices: null\n",
+		"null field":        guideDefinition + "null: activate\n",
+		"duplicate field":   guideDefinition + "references: [guide/lamps.md]\n",
 		"blank instruction": strings.Replace(guideDefinition, "references:", "  -\nreferences:", 1),
 		"null reference":    strings.Replace(guideDefinition, "lamps.md]", "lamps.md, null]", 1),
 		"syntax":            "instructions: [",
